@@ -1,0 +1,80 @@
+import type { RepoRef, Target } from "./types.js";
+
+const OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
+const REPO = "[A-Za-z0-9._-]{1,100}";
+
+// The lookbehind keeps api.github.com, gist.github.com and friends from matching.
+const GITHUB_URL = new RegExp(
+  String.raw`(?<![\w.-])(?:https?://|git\+https?://|git://|ssh://git@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
+  "i",
+);
+const RAW_URL = new RegExp(String.raw`(?<![\w.-])(?:https?://)?raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`, "i");
+const SSH_URL = new RegExp(String.raw`git@github\.com:(${OWNER})/(${REPO})`, "i");
+
+/** Paths on github.com that are not owners. */
+const RESERVED_OWNERS = new Set([
+  "orgs", "settings", "marketplace", "topics", "collections", "trending", "search", "sponsors",
+  "features", "about", "login", "join", "explore", "notifications", "apps", "site", "pricing",
+  "enterprise", "security", "readme", "codespaces", "issues", "pulls", "new", "repos", "users",
+  "customer-stories", "resources", "solutions", "team", "events", "contact",
+]);
+
+export function cleanRepoName(name: string): string {
+  return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
+}
+
+export function refFromMatch(owner: string | undefined, repo: string | undefined): RepoRef | null {
+  if (!owner || !repo) return null;
+  if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
+  const r = cleanRepoName(repo);
+  if (!r || r === "." || r === "..") return null;
+  return { owner, repo: r };
+}
+
+/** Extracts a GitHub repository reference from any URL-ish string. */
+export function githubRefFromString(s: string): RepoRef | null {
+  for (const re of [SSH_URL, RAW_URL, GITHUB_URL]) {
+    const m = s.match(re);
+    if (m) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) return ref;
+    }
+  }
+  return null;
+}
+
+const SHORT_REF = new RegExp(String.raw`^(?:github:)?(${OWNER})/(${REPO})$`, "i");
+const NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+
+/**
+ * Parses a user-supplied target: a GitHub URL, `owner/repo`, `github:owner/repo`,
+ * `npm:<package>` or a bare npm package name.
+ */
+export function parseTarget(input: string): Target | null {
+  const raw = input.trim();
+  if (!raw) return null;
+
+  if (/github\.com|githubusercontent\.com/i.test(raw)) {
+    const ref = githubRefFromString(raw);
+    return ref ? { kind: "github", ref, raw } : null;
+  }
+
+  if (raw.startsWith("npm:") || raw.startsWith("@")) {
+    const m = raw.match(NPM_NAME);
+    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
+  }
+
+  const short = raw.match(SHORT_REF);
+  if (short) {
+    const ref = refFromMatch(short[1], short[2]);
+    return ref ? { kind: "github", ref, raw } : null;
+  }
+
+  const npm = raw.match(NPM_NAME);
+  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
+  return null;
+}
+
+export function refKey(ref: RepoRef): string {
+  return `${ref.owner}/${ref.repo}`.toLowerCase();
+}

@@ -1,0 +1,85 @@
+{
+  "target": "github/github-mcp-server",
+  "repo": "github/github-mcp-server",
+  "verdict": "no-lure-signals",
+  "score": 0,
+  "evidence": [],
+  "trust": [
+    {
+      "ruleId": "VERIFIED_ORGANIZATION",
+      "severity": "trust",
+      "weight": -40,
+      "title": {
+        "en": "Published by a GitHub organization with a verified domain",
+        "zh": "由已验证域名的 GitHub 组织发布"
+      },
+      "detail": {
+        "en": "github (https://github.com/about).",
+        "zh": "github（https://github.com/about）。"
+      }
+    },
+    {
+      "ruleId": "OFFICIAL_MCP_REGISTRY",
+      "severity": "trust",
+      "weight": -5,
+      "title": {
+        "en": "Listed in the official MCP Registry",
+        "zh": "已登记在官方 MCP Registry"
+      },
+      "detail": {
+        "en": "As io.github.github/github-mcp-server. This only proves control of the GitHub account.",
+        "zh": "登记名为 io.github.github/github-mcp-server，只能证明控制了该 GitHub 账号。"
+      },
+      "data": {
+        "names": [
+          "io.github.github/github-mcp-server"
+        ]
+      }
+    },
+    {
+      "ruleId": "CI_BUILT_RELEASES",
+      "severity": "trust",
+      "weight": -15,
+      "title": {
+        "en": "Release files are built by CI",
+        "zh": "发布文件由 CI 自动构建"
+      },
+      "detail": {
+        "en": "Uploaded by a bot account, with checksum or signature files.",
+        "zh": "由机器人账号上传，并附带校验和或签名文件。"
+      }
+    },
+    {
+      "ruleId": "ESTABLISHED_OWNER",
+      "severity": "trust",
+      "weight": -15,
+      "title": {
+        "en": "Owner is an established account",
+        "zh": "作者是长期活跃的账号"
+      },
+      "detail": {
+        "en": "18 years old, 95,758 followers.",
+        "zh": "注册 18 年，95,758 个关注者。"
+      }
+    },
+    {
+      "ruleId": "ORGANIC_ENGAGEMENT",
+      "severity": "trust",
+      "weight": -10,
+      "title": {
+        "en": "People fork, watch and file issues",
+        "zh": "有人 fork、关注并提交 issue"
+      },
+      "detail": {
+        "en": "5364 forks, 412 watchers, 461 open issues/PRs.",
+        "zh": "5364 个 fork、412 个关注者、461 个未关闭的 issue/PR。"
+      }
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 8,
+  "checkedAt": "2026-11-18T03:06:20.562Z"
+}

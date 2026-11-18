@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/repos/omlahore/RemoveMacAI/stargazers/history?per_page=30",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"6c4c47e489a2af564a3170866955a5a11423c0bde5df3bc1fdd558c800de55bb\"",
+  "x-ratelimit-remaining": "32",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "[{\"week\":1794700800,\"total\":57,\"days\":[24,17,16,0,0,0,0]},{\"week\":1794096000,\"total\":170,\"days\":[20,30,23,23,21,24,29]},{\"week\":1793491200,\"total\":290,\"days\":[67,46,35,40,46,35,21]},{\"week\":1792886400,\"total\":451,\"days\":[42,89,71,81,71,52,45]},{\"week\":1792281600,\"total\":319,\"days\":[56,70,50,53,28,32,30]},{\"week\":1791676800,\"total\":775,\"days\":[208,148,143,76,84,66,50]},{\"week\":1791072000,\"total\":3954,\"days\":[566,1583,881,404,201,141,178]},{\"week\":1790467200,\"total\":140,\"days\":[0,0,0,0,0,83,57]}]",
+ "fetchedAt": 1794970985185
+}

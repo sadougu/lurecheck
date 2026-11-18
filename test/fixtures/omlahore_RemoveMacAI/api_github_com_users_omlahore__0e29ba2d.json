@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/users/omlahore",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"53a7a0ea531da1e72a33ff0538312684ecedae01aaa8a65bdf80cd24c37b6eae\"",
+  "x-ratelimit-remaining": "31",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"login\":\"omlahore\",\"id\":119071446,\"node_id\":\"U_kgDOBxji1g\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/119071446?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/omlahore\",\"html_url\":\"https://github.com/omlahore\",\"followers_url\":\"https://api.github.com/users/omlahore/followers\",\"following_url\":\"https://api.github.com/users/omlahore/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/omlahore/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/omlahore/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/omlahore/subscriptions\",\"organizations_url\":\"https://api.github.com/users/omlahore/orgs\",\"repos_url\":\"https://api.github.com/users/omlahore/repos\",\"events_url\":\"https://api.github.com/users/omlahore/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/omlahore/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false,\"name\":\"Om Lahore\",\"company\":null,\"blog\":\"\",\"location\":\"Mumbai, India\",\"email\":null,\"hireable\":true,\"bio\":\"Software engineer, Go and Kubernetes. Volcano (CNCF) member. Built RemoveMacAI (#1 on Hacker News). Open to new roles.\",\"twitter_username\":\"OmLahorey\",\"public_repos\":126,\"public_gists\":1,\"followers\":95,\"following\":4,\"created_at\":\"2022-11-25T17:31:18Z\",\"updated_at\":\"2026-10-27T09:14:17Z\"}",
+ "fetchedAt": 1794970985133
+}

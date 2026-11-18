@@ -1,0 +1,86 @@
+import { readFileSync } from "node:fs";
+import type { Http } from "../github/http.js";
+import { githubRefFromString, refKey } from "../target.js";
+import type { RepoRef } from "../types.js";
+
+export interface IocSource {
+  id: string;
+  url: string;
+  attribution: string;
+}
+
+/**
+ * Public indicator lists. They are downloaded at runtime and cached; nothing is bundled,
+ * because the publishers have not attached a license to the data.
+ */
+export const IOC_SOURCES: IocSource[] = [
+  {
+    id: "island-agentbaiting-2026-07",
+    url: "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
+    attribution: "Island Security Research, AgentBaiting / FakeGit (July 2026)",
+  },
+];
+
+const IOC_TTL_MS = 24 * 60 * 60 * 1000;
+
+export class IocStore {
+  private readonly entries = new Map<string, string>();
+  readonly loaded: string[] = [];
+  readonly failed: string[] = [];
+
+  /** Builds a store from known `owner/repo` strings (tests, local lists). */
+  static fromList(list: string[], sourceId = "local"): IocStore {
+    const store = new IocStore();
+    store.addLines(list.join("\n"), sourceId);
+    store.loaded.push(sourceId);
+    return store;
+  }
+
+  /** Loads every public source (cached for 24h) plus an optional local file. */
+  static async load(http: Http, opts: { localFile?: string | null; sources?: IocSource[] } = {}): Promise<IocStore> {
+    const store = new IocStore();
+    const sources = opts.sources ?? IOC_SOURCES;
+    await Promise.all(
+      sources.map(async (src) => {
+        try {
+          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS);
+          if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+          store.addLines(response.body, src.attribution);
+          store.loaded.push(src.id);
+        } catch {
+          store.failed.push(src.id);
+        }
+      }),
+    );
+    const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
+    if (local) {
+      try {
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
+        store.loaded.push("local");
+      } catch {
+        store.failed.push("local");
+      }
+    }
+    return store;
+  }
+
+  /** Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry. */
+  private addLines(text: string, source: string): void {
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith("#") || /^repository\s*,/i.test(t)) continue;
+      const first = t.split(",")[0] ?? "";
+      const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      if (ref) this.entries.set(refKey(ref), source);
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  lookup(ref: RepoRef): { source: string } | null {
+    const source = this.entries.get(refKey(ref));
+    return source ? { source } : null;
+  }
+}

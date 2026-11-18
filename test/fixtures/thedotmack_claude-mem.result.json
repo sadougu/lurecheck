@@ -1,0 +1,41 @@
+{
+  "target": "thedotmack/claude-mem",
+  "repo": "thedotmack/claude-mem",
+  "verdict": "no-lure-signals",
+  "score": 0,
+  "evidence": [],
+  "trust": [
+    {
+      "ruleId": "ESTABLISHED_OWNER",
+      "severity": "trust",
+      "weight": -15,
+      "title": {
+        "en": "Owner is an established account",
+        "zh": "作者是长期活跃的账号"
+      },
+      "detail": {
+        "en": "15 years old, 2,527 followers.",
+        "zh": "注册 15 年，2,527 个关注者。"
+      }
+    },
+    {
+      "ruleId": "ORGANIC_ENGAGEMENT",
+      "severity": "trust",
+      "weight": -10,
+      "title": {
+        "en": "People fork, watch and file issues",
+        "zh": "有人 fork、关注并提交 issue"
+      },
+      "detail": {
+        "en": "10255 forks, 361 watchers, 79 open issues/PRs.",
+        "zh": "10255 个 fork、361 个关注者、79 个未关闭的 issue/PR。"
+      }
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 8,
+  "checkedAt": "2026-11-18T03:03:03.084Z"
+}

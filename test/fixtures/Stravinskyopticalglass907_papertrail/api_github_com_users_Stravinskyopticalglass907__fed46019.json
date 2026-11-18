@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/users/Stravinskyopticalglass907",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"6b1d70fa316058608d38aff68ab70002c87b169d2cfe8dc464edca2691b3866e\"",
+  "x-ratelimit-remaining": "22",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"login\":\"Stravinskyopticalglass907\",\"id\":269040974,\"node_id\":\"U_kgDOEAk9Tg\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/269040974?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/Stravinskyopticalglass907\",\"html_url\":\"https://github.com/Stravinskyopticalglass907\",\"followers_url\":\"https://api.github.com/users/Stravinskyopticalglass907/followers\",\"following_url\":\"https://api.github.com/users/Stravinskyopticalglass907/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/Stravinskyopticalglass907/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/Stravinskyopticalglass907/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/Stravinskyopticalglass907/subscriptions\",\"organizations_url\":\"https://api.github.com/users/Stravinskyopticalglass907/orgs\",\"repos_url\":\"https://api.github.com/users/Stravinskyopticalglass907/repos\",\"events_url\":\"https://api.github.com/users/Stravinskyopticalglass907/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/Stravinskyopticalglass907/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false,\"name\":null,\"company\":null,\"blog\":\"\",\"location\":null,\"email\":null,\"hireable\":null,\"bio\":null,\"twitter_username\":null,\"public_repos\":1,\"public_gists\":0,\"followers\":0,\"following\":0,\"created_at\":\"2026-03-17T22:20:06Z\",\"updated_at\":\"2026-03-18T09:47:44Z\"}",
+ "fetchedAt": 1794971139301
+}

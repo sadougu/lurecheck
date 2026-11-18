@@ -1,0 +1,43 @@
+{
+  "name": "lurecheck",
+  "version": "0.1.0",
+  "description": "Check whether a GitHub repo, agent skill or MCP server is a lure or an impersonation before you (or your AI agent) install it.",
+  "type": "module",
+  "bin": {
+    "lurecheck": "dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup && node scripts/copy-plugin-dist.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "eval": "node dist/eval.mjs"
+  },
+  "keywords": [
+    "security",
+    "supply-chain",
+    "github",
+    "mcp",
+    "agent-skills",
+    "claude-code",
+    "malware",
+    "fake-stars"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^26.6.6",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0",
+    "zod": "^4.6.7"
+  }
+}

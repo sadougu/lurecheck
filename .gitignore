@@ -1,0 +1,7 @@
+node_modules/
+/dist/
+# plugin/dist is committed on purpose: marketplace installs run it without npm install.
+eval/results/
+eval/samples*.json
+*.log
+.env

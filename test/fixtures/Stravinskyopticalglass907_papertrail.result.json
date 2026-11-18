@@ -1,0 +1,130 @@
+{
+  "target": "Stravinskyopticalglass907/papertrail",
+  "repo": "Stravinskyopticalglass907/papertrail",
+  "verdict": "high",
+  "score": 100,
+  "evidence": [
+    {
+      "ruleId": "README_ARCHIVE_LURE",
+      "severity": "critical",
+      "weight": 100,
+      "title": {
+        "en": "README funnels you to a downloadable archive or executable",
+        "zh": "README 把你引导去下载压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "4 of 4 links point to the same file (https://raw.githubusercontent.com/Stravinskyopticalglass907/papertrail/main/figures/Software_3.2.zip). Real skills, MCP servers and libraries install from source, not from a zip.",
+        "zh": "README 的 4 个链接里有 4 个指向同一个文件（https://raw.githubusercontent.com/Stravinskyopticalglass907/papertrail/main/figures/Software_3.2.zip）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。"
+      },
+      "data": {
+        "archiveLinks": 4,
+        "clickableLinks": 4,
+        "share": 1,
+        "urls": [
+          "https://raw.githubusercontent.com/Stravinskyopticalglass907/papertrail/main/figures/Software_3.2.zip"
+        ],
+        "coaching": [
+          "no-tech-skill"
+        ]
+      }
+    },
+    {
+      "ruleId": "AGENT_ARTIFACT_AS_BINARY",
+      "severity": "signal",
+      "weight": 30,
+      "title": {
+        "en": "Presents itself as a skill / MCP server / agent plugin but installs from an archive",
+        "zh": "自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包"
+      },
+      "detail": {
+        "en": "There is no SKILL.md, package manifest or server.json; the only install path is a downloaded file.",
+        "zh": "仓库里没有 SKILL.md、包清单或 server.json，唯一的安装方式是下载文件。"
+      }
+    },
+    {
+      "ruleId": "ARCHIVE_IN_REPO",
+      "severity": "signal",
+      "weight": 15,
+      "title": {
+        "en": "Archives or executables are committed to the repository",
+        "zh": "仓库里直接提交了压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "1 file(s), e.g. figures/Software_3.2.zip. Nobody can review what is inside.",
+        "zh": "共 1 个，例如 figures/Software_3.2.zip。里面是什么没人能审查。"
+      },
+      "data": {
+        "files": [
+          {
+            "path": "figures/Software_3.2.zip",
+            "size": 466717
+          }
+        ]
+      }
+    },
+    {
+      "ruleId": "BYPASS_WARNINGS_COACHING",
+      "severity": "signal",
+      "weight": 12,
+      "title": {
+        "en": "README coaches you past security warnings",
+        "zh": "README 教你绕过安全警告"
+      },
+      "detail": {
+        "en": "Found: no-tech-skill. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.",
+        "zh": "命中：no-tech-skill。正规项目很少会让用户忽略 SmartScreen、关闭杀毒软件或者\"不需要任何技术知识\"。"
+      },
+      "data": {
+        "hits": [
+          "no-tech-skill"
+        ]
+      }
+    },
+    {
+      "ruleId": "ISSUES_DISABLED",
+      "severity": "signal",
+      "weight": 8,
+      "title": {
+        "en": "Issues are turned off",
+        "zh": "Issues 被关闭了"
+      },
+      "detail": {
+        "en": "Nobody can report a problem on this repository.",
+        "zh": "别人没法在这个仓库里报告问题。"
+      }
+    },
+    {
+      "ruleId": "GENERATED_USERNAME",
+      "severity": "signal",
+      "weight": 8,
+      "title": {
+        "en": "Username looks machine-generated",
+        "zh": "用户名像是批量生成的"
+      },
+      "detail": {
+        "en": "\"Stravinskyopticalglass907\" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.",
+        "zh": "\"Stravinskyopticalglass907\"符合\"拼接单词 + 三位数字\"的模式，FakeGit 的数千个假账号都是这样。"
+      }
+    },
+    {
+      "ruleId": "THROWAWAY_ACCOUNT",
+      "severity": "signal",
+      "weight": 5,
+      "title": {
+        "en": "Owner has no followers and almost no repositories",
+        "zh": "作者没有关注者，几乎没有别的仓库"
+      },
+      "detail": {
+        "en": "0 followers, 1 public repos.",
+        "zh": "0 个关注者，1 个公开仓库。"
+      }
+    }
+  ],
+  "trust": [],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 9,
+  "checkedAt": "2026-11-18T03:05:38.618Z"
+}

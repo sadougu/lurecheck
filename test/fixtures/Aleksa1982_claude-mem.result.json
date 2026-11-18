@@ -1,0 +1,120 @@
+{
+  "target": "Aleksa1982/claude-mem",
+  "repo": "Aleksa1982/claude-mem",
+  "verdict": "high",
+  "score": 100,
+  "evidence": [
+    {
+      "ruleId": "README_ARCHIVE_LURE",
+      "severity": "critical",
+      "weight": 100,
+      "title": {
+        "en": "README funnels you to a downloadable archive or executable",
+        "zh": "README 把你引导去下载压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "4 of 4 links point to the same file (https://github.com/Aleksa1982/claude-mem/raw/refs/heads/main/src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip). Real skills, MCP servers and libraries install from source, not from a zip.",
+        "zh": "README 的 4 个链接里有 4 个指向同一个文件（https://github.com/Aleksa1982/claude-mem/raw/refs/heads/main/src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。"
+      },
+      "data": {
+        "archiveLinks": 4,
+        "clickableLinks": 4,
+        "share": 1,
+        "urls": [
+          "https://github.com/Aleksa1982/claude-mem/raw/refs/heads/main/src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip"
+        ],
+        "coaching": []
+      }
+    },
+    {
+      "ruleId": "CLONED_HISTORY_IMPERSONATION",
+      "severity": "critical",
+      "weight": 100,
+      "title": {
+        "en": "Copy of thedotmack/claude-mem re-published under another account",
+        "zh": "thedotmack/claude-mem 的复制品，被换了个账号重新发布"
+      },
+      "detail": {
+        "en": "Commit f7561bd4f8ec also exists in thedotmack/claude-mem (118,025 stars), but this repo is not a GitHub fork. Every commit by Aleksa1982 only edits the README. It also ships or links an archive. Use the original instead.",
+        "zh": "提交 f7561bd4f8ec 同样存在于 thedotmack/claude-mem（118,025 星），但本仓库并不是 GitHub fork。Aleksa1982 的所有提交都只改了 README。它还附带或链接了压缩包。请改用原仓库。"
+      },
+      "data": {
+        "original": "thedotmack/claude-mem",
+        "originalStars": 118025,
+        "copiedSha": "f7561bd4f8ecf9f78bca736ba342dd4f1d65d534",
+        "readmeOnlyOwnerCommits": true
+      }
+    },
+    {
+      "ruleId": "ARCHIVE_IN_REPO",
+      "severity": "signal",
+      "weight": 15,
+      "title": {
+        "en": "Archives or executables are committed to the repository",
+        "zh": "仓库里直接提交了压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "2 file(s), e.g. scripts/translate-readme/claude_mem_3.1.zip, src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip. Nobody can review what is inside.",
+        "zh": "共 2 个，例如 scripts/translate-readme/claude_mem_3.1.zip, src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip。里面是什么没人能审查。"
+      },
+      "data": {
+        "files": [
+          {
+            "path": "scripts/translate-readme/claude_mem_3.1.zip",
+            "size": 1394781
+          },
+          {
+            "path": "src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip",
+            "size": 587570
+          }
+        ]
+      }
+    },
+    {
+      "ruleId": "README_ONLY_ACTIVITY",
+      "severity": "signal",
+      "weight": 10,
+      "title": {
+        "en": "Recent activity is only README edits",
+        "zh": "最近的提交全是改 README"
+      },
+      "detail": {
+        "en": "5 of the last 5 commits are \"Update README.md\". Lure operators bump the README to look maintained and to rotate download links.",
+        "zh": "最近 5 次提交里有 5 次是\"Update README.md\"。诱饵运营者靠改 README 装作有人维护，并轮换下载链接。"
+      }
+    },
+    {
+      "ruleId": "ISSUES_DISABLED",
+      "severity": "signal",
+      "weight": 8,
+      "title": {
+        "en": "Issues are turned off",
+        "zh": "Issues 被关闭了"
+      },
+      "detail": {
+        "en": "Nobody can report a problem on this repository.",
+        "zh": "别人没法在这个仓库里报告问题。"
+      }
+    },
+    {
+      "ruleId": "THROWAWAY_ACCOUNT",
+      "severity": "signal",
+      "weight": 5,
+      "title": {
+        "en": "Owner has no followers and almost no repositories",
+        "zh": "作者没有关注者，几乎没有别的仓库"
+      },
+      "detail": {
+        "en": "0 followers, 2 public repos.",
+        "zh": "0 个关注者，2 个公开仓库。"
+      }
+    }
+  ],
+  "trust": [],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 9,
+  "checkedAt": "2026-11-18T03:02:59.506Z"
+}

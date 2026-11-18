@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/repos/pravinpote1985/serato-dj-pro-2026/stargazers/history?per_page=30",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"ede89aa8397a7141356d7f0652213f9f27b0492ff80287316ca561e9e6f0809d\"",
+  "x-ratelimit-remaining": "46",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "[{\"week\":1794700800,\"total\":0,\"days\":[0,0,0,0,0,0,0]},{\"week\":1794096000,\"total\":955,\"days\":[87,148,236,484,0,0,0]},{\"week\":1793491200,\"total\":147,\"days\":[0,0,0,0,0,0,147]}]",
+ "fetchedAt": 1794970982288
+}

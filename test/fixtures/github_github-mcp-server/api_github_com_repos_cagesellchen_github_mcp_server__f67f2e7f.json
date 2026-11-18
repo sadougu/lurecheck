@@ -1,0 +1,12 @@
+{
+ "url": "https://api.github.com/repos/cagesellchen/github-mcp-server",
+ "accept": "application/vnd.github+json",
+ "status": 404,
+ "headers": {
+  "x-ratelimit-remaining": "11",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/repos/repos#get-a-repository\",\"status\":\"404\"}",
+ "fetchedAt": 1794971181941
+}

@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/users/Aleksa1982",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"239a72edef039500bba9419c686921db567fc6cf66f5696675b18663946173da\"",
+  "x-ratelimit-remaining": "53",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"login\":\"Aleksa1982\",\"id\":208284500,\"node_id\":\"U_kgDODGorVA\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/208284500?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/Aleksa1982\",\"html_url\":\"https://github.com/Aleksa1982\",\"followers_url\":\"https://api.github.com/users/Aleksa1982/followers\",\"following_url\":\"https://api.github.com/users/Aleksa1982/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/Aleksa1982/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/Aleksa1982/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/Aleksa1982/subscriptions\",\"organizations_url\":\"https://api.github.com/users/Aleksa1982/orgs\",\"repos_url\":\"https://api.github.com/users/Aleksa1982/repos\",\"events_url\":\"https://api.github.com/users/Aleksa1982/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/Aleksa1982/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false,\"name\":null,\"company\":null,\"blog\":\"\",\"location\":null,\"email\":null,\"hireable\":null,\"bio\":null,\"twitter_username\":null,\"public_repos\":2,\"public_gists\":0,\"followers\":0,\"following\":0,\"created_at\":\"2025-04-19T16:03:00Z\",\"updated_at\":\"2025-08-04T10:27:51Z\"}",
+ "fetchedAt": 1794970980363
+}

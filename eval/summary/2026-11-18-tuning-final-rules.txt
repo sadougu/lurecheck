@@ -1,0 +1,32 @@
+
+lures (live): 200   legit: 183
+recall, high only:        95.0%
+recall, high or review:   100.0%
+false positives, high:    0.0%
+false positives, review+: 0.0%
+incomplete:               0.0%
+
+rule hits (lure / legit):
+  README_ARCHIVE_LURE            189 / 0
+  ARCHIVE_IN_REPO                181 / 14
+  ISSUES_DISABLED                176 / 7
+  LURE_STYLE_ARCHIVE_NAME        170 / 0
+  README_ONLY_ACTIVITY           144 / 1
+  THROWAWAY_ACCOUNT              86 / 0
+  FAKE_METRIC_BADGES             39 / 2
+  BYPASS_WARNINGS_COACHING       32 / 6
+  CLONED_HISTORY_IMPERSONATION   27 / 0
+  SAME_NAME_AS_POPULAR           16 / 0
+  AGENT_ARTIFACT_AS_BINARY       11 / 0
+  GENERATED_USERNAME             10 / 0
+  README_REDIRECTS_TO_OTHER_REPO 5 / 2
+  PAGES_DOWNLOAD_REDIRECT        2 / 1
+  COPIED_HISTORY                 2 / 1
+  PIRACY_BAIT                    1 / 0
+  VERIFIED_ORGANIZATION          0 / 58
+  ORGANIC_ENGAGEMENT             0 / 158
+  OFFICIAL_MCP_REGISTRY          0 / 9
+  CI_BUILT_RELEASES              0 / 65
+  ESTABLISHED_OWNER              0 / 136
+  ARCHIVE_DOWNLOAD_LINK          0 / 7
+  STAR_BURST_THEN_FLAT           0 / 1

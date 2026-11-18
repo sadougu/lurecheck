@@ -1,0 +1,252 @@
+import type { GitHubClient } from "./github/client.js";
+import { BudgetError, RateLimitError } from "./github/http.js";
+import type { IocStore } from "./sources/ioc.js";
+import { lookupMcpRegistry } from "./sources/registries.js";
+import { levenshtein, looksLikeAgentArtifact } from "./util.js";
+import type {
+  CommitInfo,
+  DailyStars,
+  ImpersonationInfo,
+  OwnerInfo,
+  ReleaseInfo,
+  RepoData,
+  RepoMeta,
+  RepoRef,
+  TreeInfo,
+} from "./types.js";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Json = any;
+
+export function parseMeta(j: Json): RepoMeta {
+  return {
+    fullName: j.full_name,
+    owner: j.owner?.login ?? String(j.full_name).split("/")[0],
+    ownerType: j.owner?.type ?? "User",
+    name: j.name,
+    description: j.description ?? "",
+    fork: Boolean(j.fork),
+    parent: j.parent?.full_name ?? null,
+    archived: Boolean(j.archived),
+    stars: j.stargazers_count ?? 0,
+    forks: j.forks_count ?? 0,
+    watchers: typeof j.subscribers_count === "number" ? j.subscribers_count : null,
+    openIssues: j.open_issues_count ?? 0,
+    hasIssues: j.has_issues !== false,
+    topics: Array.isArray(j.topics) ? j.topics : [],
+    language: j.language ?? null,
+    createdAt: j.created_at,
+    pushedAt: j.pushed_at,
+    homepage: j.homepage || null,
+    defaultBranch: j.default_branch ?? "HEAD",
+    sizeKb: j.size ?? 0,
+  };
+}
+
+export function parseOwner(j: Json): OwnerInfo {
+  return {
+    login: j.login,
+    type: j.type ?? "User",
+    createdAt: j.created_at ?? null,
+    followers: typeof j.followers === "number" ? j.followers : null,
+    publicRepos: typeof j.public_repos === "number" ? j.public_repos : null,
+    isVerified: typeof j.is_verified === "boolean" ? j.is_verified : null,
+    blog: j.blog || null,
+    name: j.name || null,
+    bio: j.bio || null,
+  };
+}
+
+/** Flattens the weekly `stargazers/history` payload into an ascending daily series. */
+export function parseStarHistory(weeks: Json[]): DailyStars[] {
+  const out: DailyStars[] = [];
+  for (const w of weeks) {
+    const start = Number(w.week);
+    const days: number[] = Array.isArray(w.days) ? w.days : [];
+    days.forEach((count, i) => {
+      out.push({ date: new Date((start + i * 86400) * 1000).toISOString().slice(0, 10), count: Number(count) || 0 });
+    });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function parseCommits(list: Json[]): CommitInfo[] {
+  return list.map((c) => ({
+    sha: c.sha,
+    authorLogin: c.author?.login ?? null,
+    committerLogin: c.committer?.login ?? null,
+    authorName: c.commit?.author?.name ?? null,
+    date: c.commit?.author?.date ?? null,
+    message: String(c.commit?.message ?? "").split("\n")[0] ?? "",
+  }));
+}
+
+export function parseReleases(list: Json[]): ReleaseInfo[] {
+  return list.map((r) => ({
+    tag: r.tag_name,
+    author: r.author?.login ?? null,
+    draft: Boolean(r.draft),
+    prerelease: Boolean(r.prerelease),
+    assets: (r.assets ?? []).map((a: Json) => ({
+      name: a.name,
+      size: a.size ?? 0,
+      uploader: a.uploader?.login ?? null,
+      downloads: a.download_count ?? 0,
+    })),
+  }));
+}
+
+export function parseTree(j: Json): TreeInfo {
+  return {
+    truncated: Boolean(j.truncated),
+    files: (j.tree ?? []).filter((t: Json) => t.type === "blob").map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
+  };
+}
+
+function isBot(login: string): boolean {
+  return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
+}
+
+/**
+ * Finds the repository this one copies or mimics.
+ * 1. copied history: the newest commit by someone other than the owner names an original
+ *    `<author>/<same name>`; the commit SHA must exist there.
+ * 2. same name: a far more popular, non-fork repository with the exact same name.
+ */
+export async function findImpersonation(
+  gh: GitHubClient,
+  meta: RepoMeta,
+  commits: CommitInfo[] | undefined,
+): Promise<ImpersonationInfo | null> {
+  if (meta.fork) return null;
+  const self = meta.fullName.toLowerCase();
+  const ownerL = meta.owner.toLowerCase();
+
+  const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
+  if (foreign?.authorLogin) {
+    const orig = await gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`);
+    if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
+      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`);
+      if (commit) {
+        return {
+          original: orig.full_name,
+          originalStars: orig.stargazers_count,
+          method: "copied-history",
+          copiedSha: foreign.sha,
+          ownerDistance: levenshtein(String(orig.owner?.login ?? ""), meta.owner),
+        };
+      }
+    }
+  }
+
+  if (meta.stars < 2000 && meta.name.length >= 4) {
+    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
+    const s = await gh.json<Json>(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    const hit = (s?.items ?? []).find(
+      (i: Json) =>
+        String(i.name).toLowerCase() === meta.name.toLowerCase() &&
+        String(i.full_name).toLowerCase() !== self &&
+        (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20),
+    );
+    if (hit) {
+      return {
+        original: hit.full_name,
+        originalStars: hit.stargazers_count,
+        method: "same-name",
+        ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner),
+      };
+    }
+  }
+  return null;
+}
+
+export interface CollectDeps {
+  gh: GitHubClient;
+  ioc: IocStore | null;
+  /** Skip the MCP Registry lookup (tests, offline). */
+  skipRegistry?: boolean;
+  now?: Date;
+}
+
+/** Gathers everything the rules need. Each collector may fail on its own; failures are recorded in `missing`. */
+export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<RepoData> {
+  const { gh } = deps;
+  const data: RepoData = { ref, missing: [], rateLimited: false, notFound: false };
+  data.ioc = deps.ioc?.lookup(ref) ?? null;
+
+  const note = (name: string, err: unknown) => {
+    data.missing.push(name);
+    if (err instanceof RateLimitError || err instanceof BudgetError) data.rateLimited = true;
+  };
+
+  let metaJson: Json | null;
+  try {
+    metaJson = await gh.json<Json>(`/repos/${ref.owner}/${ref.repo}`);
+  } catch (err) {
+    note("meta", err);
+    return data;
+  }
+  if (!metaJson) {
+    data.notFound = true;
+    return data;
+  }
+  const meta = parseMeta(metaJson);
+  data.meta = meta;
+  const base = `/repos/${meta.fullName}`;
+  const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+
+  const tasks: Record<string, () => Promise<void>> = {
+    readme: async () => {
+      data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";
+    },
+    commits: async () => {
+      const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
+      data.commits = list ? parseCommits(list) : [];
+    },
+    tree: async () => {
+      const t = await gh.json<Json>(`${base}/git/trees/${encodeURIComponent(meta.defaultBranch)}?recursive=1`);
+      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+    },
+    releases: async () => {
+      const list = await gh.json<Json[]>(`${base}/releases?per_page=5`);
+      data.releases = list ? parseReleases(list) : [];
+    },
+    starHistory: async () => {
+      const weeks = await gh.json<Json[]>(`${base}/stargazers/history?per_page=30`);
+      if (!weeks) throw new Error("star history unavailable");
+      data.starHistory = parseStarHistory(weeks);
+      const ageDays = ((deps.now ?? new Date()).getTime() - Date.parse(meta.createdAt)) / 86_400_000;
+      data.starHistoryComplete = ageDays <= 30 * 7 - 7;
+    },
+    owner: async () => {
+      const o = await gh.json<Json>(ownerPath);
+      if (o) data.owner = parseOwner(o);
+      else throw new Error("owner unavailable");
+    },
+  };
+
+  await Promise.all(
+    Object.entries(tasks).map(async ([name, fn]) => {
+      try {
+        await fn();
+      } catch (err) {
+        note(name, err);
+      }
+    }),
+  );
+
+  try {
+    data.impersonation = await findImpersonation(gh, meta, data.commits);
+  } catch (err) {
+    note("impersonation", err);
+  }
+
+  if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
+    try {
+      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref);
+    } catch (err) {
+      note("mcpRegistry", err);
+    }
+  }
+  return data;
+}

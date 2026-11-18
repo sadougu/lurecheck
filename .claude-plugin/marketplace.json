@@ -1,0 +1,13 @@
+{
+  "name": "lurecheck",
+  "owner": {
+    "name": "lurecheck contributors"
+  },
+  "plugins": [
+    {
+      "name": "lurecheck",
+      "source": "./plugin",
+      "description": "Stops Claude from cloning or installing lure repos, fake skills and impersonated MCP servers."
+    }
+  ]
+}

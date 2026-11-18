@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/repos/Stravinskyopticalglass907/papertrail/releases?per_page=5",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "\"74d1db57f0fec3481bb6b4d9bcdc020d656635ec6c53ee589d27a8831cbbe280\"",
+  "x-ratelimit-remaining": "23",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "[]",
+ "fetchedAt": 1794971139299
+}

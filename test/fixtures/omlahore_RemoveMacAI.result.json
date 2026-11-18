@@ -1,0 +1,60 @@
+{
+  "target": "omlahore/RemoveMacAI",
+  "repo": "omlahore/RemoveMacAI",
+  "verdict": "no-lure-signals",
+  "score": 0,
+  "evidence": [
+    {
+      "ruleId": "ARCHIVE_DOWNLOAD_LINK",
+      "severity": "signal",
+      "weight": 20,
+      "title": {
+        "en": "README links straight to an archive or executable",
+        "zh": "README 直接链接到压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "Linked file: https://github.com/omlahore/RemoveMacAI/releases/latest/download/RemoveMacAI.zip.",
+        "zh": "链接的文件：https://github.com/omlahore/RemoveMacAI/releases/latest/download/RemoveMacAI.zip。"
+      },
+      "data": {
+        "urls": [
+          "https://github.com/omlahore/RemoveMacAI/releases/latest/download/RemoveMacAI.zip"
+        ]
+      }
+    }
+  ],
+  "trust": [
+    {
+      "ruleId": "CI_BUILT_RELEASES",
+      "severity": "trust",
+      "weight": -15,
+      "title": {
+        "en": "Release files are built by CI",
+        "zh": "发布文件由 CI 自动构建"
+      },
+      "detail": {
+        "en": "Uploaded by a bot account, with checksum or signature files.",
+        "zh": "由机器人账号上传，并附带校验和或签名文件。"
+      }
+    },
+    {
+      "ruleId": "ORGANIC_ENGAGEMENT",
+      "severity": "trust",
+      "weight": -10,
+      "title": {
+        "en": "People fork, watch and file issues",
+        "zh": "有人 fork、关注并提交 issue"
+      },
+      "detail": {
+        "en": "176 forks, 31 watchers, 10 open issues/PRs.",
+        "zh": "176 个 fork、31 个关注者、10 个未关闭的 issue/PR。"
+      }
+    }
+  ],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 8,
+  "checkedAt": "2026-11-18T03:03:04.399Z"
+}

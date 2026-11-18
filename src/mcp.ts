@@ -1,0 +1,118 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { Checker, checkerOptionsFromEnv } from "./check.js";
+import { VERSION } from "./cli.js";
+import { extractTargets } from "./parse-command.js";
+import { detectLang, formatResult } from "./report.js";
+import { VERDICT_RANK } from "./score.js";
+import type { CheckResult } from "./types.js";
+
+function compact(r: CheckResult) {
+  return {
+    target: r.target,
+    repo: r.repo,
+    npmPackage: r.npmPackage,
+    verdict: r.verdict,
+    score: r.score,
+    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
+    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    coverage: r.coverage,
+    error: r.error,
+  };
+}
+
+const GUIDANCE =
+  "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; " +
+  "no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
+
+export function createServer(checker = new Checker(checkerOptionsFromEnv())): McpServer {
+  const server = new McpServer({ name: "lurecheck", version: VERSION });
+  const lang = detectLang(null);
+
+  server.registerTool(
+    "check_repo",
+    {
+      title: "Check a repository, skill or MCP server before installing it",
+      description:
+        "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: " +
+        "downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, " +
+        "plus trust signals such as verified organizations and the official MCP Registry. " +
+        "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
+        GUIDANCE,
+      inputSchema: {
+        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+      },
+    },
+    async ({ target }) => {
+      const r = await checker.check(target);
+      return {
+        content: [
+          { type: "text", text: formatResult(r, lang, false) },
+          { type: "text", text: JSON.stringify(compact(r), null, 2) },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "check_install_command",
+    {
+      title: "Check what a shell command would install",
+      description:
+        "Finds every GitHub repo or npm package that a shell command would clone, download or install " +
+        "(git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) " +
+        "and checks each one. " +
+        GUIDANCE,
+      inputSchema: { command: z.string().describe("The shell command you are about to run") },
+    },
+    async ({ command }) => {
+      const targets = extractTargets(command, { limit: 5 });
+      if (targets.length === 0) {
+        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+      }
+      const results = await Promise.all(targets.map((t) => checker.check(t)));
+      return {
+        content: [
+          { type: "text", text: results.map((r) => formatResult(r, lang, false)).join("\n\n") },
+          { type: "text", text: JSON.stringify(results.map(compact), null, 2) },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    "rank_candidates",
+    {
+      title: "Rank candidate repositories by provenance",
+      description:
+        "When a search turns up several repos, skills or MCP servers that claim to do the same thing, " +
+        "checks each and orders them from most to least trustworthy. Use it before recommending one. " +
+        GUIDANCE,
+      inputSchema: {
+        targets: z.array(z.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+      },
+    },
+    async ({ targets }) => {
+      const results: CheckResult[] = [];
+      for (const t of targets) results.push(await checker.check(t));
+      results.sort((a, b) => VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score);
+      const lines = results.map(
+        (r, i) => `${i + 1}. ${r.repo ?? r.target} — ${r.verdict} (score ${r.score})${r.evidence[0] ? `: ${r.evidence[0].title.en}` : ""}`,
+      );
+      return {
+        content: [
+          { type: "text", text: lines.join("\n") },
+          { type: "text", text: JSON.stringify(results.map(compact), null, 2) },
+        ],
+      };
+    },
+  );
+
+  return server;
+}
+
+export async function runMcpServer(): Promise<void> {
+  const server = createServer();
+  await server.connect(new StdioServerTransport());
+}

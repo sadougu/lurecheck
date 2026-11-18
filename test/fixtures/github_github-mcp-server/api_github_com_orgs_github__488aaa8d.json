@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/orgs/github",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"36791017a30ac020fdc6ad03438451f78c8009a3f5c23260b6c1f38ae58bcae7\"",
+  "x-ratelimit-remaining": "12",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"login\":\"github\",\"id\":9919,\"node_id\":\"MDEyOk9yZ2FuaXphdGlvbjk5MTk=\",\"url\":\"https://api.github.com/orgs/github\",\"repos_url\":\"https://api.github.com/orgs/github/repos\",\"events_url\":\"https://api.github.com/orgs/github/events\",\"hooks_url\":\"https://api.github.com/orgs/github/hooks\",\"issues_url\":\"https://api.github.com/orgs/github/issues\",\"members_url\":\"https://api.github.com/orgs/github/members{/member}\",\"public_members_url\":\"https://api.github.com/orgs/github/public_members{/member}\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/9919?v=4\",\"description\":\"How people build software.\",\"name\":\"GitHub\",\"company\":null,\"blog\":\"https://github.com/about\",\"location\":\"United States of America\",\"email\":null,\"twitter_username\":null,\"is_verified\":true,\"has_organization_projects\":true,\"has_repository_projects\":true,\"public_repos\":572,\"public_gists\":0,\"followers\":95758,\"following\":0,\"html_url\":\"https://github.com/github\",\"created_at\":\"2008-05-11T04:37:31Z\",\"updated_at\":\"2026-05-06T23:12:05Z\",\"archived_at\":null,\"type\":\"Organization\"}",
+ "fetchedAt": 1794971181453
+}
