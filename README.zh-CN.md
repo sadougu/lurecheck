@@ -41,7 +41,7 @@ npx lurecheck check owner/repo --lang zh
 插件会加一个 hook，在执行以下命令前自动检查：`git clone`、`gh repo clone`、`npx`、全局 `npm install`、`uvx --from git+…`、`pip install git+…`、从 GitHub 用 `curl`/`wget` 下载、`claude mcp add … -- …`、`brew tap`。插件还提供 MCP 工具（`check_repo`、`check_install_command`、`rank_candidates`），以及一个让 Claude 在推荐来源前先做核查的 skill。
 
 ```text
-/plugin marketplace add <你的 GitHub 用户名>/lurecheck
+/plugin marketplace add sadougu/lurecheck
 /plugin install lurecheck@lurecheck
 ```
 

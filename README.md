@@ -41,7 +41,7 @@ Node 20+. No account, no telemetry. A GitHub token is optional but recommended: 
 The plugin adds a hook that checks every `git clone`, `gh repo clone`, `npx`, global `npm install`, `uvx --from git+…`, `pip install git+…`, `curl`/`wget` from GitHub, `claude mcp add … -- …` and `brew tap`. It also adds MCP tools (`check_repo`, `check_install_command`, `rank_candidates`) and a skill that tells Claude to vet sources before recommending them.
 
 ```text
-/plugin marketplace add <your-github-user>/lurecheck
+/plugin marketplace add sadougu/lurecheck
 /plugin install lurecheck@lurecheck
 ```
 
