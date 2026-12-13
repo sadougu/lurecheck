@@ -28,6 +28,8 @@ const SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.g
 const CLOUD_DRIVE_HOSTS = /(^|\.)(dropbox\.com|drive\.google\.com)$/i;
 const NON_RESOURCE_FILEHOST_PATH =
   /^\/(index\.html?|home|about|pricing|plans?|pro|business|enterprise|features?|login|signin|sign-in|signup|sign-up|register|account|help|support|docs?|developers?|api|blog|news|press|careers?|contact|privacy|terms|legal|security|status|start|sync|desktop|mobile|apps?)(\/|$)/i;
+const DRIVE_NON_RESOURCE_PATH = /^\/drive(?:\/u\/\d+)?(?:\/my-drive)?\/?$/i;
+const MEGA_NON_RESOURCE_PATH = /^\/download\/?$/i;
 
 const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
 const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
@@ -42,14 +44,24 @@ function pathOf(u: URL): string {
   }
 }
 
-function hasFilehostResource(u: URL, path: string, checkGenericPages: boolean): boolean {
+function hasFilehostResource(
+  u: URL,
+  host: string,
+  path: string,
+  opts: { checkGenericPages: boolean; requirePath?: boolean },
+): boolean {
   const trimmedPath = path.replace(/\/+$/, "");
   const hasPath = trimmedPath.length > 0;
   const hasQuery = u.search.length > 1;
   // Legacy MEGA links carry the file/folder ID in the fragment (https://mega.nz/#!id!key).
   const hasPayloadHash = u.hash.length > 2 && /^#[!F]/i.test(u.hash);
+  if (opts.requirePath && !hasPath) return false;
   if (!hasPath && !hasQuery && !hasPayloadHash) return false;
-  if (checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash) return false;
+  if (opts.checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash) return false;
+  if (!hasPayloadHash) {
+    if (/(^|\.)drive\.google\.com$/i.test(host) && DRIVE_NON_RESOURCE_PATH.test(path)) return false;
+    if (/(^|\.)mega\.nz$/i.test(host) && MEGA_NON_RESOURCE_PATH.test(path)) return false;
+  }
   return true;
 }
 
@@ -127,9 +139,15 @@ export function classifyLink(
 
   if (isGithub && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
   if (host.endsWith(".github.io")) return { kind: "pages" };
-  if (DIRECT_FILE_HOSTS.test(host) && hasFilehostResource(u, path, true)) return { kind: "filehost", filehostKind: "direct" };
-  if (SHORTENER_HOSTS.test(host) && hasFilehostResource(u, path, false)) return { kind: "filehost", filehostKind: "shortener" };
-  if (CLOUD_DRIVE_HOSTS.test(host) && hasFilehostResource(u, path, true)) return { kind: "filehost", filehostKind: "cloud" };
+  if (DIRECT_FILE_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: true })) {
+    return { kind: "filehost", filehostKind: "direct" };
+  }
+  if (SHORTENER_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: false, requirePath: true })) {
+    return { kind: "filehost", filehostKind: "shortener" };
+  }
+  if (CLOUD_DRIVE_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: true })) {
+    return { kind: "filehost", filehostKind: "cloud" };
+  }
   return { kind: "other" };
 }
 
