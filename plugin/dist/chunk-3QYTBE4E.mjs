@@ -1157,13 +1157,13 @@ function isSelfBlobTextScript(l) {
 }
 function suspiciousArchiveLinks(ctx) {
   const { ci, checksums } = ciBuiltReleases(ctx);
-  const owner = ctx.meta.owner.toLowerCase();
+  const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
-    if (l.location === "ci-artifact" && l.linkOwner === owner) return false;
-    if (l.location === "other-github" && l.linkOwner === owner && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
+    if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
@@ -1287,7 +1287,8 @@ var redirectsToOtherRepo = (ctx) => {
   if (ctx.meta.parent && top.repo === ctx.meta.parent.toLowerCase()) return null;
   const funnel = top.releaseLinks >= 2 || top.count >= 3 && top.share >= 0.5;
   if (!funnel) return null;
-  const sibling = top.repo.split("/")[0] === ctx.meta.owner.toLowerCase();
+  const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
+  const sibling = selfOwners.includes(top.repo.split("/")[0] ?? "");
   const weight = sibling && isEstablished(ctx) ? 10 : 25;
   return ev(
     "README_REDIRECTS_TO_OTHER_REPO",
@@ -1710,11 +1711,13 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
   const canonicalRef = { owner: data.meta.owner, repo: data.meta.name };
   const sameAsCanonical = data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() && data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
   const aliases = sameAsCanonical ? [] : [data.ref];
+  const selfOwners = [.../* @__PURE__ */ new Set([canonicalRef.owner.toLowerCase(), ...aliases.map((a) => a.owner.toLowerCase())])];
   const ctx = {
     data,
     meta: data.meta,
     readme: data.readme !== void 0 ? readmeStats(data.readme, canonicalRef, aliases) : null,
-    now
+    now,
+    selfOwners
   };
   const out = [];
   for (const rule of RULES) {

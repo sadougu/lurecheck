@@ -573,6 +573,51 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf(d)).not.toContain("README_REDIRECTS_TO_OTHER_REPO");
     expect(rulesOf(d)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
     expect(rulesOf(d)).not.toContain("README_ARCHIVE_LURE");
+
+    // Pre-transfer owner CI artifacts (nightly.link) and sibling repos are also treated as self-owned,
+    // while unrelated third-party nightly.link artifacts remain suspicious.
+    const docs = Array.from({ length: 20 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+    const oldOwnerNightly = data(
+      {
+        ref: { owner: "old-owner", repo: "app" },
+        readme: `${docs} [Nightly](https://nightly.link/old-owner/app/actions/runs/12345/app.zip)`,
+      },
+      { fullName: "new-org/app", owner: "new-org", ownerType: "Organization", name: "app" },
+    );
+    expect(rulesOf(oldOwnerNightly)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+    expect(rulesOf(oldOwnerNightly)).not.toContain("README_ARCHIVE_LURE");
+
+    const thirdPartyNightly = data(
+      {
+        ref: { owner: "old-owner", repo: "app" },
+        readme: `${docs} [Nightly](https://nightly.link/attacker/app/actions/runs/12345/app.zip)`,
+      },
+      { fullName: "new-org/app", owner: "new-org", ownerType: "Organization", name: "app" },
+    );
+    expect(rulesOf(thirdPartyNightly)).toContain("ARCHIVE_DOWNLOAD_LINK");
+
+    // Sibling repo under the pre-transfer owner receives the lighter sibling weight (10) on an established repo.
+    const establishedOrg = {
+      login: "new-org",
+      type: "Organization",
+      createdAt: "2018-01-01T00:00:00Z",
+      followers: 500,
+      publicRepos: 10,
+      isVerified: null,
+      blog: null,
+      name: null,
+      bio: null,
+    };
+    const oldOwnerSibling = data(
+      {
+        ref: { owner: "old-owner", repo: "app" },
+        owner: establishedOrg,
+        readme: "[Installer](https://github.com/old-owner/app-installer/releases) [Latest](https://github.com/old-owner/app-installer/releases/latest)",
+      },
+      { fullName: "new-org/app", owner: "new-org", ownerType: "Organization", name: "app" },
+    );
+    const siblingEv = runRules(oldOwnerSibling, NOW).find((e) => e.ruleId === "README_REDIRECTS_TO_OTHER_REPO");
+    expect(siblingEv?.weight).toBe(10);
   });
 
   it("classifies a repo's own /archive/ source zip as repo-release consistently with codeload", () => {

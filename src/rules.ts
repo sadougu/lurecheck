@@ -19,6 +19,8 @@ export interface RuleContext {
   meta: RepoMeta;
   readme: ReadmeStats | null;
   now: Date;
+  /** Lower-cased canonical owner plus any GitHub-confirmed redirect alias owner (from data.ref). */
+  selfOwners?: string[];
 }
 
 type Rule = (ctx: RuleContext) => Evidence | null;
@@ -118,13 +120,13 @@ function isSelfBlobTextScript(l: ReadmeLink): boolean {
  */
 function suspiciousArchiveLinks(ctx: RuleContext) {
   const { ci, checksums } = ciBuiltReleases(ctx);
-  const owner = ctx.meta.owner.toLowerCase();
+  const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
-    if (l.location === "ci-artifact" && l.linkOwner === owner) return false;
-    if (l.location === "other-github" && l.linkOwner === owner && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
+    if (l.location === "other-github" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
@@ -275,7 +277,8 @@ const redirectsToOtherRepo: Rule = (ctx) => {
   const funnel = top.releaseLinks >= 2 || (top.count >= 3 && top.share >= 0.5);
   if (!funnel) return null;
   // Established projects often ship from a sibling repo (an installer, a desktop build). Lure accounts are throwaways.
-  const sibling = top.repo.split("/")[0] === ctx.meta.owner.toLowerCase();
+  const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
+  const sibling = selfOwners.includes(top.repo.split("/")[0] ?? "");
   // 25 on its own stays below the review line: plenty of real apps keep downloads in a separate repo.
   const weight = sibling && isEstablished(ctx) ? 10 : 25;
   return ev(
@@ -745,11 +748,13 @@ export function runRules(data: RepoData, now = new Date()): Evidence[] {
     data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() &&
     data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
   const aliases = sameAsCanonical ? [] : [data.ref];
+  const selfOwners = [...new Set([canonicalRef.owner.toLowerCase(), ...aliases.map((a) => a.owner.toLowerCase())])];
   const ctx: RuleContext = {
     data,
     meta: data.meta,
     readme: data.readme !== undefined ? readmeStats(data.readme, canonicalRef, aliases) : null,
     now,
+    selfOwners,
   };
   const out: Evidence[] = [];
   for (const rule of RULES) {
