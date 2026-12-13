@@ -19,8 +19,6 @@ export interface ReadmeLink {
 
 /** Windows-style payload containers used by FakeGit-style lures. */
 export const LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
-/** Plain-text batch scripts rendered as readable source on GitHub's /blob/ viewer (not opaque downloads). */
-const BLOB_TEXT_SCRIPT_EXT = /\.(bat|cmd)$/i;
 /** Other binaries: plausible for real apps, still worth noting. */
 const OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
@@ -119,12 +117,7 @@ export function classifyLink(
       ) {
         return { kind, location: "repo-release", linkOwner };
       }
-      if (isSelfSubpath(lowerPath, "raw/")) return { kind, location: "repo-tree", linkOwner };
-      if (isSelfSubpath(lowerPath, "blob/")) {
-        const rawParam = u.searchParams.get("raw") ?? "";
-        const forcesRaw = /^(true|1)$/i.test(rawParam);
-        // Viewing a plain-text .bat/.cmd build script on GitHub's /blob/ page is readable source, not an opaque download.
-        if (BLOB_TEXT_SCRIPT_EXT.test(path) && !forcesRaw) return { kind: "other", linkOwner };
+      if (isSelfSubpath(lowerPath, "raw/") || isSelfSubpath(lowerPath, "blob/")) {
         return { kind, location: "repo-tree", linkOwner };
       }
       return { kind, location: "other-github", linkOwner };

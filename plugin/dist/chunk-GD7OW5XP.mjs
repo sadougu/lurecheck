@@ -859,7 +859,6 @@ async function collectRepo(ref, deps) {
 
 // src/readme.ts
 var LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
-var BLOB_TEXT_SCRIPT_EXT = /\.(bat|cmd)$/i;
 var OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 var IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
 var IMAGE_HOSTS = /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images\.githubusercontent\.com|private-user-images\.githubusercontent\.com|camo\.githubusercontent\.com|forthebadge\.com|readme-typing-svg\.demolab\.com|skillicons\.dev)$/i;
@@ -935,11 +934,7 @@ function classifyLink(rawUrl, ref, aliases = []) {
       if (isSelfSubpath(lowerPath, "releases/download/") || isSelfSubpath(lowerPath, "releases/latest/download/") || isSelfSubpath(lowerPath, "archive/")) {
         return { kind, location: "repo-release", linkOwner };
       }
-      if (isSelfSubpath(lowerPath, "raw/")) return { kind, location: "repo-tree", linkOwner };
-      if (isSelfSubpath(lowerPath, "blob/")) {
-        const rawParam = u.searchParams.get("raw") ?? "";
-        const forcesRaw = /^(true|1)$/i.test(rawParam);
-        if (BLOB_TEXT_SCRIPT_EXT.test(path) && !forcesRaw) return { kind: "other", linkOwner };
+      if (isSelfSubpath(lowerPath, "raw/") || isSelfSubpath(lowerPath, "blob/")) {
         return { kind, location: "repo-tree", linkOwner };
       }
       return { kind, location: "other-github", linkOwner };
@@ -1140,14 +1135,36 @@ function isEstablished(ctx) {
 function hasOrganicEngagement(meta) {
   return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
 }
+function isSelfBlobTextScript(l) {
+  if (l.location !== "repo-tree") return false;
+  let u;
+  try {
+    u = new URL(l.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+  let pathname = u.pathname;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+  }
+  if (!/\.(bat|cmd)$/i.test(pathname)) return false;
+  if (!/^\/[^/]+\/[^/]+\/blob\//i.test(pathname)) return false;
+  const raw = u.searchParams.get("raw") ?? "";
+  return !/^(true|1)$/i.test(raw);
+}
 function suspiciousArchiveLinks(ctx) {
   const { ci, checksums } = ciBuiltReleases(ctx);
   const owner = ctx.meta.owner.toLowerCase();
   const established = isEstablished(ctx);
+  const strongTrust = established && hasOrganicEngagement(ctx.meta);
   return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner === owner) return false;
     if (l.location === "other-github" && l.linkOwner === owner && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
 }
