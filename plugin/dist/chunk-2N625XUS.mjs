@@ -17,7 +17,7 @@ import {
 } from "./chunk-JPKBT7O7.mjs";
 
 // src/cli.ts
-var VERSION = "0.1.2";
+var VERSION = "0.1.3";
 var HELP = `lurecheck ${VERSION} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
@@ -132,7 +132,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-4VDSAGFU.mjs");
+      const { runMcpServer } = await import("./mcp-NPJOQBVH.mjs");
       await runMcpServer();
       return -1;
     }
