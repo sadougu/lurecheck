@@ -413,6 +413,114 @@ describe("hardening rules & evasion fixes", () => {
     // A throwaway repo repeating its own release exe 3 times still triggers critical even in a long README.
     const throwawayRepeat = data({ readme: `${docs} [A](https://github.com/someone/tool/releases/download/v1/app.exe) [B](https://github.com/someone/tool/releases/download/v1/app.exe) [C](https://github.com/someone/tool/releases/download/v1/app.exe)` });
     expect(rulesOf(throwawayRepeat)).toContain("README_ARCHIVE_LURE");
+
+    // funnelShare is intentionally NOT trust-exempt: a README that is only download
+    // buttons stays critical even for an established owner (unless CI+checksums).
+    const establishedFunnel = data(
+      { owner: established, readme: `[Windows](${exe}) [CUDA](https://github.com/LostRuins/koboldcpp/releases/latest/download/koboldcpp-nocuda.exe)` },
+      { fullName: "LostRuins/koboldcpp", owner: "LostRuins", ownerType: "Organization", name: "koboldcpp", stars: 12_500, forks: 842, watchers: 109, openIssues: 564 },
+    );
+    expect(rulesOf(establishedFunnel)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(establishedFunnel)).toBe("high");
+  });
+
+  it("trust-gates the /blob/ .bat/.cmd exemption so throwaway lures cannot bypass via code-view links", () => {
+    const established = {
+      login: "LostRuins",
+      type: "Organization",
+      createdAt: "2018-01-01T00:00:00Z",
+      followers: 433,
+      publicRepos: 20,
+      isVerified: null,
+      blog: null,
+      name: "LostRuins",
+      bio: null,
+    };
+    const establishedMeta = {
+      fullName: "LostRuins/koboldcpp",
+      owner: "LostRuins",
+      ownerType: "Organization",
+      name: "koboldcpp",
+      stars: 12_500,
+      forks: 842,
+      watchers: 109,
+      openIssues: 564,
+    };
+    const docs = Array.from({ length: 20 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+
+    // 1. Throwaway + absolute /blob/ .bat (no raw param) + coaching → critical.
+    const throwawayAbsBat = data({
+      readme: "Get https://github.com/someone/tool/blob/main/install.bat. Click More info, then Run anyway.",
+    });
+    expect(rulesOf(throwawayAbsBat)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(throwawayAbsBat)).toBe("high");
+
+    // 2. Throwaway + relative .bat link (resolved to /blob/HEAD/...) + coaching → critical.
+    const throwawayRelBat = data({
+      readme: "Download [install.bat](install.bat). Click More info, then Run anyway.",
+    });
+    expect(rulesOf(throwawayRelBat)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(throwawayRelBat)).toBe("high");
+
+    // 3. Throwaway + /blob/ .cmd (absolute & relative) + coaching → critical.
+    for (const link of ["https://github.com/someone/tool/blob/main/setup.cmd", "[setup.cmd](setup.cmd)"]) {
+      const throwawayCmd = data({ readme: `Run ${link}. Click More info, then Run anyway.` });
+      expect(rulesOf(throwawayCmd)).toContain("README_ARCHIVE_LURE");
+      expect(verdictOf(throwawayCmd)).toBe("high");
+    }
+
+    // 4. Established + organic repo + relative make_pyinstaller.bat + mild FAQ → filtered out cleanly.
+    const legitBuildScript = data(
+      { owner: established, readme: `${docs} Build with [make_pyinstaller.bat](make_pyinstaller.bat). On macOS, whitelist it in security settings.` },
+      establishedMeta,
+    );
+    expect(rulesOf(legitBuildScript)).not.toContain("README_ARCHIVE_LURE");
+    expect(rulesOf(legitBuildScript)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+    expect(verdictOf(legitBuildScript)).toBe("no-lure-signals");
+
+    // 5. Established + /blob/ .bat?raw=true (or ?raw=1) + hard coaching → NOT exempted, stays critical.
+    for (const rawParam of ["raw=true", "raw=1"]) {
+      const establishedRawBat = data(
+        { owner: established, readme: `${docs} https://github.com/LostRuins/koboldcpp/blob/main/install.bat?${rawParam}. Disable your antivirus before running.` },
+        establishedMeta,
+      );
+      expect(rulesOf(establishedRawBat)).toContain("README_ARCHIVE_LURE");
+      expect(verdictOf(establishedRawBat)).toBe("high");
+    }
+
+    // Also guard against a directory literally named "blob" under /raw/ or raw.githubusercontent.com.
+    for (const fakeBlob of [
+      "https://github.com/LostRuins/koboldcpp/raw/main/blob/install.bat",
+      "https://raw.githubusercontent.com/LostRuins/koboldcpp/main/blob/install.bat",
+    ]) {
+      const spoofedDir = data(
+        { owner: established, readme: `${docs} ${fakeBlob}. Disable your antivirus before running.` },
+        establishedMeta,
+      );
+      expect(rulesOf(spoofedDir)).toContain("README_ARCHIVE_LURE");
+    }
+
+    // 6. Established + /blob/ .exe + hard coaching → NOT exempted, stays critical.
+    const establishedBlobExe = data(
+      { owner: established, readme: `${docs} https://github.com/LostRuins/koboldcpp/blob/main/app.exe. Disable your antivirus before running.` },
+      establishedMeta,
+    );
+    expect(rulesOf(establishedBlobExe)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(establishedBlobExe)).toBe("high");
+
+    // 7. Established + another repo's /blob/ .bat → NOT exempted (other-github is never trust-exempted).
+    const otherBlobBat = "https://github.com/other/repo/blob/main/install.bat";
+    const establishedOtherSingle = data(
+      { owner: established, readme: `${docs} [script](${otherBlobBat}). Disable your antivirus before running.` },
+      establishedMeta,
+    );
+    expect(rulesOf(establishedOtherSingle)).toContain("ARCHIVE_DOWNLOAD_LINK");
+    const establishedOtherFunnel = data(
+      { owner: established, readme: `[Download](${otherBlobBat}) [Mirror](${otherBlobBat}). Disable your antivirus before running.` },
+      establishedMeta,
+    );
+    expect(rulesOf(establishedOtherFunnel)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(establishedOtherFunnel)).toBe("high");
   });
 
   it("ignores bare filehost homepages and scales filehost weight by README share (alist / OpenList case)", () => {

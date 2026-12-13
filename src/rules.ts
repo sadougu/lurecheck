@@ -7,6 +7,7 @@ import {
   obfuscatedInstallHits,
   readmeStats,
   runAnywayHits,
+  type ReadmeLink,
   type ReadmeStats,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
@@ -83,18 +84,48 @@ function hasOrganicEngagement(meta: RepoMeta): boolean {
 }
 
 /**
+ * Self-repo .bat/.cmd viewed on GitHub's /blob/ page: readable source, not an opaque download.
+ * Only trusted for established, organically-engaged repos — a throwaway lure can use the same
+ * trick to hide a batch payload behind a code-view link.
+ */
+function isSelfBlobTextScript(l: ReadmeLink): boolean {
+  if (l.location !== "repo-tree") return false;
+  let u: URL;
+  try {
+    u = new URL(l.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+  let pathname = u.pathname;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    /* keep raw pathname */
+  }
+  if (!/\.(bat|cmd)$/i.test(pathname)) return false;
+  if (!/^\/[^/]+\/[^/]+\/blob\//i.test(pathname)) return false;
+  const raw = u.searchParams.get("raw") ?? "";
+  return !/^(true|1)$/i.test(raw);
+}
+
+/**
  * Lure archive links, minus the ordinary ways real projects distribute builds:
  * CI-built release downloads of this repo, CI artifacts of the same owner (nightly.link, Actions),
- * and release downloads from a sibling repo of an established owner.
+ * release downloads from a sibling repo of an established owner, and plain-text .bat/.cmd build
+ * scripts viewed via /blob/ on established, organically-engaged repositories.
  */
 function suspiciousArchiveLinks(ctx: RuleContext) {
   const { ci, checksums } = ciBuiltReleases(ctx);
   const owner = ctx.meta.owner.toLowerCase();
   const established = isEstablished(ctx);
+  const strongTrust = established && hasOrganicEngagement(ctx.meta);
   return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner === owner) return false;
     if (l.location === "other-github" && l.linkOwner === owner && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
 }
