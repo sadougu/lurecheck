@@ -1,0 +1,14 @@
+{
+ "url": "https://api.github.com/repos/sadougu/lurecheck-demo-lure/stargazers/history?per_page=30",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"6652cdbb96dec8b6e86d6f41c585513f2d0be834ad7d602061cff5bc384103ad\"",
+  "x-ratelimit-remaining": "4986",
+  "x-ratelimit-reset": "1797130582",
+  "x-ratelimit-resource": "core",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "[{\"week\":1796515200,\"total\":0,\"days\":[0,0,0,0,0,0,0]}]",
+ "fetchedAt": 1797128288246
+}

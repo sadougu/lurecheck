@@ -22,6 +22,25 @@ async function replay(repo: string) {
 const ids = (r: Awaited<ReturnType<typeof replay>>) => r.evidence.map((e) => e.ruleId);
 
 describe("recorded lures", () => {
+  it("flags the harmless demo lure repo across all common heuristic rules", async () => {
+    const r = await replay("sadougu/lurecheck-demo-lure");
+    expect(r.verdict).toBe("high");
+    expect(r.score).toBe(100);
+    expect(r.coverage.complete).toBe(true);
+    expect(ids(r)).toEqual(
+      expect.arrayContaining([
+        "README_ARCHIVE_LURE",
+        "AGENT_ARTIFACT_AS_BINARY",
+        "BYPASS_WARNINGS_COACHING",
+        "LURE_STYLE_ARCHIVE_NAME",
+        "ARCHIVE_IN_REPO",
+        "FAKE_METRIC_BADGES",
+        "README_ONLY_ACTIVITY",
+        "ISSUES_DISABLED",
+      ]),
+    );
+  });
+
   it("flags a FakeGit copy of claude-mem as high risk", async () => {
     const r = await replay("Aleksa1982/claude-mem");
     expect(r.verdict).toBe("high");

@@ -21,8 +21,8 @@ describe("tokenize", () => {
 });
 
 const CASES: [string, string[]][] = [
-  ["git clone https://github.com/Aleksa1982/claude-mem", ["gh:Aleksa1982/claude-mem"]],
-  ["git clone https://github.com/Aleksa1982/claude-mem.git ~/src/mem", ["gh:Aleksa1982/claude-mem"]],
+  ["git clone https://github.com/sadougu/lurecheck-demo-lure", ["gh:sadougu/lurecheck-demo-lure"]],
+  ["git clone https://github.com/sadougu/lurecheck-demo-lure.git ~/src/demo", ["gh:sadougu/lurecheck-demo-lure"]],
   ["git clone git@github.com:owner/repo.git", ["gh:owner/repo"]],
   ["git clone --depth 1 https://www.github.com/owner/repo/", ["gh:owner/repo"]],
   ["cd /tmp && git clone https://github.com/a/b && cd b && npm install", ["gh:a/b"]],

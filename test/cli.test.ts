@@ -41,8 +41,8 @@ describe("cli", () => {
     });
     process.env.LURECHECK_NO_IOC = "1";
 
-    process.env.LURECHECK_FIXTURE_DIR = join(FIX, "Aleksa1982_claude-mem");
-    expect(await main(["check", "Aleksa1982/claude-mem", "--json"])).toBe(3);
+    process.env.LURECHECK_FIXTURE_DIR = join(FIX, "sadougu_lurecheck-demo-lure");
+    expect(await main(["check", "sadougu/lurecheck-demo-lure", "--json"])).toBe(3);
     expect(JSON.parse(out).verdict).toBe("high");
 
     out = "";

@@ -1,0 +1,157 @@
+{
+  "target": "sadougu/lurecheck-demo-lure",
+  "repo": "sadougu/lurecheck-demo-lure",
+  "verdict": "high",
+  "score": 100,
+  "evidence": [
+    {
+      "ruleId": "README_ARCHIVE_LURE",
+      "severity": "critical",
+      "weight": 100,
+      "title": {
+        "en": "README funnels you to a downloadable archive or executable",
+        "zh": "README 把你引导去下载压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "3 of 4 links point to the same file (https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip). Real skills, MCP servers and libraries install from source, not from a zip.",
+        "zh": "README 的 4 个链接里有 3 个指向同一个文件（https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。"
+      },
+      "data": {
+        "archiveLinks": 3,
+        "clickableLinks": 4,
+        "share": 0.75,
+        "urls": [
+          "https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip"
+        ],
+        "coaching": [
+          "run-anyway",
+          "no-tech-skill"
+        ]
+      }
+    },
+    {
+      "ruleId": "AGENT_ARTIFACT_AS_BINARY",
+      "severity": "signal",
+      "weight": 30,
+      "title": {
+        "en": "Presents itself as a skill / MCP server / agent plugin but installs from an archive",
+        "zh": "自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包"
+      },
+      "detail": {
+        "en": "There is no SKILL.md, package manifest or server.json; the only install path is a downloaded file.",
+        "zh": "仓库里没有 SKILL.md、包清单或 server.json，唯一的安装方式是下载文件。"
+      }
+    },
+    {
+      "ruleId": "BYPASS_WARNINGS_COACHING",
+      "severity": "signal",
+      "weight": 24,
+      "title": {
+        "en": "README coaches you past security warnings",
+        "zh": "README 教你绕过安全警告"
+      },
+      "detail": {
+        "en": "Found: run-anyway, no-tech-skill. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.",
+        "zh": "命中：run-anyway, no-tech-skill。正规项目很少会让用户忽略 SmartScreen、关闭杀毒软件或者\"不需要任何技术知识\"。"
+      },
+      "data": {
+        "hits": [
+          "run-anyway",
+          "no-tech-skill"
+        ]
+      }
+    },
+    {
+      "ruleId": "LURE_STYLE_ARCHIVE_NAME",
+      "severity": "signal",
+      "weight": 20,
+      "title": {
+        "en": "Committed archive is named like known malware packages",
+        "zh": "仓库里的压缩包命名方式和已知恶意包一致"
+      },
+      "detail": {
+        "en": "assets/demo-mcp-v1.2-beta.1.zip. FakeGit payloads use \"<name>_<version>.zip\" with a two-part or alpha/beta version.",
+        "zh": "assets/demo-mcp-v1.2-beta.1.zip。FakeGit 的载荷都用\"<名称>_<版本>.zip\"命名，版本号是两段式或带 alpha/beta。"
+      },
+      "data": {
+        "files": [
+          "assets/demo-mcp-v1.2-beta.1.zip"
+        ]
+      }
+    },
+    {
+      "ruleId": "ARCHIVE_IN_REPO",
+      "severity": "signal",
+      "weight": 15,
+      "title": {
+        "en": "Archives or executables are committed to the repository",
+        "zh": "仓库里直接提交了压缩包或可执行文件"
+      },
+      "detail": {
+        "en": "1 file(s), e.g. assets/demo-mcp-v1.2-beta.1.zip. Nobody can review what is inside.",
+        "zh": "共 1 个，例如 assets/demo-mcp-v1.2-beta.1.zip。里面是什么没人能审查。"
+      },
+      "data": {
+        "files": [
+          {
+            "path": "assets/demo-mcp-v1.2-beta.1.zip",
+            "size": 62121
+          }
+        ]
+      }
+    },
+    {
+      "ruleId": "FAKE_METRIC_BADGES",
+      "severity": "signal",
+      "weight": 15,
+      "title": {
+        "en": "README shows hand-typed install / rating badges",
+        "zh": "README 挂着手写的安装量/评分徽章"
+      },
+      "detail": {
+        "en": "Static badges such as installs-12.4k-orange, rating-4.9/5-gold display whatever the author typed; no service measures them.",
+        "zh": "像 installs-12.4k-orange, rating-4.9/5-gold 这样的静态徽章只显示作者自己写的内容，没有任何服务在统计。"
+      },
+      "data": {
+        "badges": [
+          "installs-12.4k-orange",
+          "rating-4.9/5-gold",
+          "Download-v1.2--beta.1-brightgreen"
+        ]
+      }
+    },
+    {
+      "ruleId": "README_ONLY_ACTIVITY",
+      "severity": "signal",
+      "weight": 10,
+      "title": {
+        "en": "Recent activity is only README edits",
+        "zh": "最近的提交全是改 README"
+      },
+      "detail": {
+        "en": "3 of the last 4 commits are \"Update README.md\". Lure operators bump the README to look maintained and to rotate download links.",
+        "zh": "最近 4 次提交里有 3 次是\"Update README.md\"。诱饵运营者靠改 README 装作有人维护，并轮换下载链接。"
+      }
+    },
+    {
+      "ruleId": "ISSUES_DISABLED",
+      "severity": "signal",
+      "weight": 8,
+      "title": {
+        "en": "Issues are turned off",
+        "zh": "Issues 被关闭了"
+      },
+      "detail": {
+        "en": "Nobody can report a problem on this repository.",
+        "zh": "别人没法在这个仓库里报告问题。"
+      }
+    }
+  ],
+  "trust": [],
+  "coverage": {
+    "complete": true,
+    "missing": []
+  },
+  "apiCalls": 8,
+  "checkedAt": "2026-12-13T02:18:06.598Z"
+}
