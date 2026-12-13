@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { findImpersonation } from "../src/collect.js";
+import { collectRepo, findImpersonation } from "../src/collect.js";
+import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
 import { Http, RateLimitError, type HttpResponse, type Transport } from "../src/github/http.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
@@ -160,6 +161,112 @@ describe("findImpersonation for organization-owned originals", () => {
       method: "copied-history",
       copiedSha: "deadbeef1234",
     });
+  });
+
+  it("skips impersonation probes for giant repositories (>= 50k stars)", async () => {
+    const { transport, urls } = fakeTransport();
+    const gh = new GitHubClient({ transport, cacheDir: null, token: null });
+    const meta: RepoMeta = {
+      fullName: "microsoft/vscode",
+      owner: "microsoft",
+      ownerType: "Organization",
+      name: "vscode",
+      description: "",
+      fork: false,
+      parent: null,
+      archived: false,
+      stars: 170_000,
+      forks: 30_000,
+      watchers: 3_000,
+      openIssues: 5_000,
+      hasIssues: true,
+      topics: [],
+      language: "TypeScript",
+      createdAt: "2015-09-03T00:00:00Z",
+      pushedAt: "2026-11-02T00:00:00Z",
+      homepage: null,
+      defaultBranch: "main",
+      sizeKb: 500_000,
+    };
+    const commits: CommitInfo[] = [
+      { sha: "deadbeef", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "fix" },
+    ];
+    expect(await findImpersonation(gh, meta, commits)).toBeNull();
+    expect(urls).toEqual([]);
+  });
+});
+
+describe("collectRepo API call efficiency & canonical IOC matching", () => {
+  function repoTransport(metaOverrides: Record<string, unknown>) {
+    const urls: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      urls.push(url);
+      if (url.endsWith("/repos/old-org/app") || url.endsWith("/repos/canonical-org/app")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "canonical-org/app",
+            owner: { login: "canonical-org", type: "User" },
+            name: "app",
+            description: "demo",
+            fork: false,
+            archived: false,
+            stargazers_count: 20,
+            forks_count: 1,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            topics: [],
+            language: "TypeScript",
+            created_at: "2026-11-01T00:00:00Z",
+            pushed_at: "2026-11-10T00:00:00Z",
+            default_branch: "main",
+            size: 10,
+            ...metaOverrides,
+          }),
+        };
+      }
+      if (url.includes("/readme")) return { status: 200, headers: {}, body: "# app" };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/users/")) return { status: 200, headers: {}, body: '{"login":"canonical-org","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    return { transport, urls };
+  }
+
+  it("skips stargazers/history for repos with < 100 stars or older than 203 days, but fetches it for recent >= 100-star repos", async () => {
+    const now = new Date("2026-11-18T00:00:00Z");
+
+    const lowStars = repoTransport({ stargazers_count: 50, created_at: "2026-11-01T00:00:00Z" });
+    const d1 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: lowStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(d1.missing).toEqual([]);
+    expect(lowStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
+
+    const oldRepo = repoTransport({ stargazers_count: 5000, created_at: "2024-01-01T00:00:00Z" });
+    const d2 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: oldRepo.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(d2.missing).toEqual([]);
+    expect(oldRepo.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
+
+    const recentBurst = repoTransport({ stargazers_count: 500, created_at: "2026-10-15T00:00:00Z" });
+    const d3 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: recentBurst.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(d3.missing).toEqual([]);
+    expect(d3.starHistoryComplete).toBe(true);
+    expect(recentBurst.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
+  });
+
+  it("checks the IOC store against the canonical repo name after a GitHub redirect", async () => {
+    const { transport } = repoTransport({ full_name: "canonical-org/app", owner: { login: "canonical-org", type: "User" }, name: "app" });
+    const ioc = IocStore.fromList(["canonical-org/app"], "test-feed");
+    const d = await collectRepo(
+      { owner: "old-org", repo: "app" },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+    );
+    expect(d.ioc).toEqual({ source: "test-feed" });
   });
 });
 

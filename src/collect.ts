@@ -118,7 +118,7 @@ export async function findImpersonation(
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
 ): Promise<ImpersonationInfo | null> {
-  if (meta.fork) return null;
+  if (meta.fork || meta.stars >= 50_000) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
@@ -209,8 +209,15 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
+  const canonicalRef: RepoRef = { owner: meta.owner, repo: meta.name };
+  if (!data.ioc) data.ioc = deps.ioc?.lookup(canonicalRef) ?? null;
   const base = `/repos/${meta.fullName}`;
   const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+
+  const createdMs = Date.parse(meta.createdAt);
+  const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000 : Number.NaN;
+  // starBurst only fires when total stars >= 100 and the 30-week history covers repo creation (<= 203 days).
+  const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
 
   const tasks: Record<string, () => Promise<void>> = {
     readme: async () => {
@@ -229,13 +236,16 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       const list = await gh.json<Json[]>(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
     },
-    starHistory: async () => {
-      const weeks = await gh.json<Json[]>(`${base}/stargazers/history?per_page=30`);
-      if (!weeks) throw new Error("star history unavailable");
-      data.starHistory = parseStarHistory(weeks);
-      const ageDays = ((deps.now ?? new Date()).getTime() - Date.parse(meta.createdAt)) / 86_400_000;
-      data.starHistoryComplete = ageDays <= 30 * 7 - 7;
-    },
+    ...(needsStarHistory
+      ? {
+          starHistory: async () => {
+            const weeks = await gh.json<Json[]>(`${base}/stargazers/history?per_page=30`);
+            if (!weeks) throw new Error("star history unavailable");
+            data.starHistory = parseStarHistory(weeks);
+            data.starHistoryComplete = true;
+          },
+        }
+      : {}),
     owner: async () => {
       const o = await gh.json<Json>(ownerPath);
       if (o) data.owner = parseOwner(o);
@@ -261,7 +271,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
     try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref, gh.signal);
+      data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
     } catch (err) {
       note("mcpRegistry", err);
     }

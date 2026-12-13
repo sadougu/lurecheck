@@ -86,7 +86,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### GitHub API Quota (Recommended)
 
-A single check makes about **8–10 requests** and caches responses locally. A GitHub token is optional, but setting one raises your rate limit from **60 to 5,000 requests/hour**:
+A single check makes about **6–8 requests** and caches responses locally. A GitHub token is optional, but setting one raises your rate limit from **60 to 5,000 requests/hour**:
 
 - `lurecheck` automatically reads `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token` (from `gh auth login`).
 

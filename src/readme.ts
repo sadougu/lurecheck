@@ -19,6 +19,8 @@ export interface ReadmeLink {
 
 /** Windows-style payload containers used by FakeGit-style lures. */
 export const LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
+/** Plain-text batch scripts rendered as readable source on GitHub's /blob/ viewer (not opaque downloads). */
+const BLOB_TEXT_SCRIPT_EXT = /\.(bat|cmd)$/i;
 /** Other binaries: plausible for real apps, still worth noting. */
 const OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
@@ -26,6 +28,8 @@ const IMAGE_HOSTS = /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images
 const DIRECT_FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|anonfiles\.com|pixeldrain\.com|workupload\.com|sendspace\.com)$/i;
 const SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su|rebrand\.ly|clck\.ru)$/i;
 const CLOUD_DRIVE_HOSTS = /(^|\.)(dropbox\.com|drive\.google\.com)$/i;
+const NON_RESOURCE_FILEHOST_PATH =
+  /^\/(index\.html?|home|about|pricing|plans?|pro|business|enterprise|features?|login|signin|sign-in|signup|sign-up|register|account|help|support|docs?|developers?|api|blog|news|press|careers?|contact|privacy|terms|legal|security|status|start|sync|desktop|mobile|apps?)(\/|$)/i;
 
 const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
 const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
@@ -40,7 +44,31 @@ function pathOf(u: URL): string {
   }
 }
 
-export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
+function hasFilehostResource(u: URL, path: string, checkGenericPages: boolean): boolean {
+  const trimmedPath = path.replace(/\/+$/, "");
+  const hasPath = trimmedPath.length > 0;
+  const hasQuery = u.search.length > 1;
+  // Legacy MEGA links carry the file/folder ID in the fragment (https://mega.nz/#!id!key).
+  const hasPayloadHash = u.hash.length > 2 && /^#[!F]/i.test(u.hash);
+  if (!hasPath && !hasQuery && !hasPayloadHash) return false;
+  if (checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash) return false;
+  return true;
+}
+
+function repoPrefixes(ref: RepoRef, aliases: RepoRef[]): string[] {
+  const out = [`/${ref.owner}/${ref.repo}/`.toLowerCase()];
+  for (const a of aliases) {
+    const p = `/${a.owner}/${a.repo}/`.toLowerCase();
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+export function classifyLink(
+  rawUrl: string,
+  ref: RepoRef,
+  aliases: RepoRef[] = [],
+): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
   let u: URL;
   try {
     u = new URL(rawUrl);
@@ -50,7 +78,9 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
   const path = pathOf(u);
-  const self = `/${ref.owner}/${ref.repo}/`.toLowerCase();
+  const selfPrefixes = repoPrefixes(ref, aliases);
+  const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
+  const isSelfSubpath = (lowerPath: string, suffix: string) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
   const linkOwner =
     isGithub || host === "raw.githubusercontent.com" || host === "nightly.link" || host === "codeload.github.com"
@@ -64,7 +94,7 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
     const isZip = /\/(legacy\.)?zip\//i.test(path);
     return {
       kind: isZip ? "archive" : "binary",
-      location: lowerPath.startsWith(self) ? "repo-release" : "other-github",
+      location: isSelfPath(lowerPath) ? "repo-release" : "other-github",
       linkOwner,
     };
   }
@@ -79,13 +109,24 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
       return { kind, location: "ci-artifact", linkOwner };
     }
     if (host === "raw.githubusercontent.com") {
-      return { kind, location: lowerPath.startsWith(self) ? "repo-tree" : "other-github", linkOwner };
+      return { kind, location: isSelfPath(lowerPath) ? "repo-tree" : "other-github", linkOwner };
     }
     if (isGithub) {
-      if (lowerPath.startsWith(`${self}releases/download/`) || lowerPath.startsWith(`${self}releases/latest/download/`)) {
+      if (
+        isSelfSubpath(lowerPath, "releases/download/") ||
+        isSelfSubpath(lowerPath, "releases/latest/download/") ||
+        isSelfSubpath(lowerPath, "archive/")
+      ) {
         return { kind, location: "repo-release", linkOwner };
       }
-      if (lowerPath.startsWith(`${self}raw/`) || lowerPath.startsWith(`${self}blob/`)) return { kind, location: "repo-tree", linkOwner };
+      if (isSelfSubpath(lowerPath, "raw/")) return { kind, location: "repo-tree", linkOwner };
+      if (isSelfSubpath(lowerPath, "blob/")) {
+        const rawParam = u.searchParams.get("raw") ?? "";
+        const forcesRaw = /^(true|1)$/i.test(rawParam);
+        // Viewing a plain-text .bat/.cmd build script on GitHub's /blob/ page is readable source, not an opaque download.
+        if (BLOB_TEXT_SCRIPT_EXT.test(path) && !forcesRaw) return { kind: "other", linkOwner };
+        return { kind, location: "repo-tree", linkOwner };
+      }
       return { kind, location: "other-github", linkOwner };
     }
     return { kind, location: "external" };
@@ -93,17 +134,18 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
 
   if (isGithub && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
   if (host.endsWith(".github.io")) return { kind: "pages" };
-  if (DIRECT_FILE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "direct" };
-  if (SHORTENER_HOSTS.test(host)) return { kind: "filehost", filehostKind: "shortener" };
-  if (CLOUD_DRIVE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "cloud" };
+  if (DIRECT_FILE_HOSTS.test(host) && hasFilehostResource(u, path, true)) return { kind: "filehost", filehostKind: "direct" };
+  if (SHORTENER_HOSTS.test(host) && hasFilehostResource(u, path, false)) return { kind: "filehost", filehostKind: "shortener" };
+  if (CLOUD_DRIVE_HOSTS.test(host) && hasFilehostResource(u, path, true)) return { kind: "filehost", filehostKind: "cloud" };
   return { kind: "other" };
 }
 
-function otherRepoOf(rawUrl: string, ref: RepoRef): string | undefined {
+function otherRepoOf(rawUrl: string, ref: RepoRef, aliases: RepoRef[] = []): string | undefined {
   const m = rawUrl.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)/i);
   if (!m) return undefined;
   const key = `${m[1]}/${m[2]!.replace(/\.git$/i, "")}`.toLowerCase();
-  return key === `${ref.owner}/${ref.repo}`.toLowerCase() ? undefined : key;
+  const selfKeys = new Set([`${ref.owner}/${ref.repo}`.toLowerCase(), ...aliases.map((a) => `${a.owner}/${a.repo}`.toLowerCase())]);
+  return selfKeys.has(key) ? undefined : key;
 }
 
 function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false): string | null {
@@ -119,12 +161,12 @@ function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false
 }
 
 /** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
-export function extractLinks(markdown: string, ref: RepoRef): ReadmeLink[] {
+export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
   const found: { index: number; link: ReadmeLink }[] = [];
   const push = (index: number, url: string, contextIndex = index) => {
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref);
-    found.push({ index, link: { url, context, ...classifyLink(url, ref), ...(otherRepo ? { otherRepo } : {}) } });
+    const otherRepo = otherRepoOf(url, ref, aliases);
+    found.push({ index, link: { url, context, ...classifyLink(url, ref, aliases), ...(otherRepo ? { otherRepo } : {}) } });
   };
 
   for (const m of markdown.matchAll(URL_RE)) {
@@ -188,8 +230,8 @@ export function maxSameUrlCount(links: ReadmeLink[]): number {
   return Math.max(0, ...counts.values());
 }
 
-export function readmeStats(markdown: string, ref: RepoRef): ReadmeStats {
-  const links = extractLinks(markdown, ref);
+export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeStats {
+  const links = extractLinks(markdown, ref, aliases);
   const clickable = links.filter((l) => l.kind !== "image");
   const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
   const counts = new Map<string, number>();

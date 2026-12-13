@@ -365,4 +365,126 @@ describe("hardening rules & evasion fixes", () => {
     const mentioned = { ...spoofed, readme: "# Monorepo\nInstall via `npx free-walmart-mcp`." };
     expect(rulesOf(mentioned)).not.toContain("NPM_REPOSITORY_MISMATCH");
   });
+
+  it("does not turn established binary apps with .bat build scripts and AV FAQs into critical lures (koboldcpp case)", () => {
+    const established = {
+      login: "LostRuins",
+      type: "Organization",
+      createdAt: "2018-01-01T00:00:00Z",
+      followers: 433,
+      publicRepos: 20,
+      isVerified: null,
+      blog: null,
+      name: "LostRuins",
+      bio: null,
+    };
+    const docs = Array.from({ length: 20 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+    const exe = "https://github.com/LostRuins/koboldcpp/releases/latest/download/koboldcpp.exe";
+    const readme = `${docs} [Download](${exe}) [Windows](${exe}) [Quickstart](${exe}) Build with [make_pyinstaller.bat](make_pyinstaller.bat). On macOS, whitelist it in security settings.`;
+    const d = data(
+      { owner: established, readme, tree: { truncated: false, files: [{ path: "Makefile", size: 1000 }, { path: "kcpp_src/bin/tool.exe", size: 500_000 }] } },
+      { fullName: "LostRuins/koboldcpp", owner: "LostRuins", ownerType: "Organization", name: "koboldcpp", stars: 12_500, forks: 842, watchers: 109, openIssues: 564 },
+    );
+    expect(rulesOf(d)).not.toContain("README_ARCHIVE_LURE");
+    expect(rulesOf(d)).toContain("ARCHIVE_DOWNLOAD_LINK");
+    expect(verdictOf(d)).toBe("no-lure-signals");
+
+    // Low-share in-tree zip + mild AV/SmartScreen note stays non-critical on established organic repos,
+    // but hard social-engineering coaching ("Run anyway" / "disable Windows Defender") still triggers critical.
+    const mildZip = data(
+      { owner: established, readme: `${docs} [Sample](presets/sample.zip). Note: SmartScreen may warn on unsigned builds.` },
+      { fullName: "LostRuins/koboldcpp", owner: "LostRuins", ownerType: "Organization", name: "koboldcpp", stars: 12_500, forks: 842, watchers: 109, openIssues: 564 },
+    );
+    expect(rulesOf(mildZip)).not.toContain("README_ARCHIVE_LURE");
+
+    const hijackedHardCoach = data(
+      { owner: established, readme: `${docs} [Download](assets/payload.zip). Disable your antivirus before running.` },
+      { fullName: "LostRuins/koboldcpp", owner: "LostRuins", ownerType: "Organization", name: "koboldcpp", stars: 12_500, forks: 842, watchers: 109, openIssues: 564 },
+    );
+    expect(rulesOf(hijackedHardCoach)).toContain("README_ARCHIVE_LURE");
+    expect(verdictOf(hijackedHardCoach)).toBe("high");
+
+    // Raw .bat download with coaching on an unestablished repo still triggers critical.
+    const rawBatLure = data({
+      readme: "Download https://github.com/someone/tool/blob/main/install.bat?raw=true. Click More info, then Run anyway.",
+    });
+    expect(rulesOf(rawBatLure)).toContain("README_ARCHIVE_LURE");
+
+    // A throwaway repo repeating its own release exe 3 times still triggers critical even in a long README.
+    const throwawayRepeat = data({ readme: `${docs} [A](https://github.com/someone/tool/releases/download/v1/app.exe) [B](https://github.com/someone/tool/releases/download/v1/app.exe) [C](https://github.com/someone/tool/releases/download/v1/app.exe)` });
+    expect(rulesOf(throwawayRepeat)).toContain("README_ARCHIVE_LURE");
+  });
+
+  it("ignores bare filehost homepages and scales filehost weight by README share (alist / OpenList case)", () => {
+    const providerList =
+      "Supported storage: [MediaFire](https://www.mediafire.com), [MEGA](https://mega.nz), [MEGA Pro](https://mega.nz/pricing), [Google Drive](https://drive.google.com/), [Dropbox](https://www.dropbox.com/developers).";
+    expect(rulesOf(data({ readme: providerList }))).not.toContain("FILEHOST_DOWNLOAD_LINK");
+
+    // Legacy MEGA fragment links (#!id!key) are still caught as filehost resources.
+    const legacyMega = "[Download](https://mega.nz/#!abc123!secretkey)";
+    expect(rulesOf(data({ readme: legacyMega }))).toContain("FILEHOST_DOWNLOAD_LINK");
+
+    // Two optional mirror file links inside a 20-link README stay at moderate weight (20), not strong funnel weight (35).
+    const docs = Array.from({ length: 18 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+    const mirrors = `${docs} [Mirror 1](https://www.mediafire.com/file/abc/app) [Mirror 2](https://mega.nz/file/xyz)`;
+    const mirrorEv = runRules(data({ readme: mirrors }), NOW).find((e) => e.ruleId === "FILEHOST_DOWNLOAD_LINK");
+    expect(mirrorEv?.weight).toBe(20);
+
+    // High-share filehost funnel stays strong (35).
+    const funnel = "[Download](https://www.mediafire.com/file/abc/app) [Mirror](https://mega.nz/file/xyz)";
+    const funnelEv = runRules(data({ readme: funnel }), NOW).find((e) => e.ruleId === "FILEHOST_DOWNLOAD_LINK");
+    expect(funnelEv?.weight).toBe(35);
+  });
+
+  it("recognizes canonical and alias URLs on transferred/renamed repos as self (FlClash / chatbox case)", () => {
+    const readme = [
+      "[Releases](https://github.com/new-org/app/releases)",
+      "[Latest](https://github.com/new-org/app/releases/latest)",
+      "[Old releases](https://github.com/old-owner/app/releases)",
+      "[Zip](https://github.com/new-org/app/releases/download/v1/app.zip)",
+    ].join(" ");
+    const d = data(
+      {
+        ref: { owner: "old-owner", repo: "app" },
+        readme,
+        releases: [
+          {
+            tag: "v1",
+            author: "github-actions[bot]",
+            draft: false,
+            prerelease: false,
+            assets: [
+              { name: "app.zip", size: 1_000_000, uploader: "github-actions[bot]", downloads: 50 },
+              { name: "SHA256SUMS.txt", size: 200, uploader: "github-actions[bot]", downloads: 10 },
+            ],
+          },
+        ],
+      },
+      { fullName: "new-org/app", owner: "new-org", ownerType: "Organization", name: "app" },
+    );
+    expect(rulesOf(d)).not.toContain("README_REDIRECTS_TO_OTHER_REPO");
+    expect(rulesOf(d)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+    expect(rulesOf(d)).not.toContain("README_ARCHIVE_LURE");
+  });
+
+  it("classifies a repo's own /archive/ source zip as repo-release consistently with codeload", () => {
+    const readme = "Source: https://github.com/someone/tool/archive/refs/heads/main.zip";
+    const ciRel = [
+      {
+        tag: "v1",
+        author: "github-actions[bot]",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "tool.zip", size: 500_000, uploader: "github-actions[bot]", downloads: 10 },
+          { name: "SHA256SUMS", size: 120, uploader: "github-actions[bot]", downloads: 5 },
+        ],
+      },
+    ];
+    expect(rulesOf(data({ readme, releases: ciRel }))).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+
+    // Without CI releases, a README funneling all links to /archive/ still triggers README_ARCHIVE_LURE.
+    const funnel = `${readme} [Download](https://github.com/someone/tool/archive/refs/heads/main.zip)`;
+    expect(rulesOf(data({ readme: funnel }))).toContain("README_ARCHIVE_LURE");
+  });
 });
