@@ -1,6 +1,6 @@
 {
   "name": "lurecheck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Stops Claude from cloning or installing lure repos, fake skills and impersonated MCP servers. Checks provenance before every git clone, npx, global npm install and claude mcp add.",
   "license": "MIT",
   "keywords": ["security", "supply-chain", "mcp", "skills", "github", "malware"]
