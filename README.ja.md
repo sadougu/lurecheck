@@ -86,7 +86,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### GitHub API レート制限（推奨）
 
-1 回のチェックで約 **6〜8 リクエスト**を消費し、結果はローカルにキャッシュされます。GitHub トークンは必須ではありませんが、設定すると上限が **60 回/時 → 5,000 回/時** に引き上げられます：
+1 回のチェックで約 **6〜10 リクエスト**を消費し、結果はローカルにキャッシュされます。GitHub トークンは必須ではありませんが、設定すると上限が **60 回/時 → 5,000 回/時** に引き上げられます：
 
 - `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN`、または `gh auth token`（`gh auth login` 済みの場合）を自動検出します。
 

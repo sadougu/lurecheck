@@ -118,6 +118,8 @@ export async function findImpersonation(
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
 ): Promise<ImpersonationInfo | null> {
+  // Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
+  // (>= 500k for a 50k+ repo), so skipping >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
   if (meta.fork || meta.stars >= 50_000) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
