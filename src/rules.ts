@@ -10,7 +10,7 @@ import {
   type ReadmeStats,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
-import type { Evidence, Localized, RepoData, RepoMeta } from "./types.js";
+import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact } from "./util.js";
 
 export interface RuleContext {
@@ -77,6 +77,11 @@ function isEstablished(ctx: RuleContext): boolean {
   return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 
+/** Real community activity: forks proportional to stars, watchers, and open issues/PRs. */
+function hasOrganicEngagement(meta: RepoMeta): boolean {
+  return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
+}
+
 /**
  * Lure archive links, minus the ordinary ways real projects distribute builds:
  * CI-built release downloads of this repo, CI artifacts of the same owner (nightly.link, Actions),
@@ -108,17 +113,32 @@ const knownMalicious: Rule = ({ data }) =>
       )
     : null;
 
+/** Warning notes that legitimate unsigned desktop/ML apps routinely include in a FAQ. */
+const MILD_BINARY_FAQ_COACHING = new Set(["av-exclusion", "smartscreen"]);
+
 const readmeArchiveLure: Rule = (ctx) => {
   if (!ctx.readme) return null;
   const links = suspiciousArchiveLinks(ctx);
   const clickable = ctx.readme.clickable.length || 1;
   const share = links.length / clickable;
-  const inTree = links.some((l) => l.location === "repo-tree");
+  const inTreeLinks = links.filter((l) => l.location === "repo-tree");
+  const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
   const coaching = runAnywayHits(ctx.data.readme ?? "");
   const maxSameSuspicious = maxSameUrlCount(links);
-  const decisive =
-    (links.length >= 2 && (share >= 0.5 || maxSameSuspicious >= 3)) ||
-    (links.length >= 1 && inTree && coaching.length >= 1);
+  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
+  const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
+
+  const funnelShare = links.length >= 2 && share >= 0.5;
+  const repeatedUrl =
+    links.length >= 2 &&
+    (maxSameNonRelease >= 3 || (maxSameSuspicious >= 3 && !(strongTrust && share < 0.25)));
+  const hardCoaching = coaching.some((c) => !MILD_BINARY_FAQ_COACHING.has(c));
+  const inTreeWithCoaching =
+    inTreeLinks.length >= 1 &&
+    coaching.length >= 1 &&
+    !(strongTrust && share < 0.25 && !hardCoaching);
+
+  const decisive = funnelShare || repeatedUrl || inTreeWithCoaching;
   if (!decisive) return null;
   const urls = [...new Set(links.map((l) => l.url))];
   return ev(
@@ -375,7 +395,8 @@ const filehostDownload: Rule = (ctx) => {
   );
   if (qualifying.length === 0) return null;
   const share = qualifying.length / clickable;
-  const strong = (qualifying.length >= 2 && share >= 0.5) || qualifying.filter((l) => l.filehostKind === "direct").length >= 2;
+  const directCount = qualifying.filter((l) => l.filehostKind === "direct").length;
+  const strong = (qualifying.length >= 2 && share >= 0.5) || (directCount >= 2 && share >= 0.25);
   const urls = [...new Set(qualifying.map((l) => l.url))];
   return ev(
     "FILEHOST_DOWNLOAD_LINK",
@@ -629,8 +650,7 @@ const establishedOwner: Rule = (ctx) => {
 };
 
 const organicEngagement: Rule = ({ meta }) => {
-  if (meta.stars < 20) return null;
-  if (meta.forks / meta.stars < 0.02 || (meta.watchers ?? 0) < 3 || !meta.hasIssues || meta.openIssues < 1) return null;
+  if (!hasOrganicEngagement(meta)) return null;
   return ev(
     "ORGANIC_ENGAGEMENT",
     "trust",
@@ -689,10 +709,15 @@ export const RULES: Rule[] = [
 
 export function runRules(data: RepoData, now = new Date()): Evidence[] {
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: undefined as never, readme: null, now })!] : [];
+  const canonicalRef: RepoRef = { owner: data.meta.owner, repo: data.meta.name };
+  const sameAsCanonical =
+    data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() &&
+    data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
+  const aliases = sameAsCanonical ? [] : [data.ref];
   const ctx: RuleContext = {
     data,
     meta: data.meta,
-    readme: data.readme !== undefined ? readmeStats(data.readme, data.ref) : null,
+    readme: data.readme !== undefined ? readmeStats(data.readme, canonicalRef, aliases) : null,
     now,
   };
   const out: Evidence[] = [];

@@ -86,7 +86,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### Cuota de la API de GitHub (recomendado)
 
-Cada comprobación realiza entre **8 y 10 peticiones** y almacena las respuestas en caché local. Un token de GitHub es opcional, pero amplía el límite de **60 a 5.000 peticiones/hora**:
+Cada comprobación realiza entre **6 y 8 peticiones** y almacena las respuestas en caché local. Un token de GitHub es opcional, pero amplía el límite de **60 a 5.000 peticiones/hora**:
 
 - `lurecheck` detecta automáticamente `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` o `gh auth token` (tras `gh auth login`).
 
