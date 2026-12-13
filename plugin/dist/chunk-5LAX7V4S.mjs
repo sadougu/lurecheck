@@ -36,7 +36,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 var RateLimitError = class extends Error {
@@ -51,9 +51,23 @@ var BudgetError = class extends Error {
     this.name = "BudgetError";
   }
 };
-var KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "content-type", "link"];
-var fetchTransport = async (url, headers) => {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(1e4), redirect: "follow" });
+var KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
+function combinedSignal(timeoutMs, signal) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([timeout, signal]);
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal.aborted || timeout.aborted) {
+    ac.abort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+    timeout.addEventListener("abort", onAbort, { once: true });
+  }
+  return ac.signal;
+}
+var fetchTransport = async (url, headers, signal) => {
+  const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
   const out = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
@@ -68,6 +82,9 @@ function defaultCacheDir(env = process.env) {
 }
 function keyFor(url, accept) {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
+}
+function cacheKeyFor(url, accept, authed) {
+  return authed ? `${keyFor(url, accept)}_a` : keyFor(url, accept);
 }
 function fixtureName(url, accept) {
   const u = new URL(url);
@@ -91,8 +108,9 @@ var Http = class {
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
    * Returns `{ response, fromNetwork }`; a 304 revalidation counts as not from the network.
    */
-  async get(url, headers, ttlMs) {
+  async get(url, headers, ttlMs, signal) {
     const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       if (!existsSync(file)) {
@@ -101,42 +119,54 @@ var Http = class {
       const entry2 = JSON.parse(readFileSync(file, "utf8"));
       return { response: { status: entry2.status, headers: entry2.headers, body: entry2.body }, fromNetwork: false };
     }
-    const cached = this.readCache(url, accept);
-    const ttl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : ttlMs;
+    const cached = this.readCache(url, accept, authed);
+    const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
+    const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     if (cached && Date.now() - cached.fetchedAt < ttl) {
       return { response: cached, fromNetwork: false };
     }
     const reqHeaders = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
-    const res = await this.transport(url, reqHeaders);
+    const res = await this.transport(url, reqHeaders, signal);
     if (res.status === 304 && cached) {
-      this.writeCache({ ...cached, fetchedAt: Date.now() });
+      this.writeCache({ ...cached, fetchedAt: Date.now() }, authed);
       return { response: cached, fromNetwork: false };
     }
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt: Date.now() };
-    if (res.status === 200 || res.status === 404) this.writeCache(entry);
+    if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
     if (this.recordDir) {
       mkdirSync(this.recordDir, { recursive: true });
       writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true };
   }
-  readCache(url, accept) {
+  readCache(url, accept, authed) {
     if (!this.cacheDir) return null;
-    const file = join(this.cacheDir, "http", `${keyFor(url, accept)}.json`);
+    const file = join(this.cacheDir, "http", `${cacheKeyFor(url, accept, authed)}.json`);
     try {
       return JSON.parse(readFileSync(file, "utf8"));
     } catch {
       return null;
     }
   }
-  writeCache(entry) {
+  writeCache(entry, authed) {
     if (!this.cacheDir) return;
+    let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${keyFor(entry.url, entry.accept)}.json`), JSON.stringify(entry));
+      const file = join(dir, `${cacheKeyFor(entry.url, entry.accept, authed)}.json`);
+      tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      writeFileSync(tmp, JSON.stringify(entry));
+      renameSync(tmp, file);
+      tmp = null;
     } catch {
+      if (tmp) {
+        try {
+          unlinkSync(tmp);
+        } catch {
+        }
+      }
     }
   }
 };
@@ -144,14 +174,26 @@ var Http = class {
 // src/target.ts
 var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 var REPO = "[A-Za-z0-9._-]{1,100}";
-var GITHUB_URL = new RegExp(
-  String.raw`(?<![\w.-])(?:https?://|git\+https?://|git://|ssh://git@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
+var GITHUB_SCHEME_URL = new RegExp(
+  String.raw`(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
   "i"
 );
-var RAW_URL = new RegExp(String.raw`(?<![\w.-])(?:https?://)?raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`, "i");
-var SSH_URL = new RegExp(String.raw`git@github\.com:(${OWNER})/(${REPO})`, "i");
+var GITHUB_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])(?:www\.)?github\.com/(${OWNER})/(${REPO})`,
+  "i"
+);
+var CODELOAD_URL = new RegExp(
+  String.raw`(?:https?://|(?<![\w./:@-]))codeload\.github\.com/(${OWNER})/(${REPO})/`,
+  "i"
+);
+var RAW_URL = new RegExp(
+  String.raw`(?:https?://|(?<![\w./:@-]))raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`,
+  "i"
+);
+var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
 var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "orgs",
+  "organizations",
   "settings",
   "marketplace",
   "topics",
@@ -163,6 +205,7 @@ var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "about",
   "login",
   "join",
+  "signup",
   "explore",
   "notifications",
   "apps",
@@ -170,6 +213,7 @@ var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "pricing",
   "enterprise",
   "security",
+  "advisories",
   "readme",
   "codespaces",
   "issues",
@@ -177,6 +221,8 @@ var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "new",
   "repos",
   "users",
+  "account",
+  "dashboard",
   "customer-stories",
   "resources",
   "solutions",
@@ -195,7 +241,7 @@ function refFromMatch(owner, repo) {
   return { owner, repo: r };
 }
 function githubRefFromString(s) {
-  for (const re of [SSH_URL, RAW_URL, GITHUB_URL]) {
+  for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
     const m = s.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
@@ -204,11 +250,14 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(String.raw`^(?:github:)?(${OWNER})/(${REPO})$`, "i");
+var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 function parseTarget(input) {
   const raw = input.trim();
   if (!raw) return null;
+  const npmUrl = raw.match(NPM_URL);
+  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
     return ref ? { kind: "github", ref, raw } : null;
@@ -253,88 +302,138 @@ function discoverToken(env = process.env) {
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
 }
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var GitHubClient = class {
+var sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) {
+    reject(signal.reason ?? new Error("Aborted"));
+    return;
+  }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(signal?.reason ?? new Error("Aborted"));
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+});
+var GitHubClient = class _GitHubClient {
   http;
   token;
   budget;
   calls = 0;
+  signal;
   waitOnSearchLimit;
-  limited = /* @__PURE__ */ new Set();
-  remainingBy = {};
-  resetBy = {};
-  constructor(opts = {}) {
-    this.http = new Http(opts);
-    this.token = opts.token === void 0 ? discoverToken() : opts.token;
+  state;
+  constructor(opts = {}, shared) {
+    this.http = shared?.http ?? new Http(opts);
+    this.token = shared ? shared.token : opts.token === void 0 ? discoverToken() : opts.token;
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
+    this.state = shared?.state ?? { limited: /* @__PURE__ */ new Set(), remainingBy: {}, resetBy: {}, tokenInvalid: false };
+    this.signal = shared?.signal;
+  }
+  /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
+  forCheck(budget = this.budget, signal) {
+    return new _GitHubClient(
+      { budget, waitOnSearchLimit: this.waitOnSearchLimit },
+      { http: this.http, token: this.token, state: this.state, signal: signal ?? this.signal }
+    );
   }
   /** True once the main (core) quota is used up. */
   get rateLimited() {
-    return this.limited.has("core");
+    return this.state.limited.has("core");
   }
   /** Remaining main (core) quota, as last reported by GitHub. */
   get remaining() {
-    return this.remainingBy.core ?? null;
+    return this.state.remainingBy.core ?? null;
   }
   /** Forgets known limits after a reset (batch runs). */
   resetLimits() {
-    this.limited.clear();
-    delete this.remainingBy.core;
+    this.state.limited.clear();
+    delete this.state.remainingBy.core;
   }
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
-    return this.resetBy.core ? this.resetBy.core * 1e3 : null;
+    return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
   }
-  /** Resets per-check counters so one client can serve several checks (MCP server, hook). */
+  /** Resets per-check counters so one client can serve several checks sequentially. */
   startCheck(budget = this.budget) {
     this.calls = 0;
     this.budget = budget;
   }
-  headers(accept) {
+  activeToken() {
+    return this.state.tokenInvalid ? null : this.token;
+  }
+  headers(accept, token) {
     const h = {
       Accept: accept,
       "X-GitHub-Api-Version": "2022-11-28"
     };
-    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (token) h.Authorization = `Bearer ${token}`;
     return h;
   }
   /**
-   * GET an api.github.com path. Returns null on 404 (or 401/403 that are not rate limits,
+   * GET an api.github.com path. Returns null on 404/409/451 (or 403 that is not a rate limit,
    * e.g. endpoints restricted to collaborators). Throws RateLimitError / BudgetError.
    */
-  async get(path, accept = "application/vnd.github+json") {
+  async get(path, accept = "application/vnd.github+json", allowRetry = true) {
     const pool = resourceFor(path);
-    if (this.limited.has(pool)) {
-      const resetMs = (this.resetBy[pool] ?? 0) * 1e3 - Date.now();
-      if (pool === "search" && this.waitOnSearchLimit && resetMs < 7e4) {
-        await sleep(Math.max(0, resetMs) + 1500);
-        this.limited.delete(pool);
-      } else if (resetMs <= 0 && this.resetBy[pool]) {
-        this.limited.delete(pool);
+    if (this.state.limited.has(pool)) {
+      const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
+      if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
+        await sleep(resetMs + 1500, this.signal);
+        this.state.limited.delete(pool);
+      } else if (resetMs <= 0 && this.state.resetBy[pool]) {
+        this.state.limited.delete(pool);
       } else {
         throw new RateLimitError();
       }
     }
     if (this.calls >= this.budget) throw new BudgetError();
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const { response, fromNetwork } = await this.http.get(url, this.headers(accept), API_TTL_MS);
+    const token = this.activeToken();
+    const { response, fromNetwork } = await this.http.get(url, this.headers(accept, token), API_TTL_MS, this.signal);
     if (fromNetwork) this.calls++;
     const reported = response.headers["x-ratelimit-resource"];
     const resource = reported === "core" || reported === "search" ? reported : pool;
     const rem = response.headers["x-ratelimit-remaining"];
-    if (fromNetwork && rem !== void 0) this.remainingBy[resource] = Number(rem);
+    if (fromNetwork && rem !== void 0) this.state.remainingBy[resource] = Number(rem);
     const reset = response.headers["x-ratelimit-reset"];
-    if (fromNetwork && reset !== void 0) this.resetBy[resource] = Number(reset);
+    if (fromNetwork && reset !== void 0) this.state.resetBy[resource] = Number(reset);
+    const retryAfter = response.headers["retry-after"];
+    if (fromNetwork && retryAfter !== void 0) {
+      const secs = Number(retryAfter);
+      if (Number.isFinite(secs) && secs > 0) {
+        const until = Math.ceil(Date.now() / 1e3) + secs;
+        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
+          this.state.resetBy[resource] = until;
+        }
+      }
+    }
+    if (response.status === 401) {
+      if (token && allowRetry) {
+        this.state.tokenInvalid = true;
+        return this.get(path, accept, false);
+      }
+      throw new Error(`GitHub API 401 for ${path}`);
+    }
     if (response.status === 403 || response.status === 429) {
-      if (rem === "0" || /rate limit/i.test(response.body)) {
-        this.limited.add(resource);
-        if (resource === "search" && this.waitOnSearchLimit) return this.get(path, accept);
+      if (rem === "0" || response.status === 429 || /rate limit/i.test(response.body)) {
+        this.state.limited.add(resource);
+        if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
+          const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
+          if (resetMs > 0 && resetMs < 7e4) {
+            await sleep(resetMs + 1500, this.signal);
+            this.state.limited.delete(resource);
+            return this.get(path, accept, false);
+          }
+        }
         throw new RateLimitError();
       }
       return null;
     }
-    if (response.status === 404 || response.status === 401 || response.status === 409 || response.status === 451) return null;
+    if (response.status === 404 || response.status === 409 || response.status === 451) return null;
     if (response.status === 599) throw new Error(response.body);
     if (response.status >= 400) throw new Error(`GitHub API ${response.status} for ${path}`);
     return { status: response.status, body: response.body };
@@ -378,7 +477,7 @@ var IocStore = class _IocStore {
     await Promise.all(
       sources.map(async (src) => {
         try {
-          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS);
+          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS, opts.signal);
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
           store.loaded.push(src.id);
@@ -402,8 +501,9 @@ var IocStore = class _IocStore {
   addLines(text, source) {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
-      if (!t || t.startsWith("#") || /^repository\s*,/i.test(t)) continue;
-      const first = t.split(",")[0] ?? "";
+      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (!first) continue;
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
@@ -434,7 +534,8 @@ function decide(data, evidence) {
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
   const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const trustScore = trust.reduce((s, e) => s + e.weight, 0);
+  const unverifiedNpmLink = risk.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
+  const trustScore = unverifiedNpmLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
   const critical = risk.some((e) => e.severity === "critical");
   const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
   let verdict;
@@ -469,9 +570,9 @@ var VERDICT_RANK = {
 // src/sources/registries.ts
 var MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
 var DAY = 24 * 60 * 60 * 1e3;
-async function lookupMcpRegistry(http, ref) {
+async function lookupMcpRegistry(http, ref, signal) {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response } = await http.get(url, { Accept: "application/json" }, DAY);
+  const { response } = await http.get(url, { Accept: "application/json" }, DAY, signal);
   if (response.status !== 200) throw new Error(`MCP registry HTTP ${response.status}`);
   const data = JSON.parse(response.body);
   const want = refKey(ref);
@@ -489,23 +590,28 @@ function isDomainNamespace(serverName) {
   const ns = serverName.split("/")[0] ?? "";
   return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
 }
-async function lookupNpm(http, name) {
+function parseRepoField(raw) {
+  const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
+  if (!repoUrl) return null;
+  const direct = githubRefFromString(repoUrl);
+  if (direct) return direct;
+  const clean = repoUrl.replace(/#.*$/, "");
+  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
+  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
+  return null;
+}
+async function lookupNpm(http, name, signal) {
   const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
-  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4);
+  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
   const data = JSON.parse(response.body);
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : void 0;
-  const repoField = version?.repository ?? data.repository;
-  const repoUrl = typeof repoField === "string" ? repoField : repoField?.url;
-  let repository = null;
-  if (repoUrl) {
-    repository = githubRefFromString(repoUrl);
-    if (!repository && /^[\w.-]+\/[\w.-]+$/.test(repoUrl)) repository = githubRefFromString(`https://github.com/${repoUrl}`);
-    if (!repository && repoUrl.startsWith("github:")) repository = githubRefFromString(`https://github.com/${repoUrl.slice(7)}`);
-  }
-  return { name, repository, hasProvenance: Boolean(version?.dist?.attestations), latest };
+  const repository = parseRepoField(version?.repository ?? data.repository) ?? parseRepoField(version?.bugs ?? data.bugs) ?? parseRepoField(version?.homepage ?? data.homepage);
+  const att = version?.dist?.attestations;
+  const hasProvenance = Boolean(att && typeof att === "object" && (att.provenance || att.url));
+  return { name, repository, hasProvenance, latest };
 }
 
 // src/util.ts
@@ -643,6 +749,21 @@ async function findImpersonation(gh, meta, commits) {
       (i) => String(i.name).toLowerCase() === meta.name.toLowerCase() && String(i.full_name).toLowerCase() !== self && (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20)
     );
     if (hit) {
+      if (foreign) {
+        try {
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`);
+          if (commit) {
+            return {
+              original: hit.full_name,
+              originalStars: hit.stargazers_count,
+              method: "copied-history",
+              copiedSha: foreign.sha,
+              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
+            };
+          }
+        } catch {
+        }
+      }
       return {
         original: hit.full_name,
         originalStars: hit.stargazers_count,
@@ -659,7 +780,7 @@ async function collectRepo(ref, deps) {
   data.ioc = deps.ioc?.lookup(ref) ?? null;
   const note = (name, err) => {
     data.missing.push(name);
-    if (err instanceof RateLimitError || err instanceof BudgetError) data.rateLimited = true;
+    if (err instanceof RateLimitError) data.rateLimited = true;
   };
   let metaJson;
   try {
@@ -685,7 +806,8 @@ async function collectRepo(ref, deps) {
       data.commits = list ? parseCommits(list) : [];
     },
     tree: async () => {
-      const t = await gh.json(`${base}/git/trees/${encodeURIComponent(meta.defaultBranch)}?recursive=1`);
+      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
       data.tree = t ? parseTree(t) : { truncated: false, files: [] };
     },
     releases: async () => {
@@ -721,7 +843,7 @@ async function collectRepo(ref, deps) {
   }
   if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
     try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref);
+      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref, gh.signal);
     } catch (err) {
       note("mcpRegistry", err);
     }
@@ -730,12 +852,17 @@ async function collectRepo(ref, deps) {
 }
 
 // src/readme.ts
-var LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk)$/i;
+var LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
 var OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 var IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
 var IMAGE_HOSTS = /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images\.githubusercontent\.com|private-user-images\.githubusercontent\.com|camo\.githubusercontent\.com|forthebadge\.com|readme-typing-svg\.demolab\.com|skillicons\.dev)$/i;
-var FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|dropbox\.com|drive\.google\.com|anonfiles\.com|pixeldrain\.com|bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su)$/i;
+var DIRECT_FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|anonfiles\.com|pixeldrain\.com|workupload\.com|sendspace\.com)$/i;
+var SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su|rebrand\.ly|clck\.ru)$/i;
+var CLOUD_DRIVE_HOSTS = /(^|\.)(dropbox\.com|drive\.google\.com)$/i;
 var URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
+var REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
+var REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
+var REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
 function pathOf(u) {
   try {
     return decodeURIComponent(u.pathname);
@@ -751,23 +878,33 @@ function classifyLink(rawUrl, ref) {
     return { kind: "other" };
   }
   const host = u.hostname.toLowerCase();
+  const isGithub = host === "github.com" || host === "www.github.com";
   const path = pathOf(u);
   const self = `/${ref.owner}/${ref.repo}/`.toLowerCase();
   const firstSegment = path.split("/")[1]?.toLowerCase();
-  const linkOwner = ["github.com", "www.github.com", "raw.githubusercontent.com", "nightly.link"].includes(host) ? firstSegment : void 0;
+  const linkOwner = isGithub || host === "raw.githubusercontent.com" || host === "nightly.link" || host === "codeload.github.com" ? firstSegment : void 0;
   if (IMAGE_HOSTS.test(host) || IMAGE_EXT.test(path)) return { kind: "image" };
+  if (host === "codeload.github.com") {
+    const lowerPath = `${path.toLowerCase()}/`;
+    const isZip = /\/(legacy\.)?zip\//i.test(path);
+    return {
+      kind: isZip ? "archive" : "binary",
+      location: lowerPath.startsWith(self) ? "repo-release" : "other-github",
+      linkOwner
+    };
+  }
   const isLure = LURE_EXT.test(path);
   const isBinary = OTHER_BINARY_EXT.test(path);
   if (isLure || isBinary) {
     const kind = isLure ? "archive" : "binary";
     const lowerPath = `${path.toLowerCase()}/`;
-    if (host === "nightly.link" || host === "github.com" && /^\/[^/]+\/[^/]+\/actions\//i.test(path)) {
+    if (host === "nightly.link" || isGithub && /^\/[^/]+\/[^/]+\/actions\//i.test(path)) {
       return { kind, location: "ci-artifact", linkOwner };
     }
     if (host === "raw.githubusercontent.com") {
       return { kind, location: lowerPath.startsWith(self) ? "repo-tree" : "other-github", linkOwner };
     }
-    if (host === "github.com") {
+    if (isGithub) {
       if (lowerPath.startsWith(`${self}releases/download/`) || lowerPath.startsWith(`${self}releases/latest/download/`)) {
         return { kind, location: "repo-release", linkOwner };
       }
@@ -776,9 +913,11 @@ function classifyLink(rawUrl, ref) {
     }
     return { kind, location: "external" };
   }
-  if (host === "github.com" && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
+  if (isGithub && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
   if (host.endsWith(".github.io")) return { kind: "pages" };
-  if (FILE_HOSTS.test(host)) return { kind: "filehost" };
+  if (DIRECT_FILE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "direct" };
+  if (SHORTENER_HOSTS.test(host)) return { kind: "filehost", filehostKind: "shortener" };
+  if (CLOUD_DRIVE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "cloud" };
   return { kind: "other" };
 }
 function otherRepoOf(rawUrl, ref) {
@@ -787,16 +926,45 @@ function otherRepoOf(rawUrl, ref) {
   const key = `${m[1]}/${m[2].replace(/\.git$/i, "")}`.toLowerCase();
   return key === `${ref.owner}/${ref.repo}`.toLowerCase() ? void 0 : key;
 }
+function resolveRelativeHref(href, ref, requirePathChar = false) {
+  const clean = href.trim().replace(/[.,;:!?*_`]+$/, "");
+  if (!clean || /^(https?:|mailto:|javascript:|tel:|data:|#)/i.test(clean)) return null;
+  if (/[{}$,;<>\\]/.test(clean)) return null;
+  if (clean.startsWith("//")) return `https:${clean}`;
+  if (clean.startsWith("/")) return `https://github.com${clean}`;
+  if (requirePathChar && !/[/.]/.test(clean)) return null;
+  const rel = clean.replace(/^(\.\/)+/, "");
+  if (!rel || rel.startsWith("../")) return null;
+  return `https://github.com/${ref.owner}/${ref.repo}/blob/HEAD/${rel}`;
+}
 function extractLinks(markdown, ref) {
-  const links = [];
+  const found = [];
+  const push = (index, url, contextIndex = index) => {
+    const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
+    const otherRepo = otherRepoOf(url, ref);
+    found.push({ index, link: { url, context, ...classifyLink(url, ref), ...otherRepo ? { otherRepo } : {} } });
+  };
   for (const m of markdown.matchAll(URL_RE)) {
     const url = m[0].replace(/[.,;:!?*_`]+$/, "");
-    const start = m.index ?? 0;
-    const context = markdown.slice(Math.max(0, start - 80), start).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref);
-    links.push({ url, context, ...classifyLink(url, ref), ...otherRepo ? { otherRepo } : {} });
+    push(m.index ?? 0, url);
   }
-  return links;
+  for (const [re, requirePathChar] of [
+    [REL_MD_LINK_RE, false],
+    [REL_HTML_LINK_RE, false],
+    [REL_REF_DEF_RE, true]
+  ]) {
+    for (const m of markdown.matchAll(re)) {
+      const href = m[1];
+      if (!href) continue;
+      const resolved = resolveRelativeHref(href, ref, requirePathChar);
+      if (!resolved) continue;
+      const start = m.index ?? 0;
+      const ctxEnd = start + m[0].length;
+      push(start, resolved, ctxEnd);
+    }
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found.map((f) => f.link);
 }
 function dominantOtherRepo(stats) {
   const counts = /* @__PURE__ */ new Map();
@@ -812,6 +980,14 @@ function dominantOtherRepo(stats) {
   return best ? { ...best, share: best.count / Math.max(1, stats.clickable.length) } : null;
 }
 var LURE_ARCHIVE_NAME = /(?:^|[-_ ])v?\d{1,2}\.\d{1,2}(?:-(?:alpha|beta)\.\d{1,2})?\.(?:zip|rar|7z)$/i;
+function maxSameUrlCount(links) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const l of links) {
+    const key = l.url.split(/[?#]/)[0].toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Math.max(0, ...counts.values());
+}
 function readmeStats(markdown, ref) {
   const links = extractLinks(markdown, ref);
   const clickable = links.filter((l) => l.kind !== "image");
@@ -841,17 +1017,52 @@ var RUN_ANYWAY_PATTERNS = [
 function runAnywayHits(markdown) {
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
+var OBFUSCATED_INSTALL_PATTERNS = [
+  {
+    id: "base64-pipe-shell",
+    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
+  },
+  {
+    id: "base64-herestring-shell",
+    re: /base64\s+(?:-d|-D|--decode)\s*<<<\s*["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*(?:ba|z|da|k|a)?sh\b/i
+  },
+  {
+    id: "download-base64-shell",
+    re: /\b(?:curl|wget)\b[^\n|]*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
+  },
+  {
+    id: "powershell-encoded",
+    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i
+  }
+];
+function obfuscatedInstallHits(markdown) {
+  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
+}
+var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
 function fakeMetricBadges(markdown) {
   const out = [];
-  const re = /img\.shields\.io\/badge\/([^?)\s"']+)/gi;
-  for (const m of markdown.matchAll(re)) {
-    let spec = m[1] ?? "";
-    try {
-      spec = decodeURIComponent(spec);
-    } catch {
-    }
+  for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
+    const spec = safeDecode(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
-    if (/^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/.test(label)) out.push(spec);
+    if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
+  }
+  for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
+    const params = new URLSearchParams(m[1] ?? "");
+    const label = (params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const message = params.get("message") ?? "";
+    if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
+  }
+  for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
+    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecode(m[2] ?? "");
+    if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;
 }
@@ -875,7 +1086,9 @@ function ciBuiltReleases(ctx) {
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
   if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some((a) => /(\.sha(256|512)|checksums?\.txt|\.sig|\.asc|\.intoto\.jsonl)$/i.test(a.name));
+  const checksums = rel.assets.some(
+    (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name)
+  );
   return { ci, checksums };
 }
 function ownerCommits(ctx) {
@@ -916,7 +1129,8 @@ var readmeArchiveLure = (ctx) => {
   const share = links.length / clickable;
   const inTree = links.some((l) => l.location === "repo-tree");
   const coaching = runAnywayHits(ctx.data.readme ?? "");
-  const decisive = links.length >= 2 && (share >= 0.5 || ctx.readme.maxSameArchive >= 3) || links.length >= 1 && inTree && coaching.length >= 1;
+  const maxSameSuspicious = maxSameUrlCount(links);
+  const decisive = links.length >= 2 && (share >= 0.5 || maxSameSuspicious >= 3) || links.length >= 1 && inTree && coaching.length >= 1;
   if (!decisive) return null;
   const urls = [...new Set(links.map((l) => l.url))];
   return ev(
@@ -932,6 +1146,24 @@ var readmeArchiveLure = (ctx) => {
       zh: `README \u7684 ${ctx.readme.clickable.length} \u4E2A\u94FE\u63A5\u91CC\u6709 ${links.length} \u4E2A\u6307\u5411${urls.length === 1 ? "\u540C\u4E00\u4E2A\u6587\u4EF6" : "\u538B\u7F29\u5305/\u53EF\u6267\u884C\u6587\u4EF6"}\uFF08${short(urls)}\uFF09\u3002\u6B63\u5E38\u7684 skill\u3001MCP server \u548C\u5E93\u90FD\u4ECE\u6E90\u7801\u5B89\u88C5\uFF0C\u800C\u4E0D\u662F\u4E0B\u8F7D zip\u3002`
     },
     { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching }
+  );
+};
+var obfuscatedInstall = (ctx) => {
+  const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
+  if (hits.length === 0) return null;
+  return ev(
+    "OBFUSCATED_INSTALL_COMMAND",
+    "critical",
+    100,
+    {
+      en: "README tells you to execute an obfuscated command",
+      zh: "README \u5F15\u5BFC\u4F60\u6267\u884C\u7ECF\u8FC7\u6DF7\u6DC6\u7684\u547D\u4EE4"
+    },
+    {
+      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `\u68C0\u6D4B\u5230 ${hits.join(", ")}\uFF08\u5C06 base64 \u89E3\u7801\u540E\u76F4\u63A5\u7BA1\u9053\u7ED9 shell \u6267\u884C\uFF0C\u6216\u7F16\u7801\u540E\u7684 PowerShell \u547D\u4EE4\uFF09\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
+    },
+    { hits }
   );
 };
 var clonedHistory = (ctx) => {
@@ -1119,6 +1351,64 @@ var fakeBadges = (ctx) => {
       zh: `\u50CF ${short(badges, 2)} \u8FD9\u6837\u7684\u9759\u6001\u5FBD\u7AE0\u53EA\u663E\u793A\u4F5C\u8005\u81EA\u5DF1\u5199\u7684\u5185\u5BB9\uFF0C\u6CA1\u6709\u4EFB\u4F55\u670D\u52A1\u5728\u7EDF\u8BA1\u3002`
     },
     { badges }
+  );
+};
+var DOWNLOAD_CTA_CONTEXT = /download|install|setup|get it|release|installer|binary|zip|exe|crack|下载/i;
+var filehostDownload = (ctx) => {
+  if (!ctx.readme) return null;
+  const allFilehosts = ctx.readme.clickable.filter((l) => l.kind === "filehost");
+  if (allFilehosts.length === 0) return null;
+  const clickable = ctx.readme.clickable.length || 1;
+  const allFunnel = allFilehosts.length >= 2 && allFilehosts.length / clickable >= 0.5;
+  const qualifying = allFilehosts.filter(
+    (l) => l.filehostKind === "direct" || DOWNLOAD_CTA_CONTEXT.test(l.context) || allFunnel
+  );
+  if (qualifying.length === 0) return null;
+  const share = qualifying.length / clickable;
+  const strong = qualifying.length >= 2 && share >= 0.5 || qualifying.filter((l) => l.filehostKind === "direct").length >= 2;
+  const urls = [...new Set(qualifying.map((l) => l.url))];
+  return ev(
+    "FILEHOST_DOWNLOAD_LINK",
+    "signal",
+    strong ? 35 : 20,
+    { en: "README links to an external file host or URL shortener", zh: "README \u94FE\u63A5\u5230\u5916\u90E8\u7F51\u76D8\u6216\u77ED\u94FE\u63A5" },
+    {
+      en: `Found ${qualifying.length} link(s) (${short(urls, 2)}). Lures use third-party file hosts and shorteners to hide binaries outside GitHub.`,
+      zh: `\u53D1\u73B0 ${qualifying.length} \u4E2A\u94FE\u63A5\uFF08${short(urls, 2)}\uFF09\u3002\u8BF1\u9975\u5E38\u7528\u7B2C\u4E09\u65B9\u7F51\u76D8\u548C\u77ED\u94FE\u63A5\u628A\u6076\u610F\u8F7D\u8377\u85CF\u5728 GitHub \u4E4B\u5916\u3002`
+    },
+    { urls, count: qualifying.length, share: Number(share.toFixed(2)) }
+  );
+};
+var npmRepositoryMismatch = (ctx) => {
+  const npm = ctx.data.npm;
+  if (!npm || npm.hasProvenance) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  if (ctx.data.tree.truncated) return null;
+  const pkg = npm.name.toLowerCase();
+  const slash = pkg.indexOf("/");
+  const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
+  const unscoped = slash !== -1 ? pkg.slice(slash + 1) : pkg;
+  const repoName = ctx.meta.name.toLowerCase();
+  const readmeL = ctx.data.readme.toLowerCase();
+  const matchesName = repoName === pkg || repoName === unscoped;
+  const matchesReadme = readmeL.includes(pkg) || scope !== null && readmeL.includes(scope) && readmeL.includes(unscoped);
+  const matchesTree = ctx.data.tree.files.some(
+    (f) => f.path.toLowerCase().split("/").some((seg) => seg === unscoped)
+  );
+  if (matchesName || matchesReadme || matchesTree) return null;
+  return ev(
+    "NPM_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `npm package "${npm.name}" has no provenance and ${ctx.meta.fullName} does not mention it`,
+      zh: `npm \u5305 "${npm.name}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u4E14 ${ctx.meta.fullName} \u672A\u63D0\u53CA\u8BE5\u5305`
+    },
+    {
+      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
+      zh: `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728\u7F3A\u5C11 npm \u6765\u6E90\u8BC1\u660E\u4E14 ${ctx.meta.fullName} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+    },
+    { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
   );
 };
 var pagesRedirect = (ctx) => {
@@ -1324,11 +1614,14 @@ var npmProvenance = ({ data }) => data.npm?.hasProvenance && data.npm.repository
 var RULES = [
   knownMalicious,
   readmeArchiveLure,
+  obfuscatedInstall,
   clonedHistory,
   archiveCta,
   archiveInTree,
   lureStyleArchiveName,
   redirectsToOtherRepo,
+  filehostDownload,
+  npmRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,
@@ -1375,23 +1668,42 @@ function checkerOptionsFromEnv(env = process.env) {
     ...env.LURECHECK_NO_IOC === "1" ? { ioc: null } : {}
   };
 }
+var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
+var IOC_RETRY_MS = 60 * 1e3;
 var Checker = class {
   gh;
   iocPromise;
+  iocLoadedAt = 0;
+  iocFailedOnly = false;
+  fixedIoc;
   opts;
   constructor(opts = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
-    this.iocPromise = opts.ioc !== void 0 ? Promise.resolve(opts.ioc) : null;
+    this.fixedIoc = opts.ioc !== void 0;
+    this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
-  ioc() {
-    this.iocPromise ??= IocStore.load(this.gh.http).catch(() => null);
+  ioc(signal) {
+    if (this.fixedIoc) return this.iocPromise;
+    const age = Date.now() - this.iocLoadedAt;
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocFailedOnly && age > IOC_RETRY_MS);
+    if (!this.iocPromise || stale) {
+      this.iocLoadedAt = Date.now();
+      this.iocFailedOnly = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal }).then((store) => {
+        this.iocFailedOnly = store.loaded.length === 0 && store.failed.length > 0;
+        return store;
+      }).catch(() => {
+        this.iocFailedOnly = true;
+        return null;
+      });
+    }
     return this.iocPromise;
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
-  async check(input) {
+  async check(input, opts = {}) {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
@@ -1399,12 +1711,12 @@ var Checker = class {
     if (!target) {
       return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
     }
-    this.gh.startCheck();
+    const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
     let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo = await lookupNpm(this.gh.http, target.name) ?? void 0;
+        npmInfo = await lookupNpm(gh.http, target.name, opts.signal) ?? void 0;
       } catch (err) {
         return { ...base, repo: null, npmPackage: target.name, verdict: "error", coverage: { complete: false, missing: ["npm"] }, error: String(err) };
       }
@@ -1426,8 +1738,8 @@ var Checker = class {
       ref = target.ref;
     }
     const data = await collectRepo(ref, {
-      gh: this.gh,
-      ioc: await this.ioc(),
+      gh,
+      ioc: await this.ioc(opts.signal),
       skipRegistry: this.opts.skipRegistry,
       now: this.now()
     });
@@ -1443,7 +1755,7 @@ var Checker = class {
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
-      apiCalls: this.gh.calls,
+      apiCalls: gh.calls,
       checkedAt
     };
   }

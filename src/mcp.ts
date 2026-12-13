@@ -26,6 +26,32 @@ const GUIDANCE =
   "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; " +
   "no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
 
+function trustWeight(r: CheckResult): number {
+  return r.trust.reduce((s, e) => s + e.weight, 0);
+}
+
+/** Orders candidates from most to least trustworthy: cleaner verdict, lower risk score, stronger trust signals. */
+export function compareCandidates(a: CheckResult, b: CheckResult): number {
+  return (
+    VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] ||
+    a.score - b.score ||
+    trustWeight(a) - trustWeight(b)
+  );
+}
+
+async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 export function createServer(checker = new Checker(checkerOptionsFromEnv())): McpServer {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
   const lang = detectLang(null);
@@ -94,12 +120,16 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       },
     },
     async ({ targets }) => {
-      const results: CheckResult[] = [];
-      for (const t of targets) results.push(await checker.check(t));
-      results.sort((a, b) => VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score);
-      const lines = results.map(
-        (r, i) => `${i + 1}. ${r.repo ?? r.target} — ${r.verdict} (score ${r.score})${r.evidence[0] ? `: ${r.evidence[0].title.en}` : ""}`,
-      );
+      const results = await mapLimited(targets, 4, (t) => checker.check(t));
+      results.sort(compareCandidates);
+      const lines = results.map((r, i) => {
+        const note = r.evidence[0]
+          ? `: ${r.evidence[0].title.en}`
+          : r.trust.length > 0
+            ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]`
+            : "";
+        return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict} (score ${r.score})${note}`;
+      });
       return {
         content: [
           { type: "text", text: lines.join("\n") },

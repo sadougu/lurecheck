@@ -37,13 +37,16 @@ export class IocStore {
   }
 
   /** Loads every public source (cached for 24h) plus an optional local file. */
-  static async load(http: Http, opts: { localFile?: string | null; sources?: IocSource[] } = {}): Promise<IocStore> {
+  static async load(
+    http: Http,
+    opts: { localFile?: string | null; sources?: IocSource[]; signal?: AbortSignal } = {},
+  ): Promise<IocStore> {
     const store = new IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
     await Promise.all(
       sources.map(async (src) => {
         try {
-          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS);
+          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS, opts.signal);
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
           store.loaded.push(src.id);
@@ -68,8 +71,9 @@ export class IocStore {
   private addLines(text: string, source: string): void {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
-      if (!t || t.startsWith("#") || /^repository\s*,/i.test(t)) continue;
-      const first = t.split(",")[0] ?? "";
+      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (!first) continue;
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }

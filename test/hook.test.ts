@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { decideHook, hookTargets } from "../src/hook.js";
+import { Checker } from "../src/check.js";
+import { decideHook, hookTargets, runHookOnInput } from "../src/hook.js";
+import type { HttpResponse, Transport } from "../src/github/http.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { parseTarget } from "../src/target.js";
 import type { CheckResult, Verdict } from "../src/types.js";
@@ -69,8 +71,9 @@ describe("hookTargets", () => {
     expect(targets).toHaveLength(1);
   });
 
-  it("reads Codex array commands and Cursor top-level commands", () => {
+  it("reads Codex array commands (including bash -lc) and Cursor top-level commands", () => {
     expect(hookTargets({ tool_name: "Bash", tool_input: { command: ["git", "clone", "https://github.com/a/b"] } }).targets).toHaveLength(1);
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: ["bash", "-lc", "git clone https://github.com/a/b"] } }).targets).toHaveLength(1);
     expect(hookTargets({ hook_event_name: "beforeShellExecution", command: "gh repo clone a/b" }).targets).toHaveLength(1);
   });
 
@@ -80,20 +83,107 @@ describe("hookTargets", () => {
   });
 });
 
+describe("runHookOnInput", () => {
+  it("aborts in-flight fetches on timeout and reports incomplete", async () => {
+    let aborted = false;
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise<HttpResponse>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+      });
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null });
+    const decision = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/b" } },
+      { checker, timeoutMs: 25, lang: "en" },
+    );
+    expect(aborted).toBe(true);
+    expect(decision.results[0]?.verdict).toBe("incomplete");
+    expect(decision.stdout).toContain("additionalContext");
+  });
+
+  it("checks multiple repos in one command without exhausting a shared per-check budget", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "User" },
+              name: repo,
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") {
+          const body =
+            repo === "evil"
+              ? "Download https://raw.githubusercontent.com/a/evil/main/app.zip https://raw.githubusercontent.com/a/evil/main/app.zip"
+              : "# Clean repo";
+          return { status: 200, headers: {}, body };
+        }
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/")) {
+        return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, budget: 10 });
+    const decision = await runHookOnInput(
+      {
+        tool_name: "Bash",
+        tool_input: { command: "git clone https://github.com/a/good1 && git clone https://github.com/a/good2 && git clone https://github.com/a/evil" },
+      },
+      { checker, lang: "en" },
+    );
+    expect(decision.results).toHaveLength(3);
+    expect(decision.results.every((r) => r.coverage.complete)).toBe(true);
+    expect(decision.results[2]?.verdict).toBe("high");
+    expect(parse(decision.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
 describe("targets and IOC lists", () => {
   it("parses the supported target forms", () => {
     expect(parseTarget("owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({ kind: "github", ref: { repo: "repo" } });
-    expect(parseTarget("github:owner/repo")).toMatchObject({ kind: "github" });
+    expect(parseTarget("https://codeload.github.com/owner/repo/zip/refs/heads/main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("github:owner/repo#main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("gh:owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
+    expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
   });
 
-  it("reads the Island CSV format case-insensitively", () => {
-    const store = IocStore.fromList(["repository,zip_sha256", "https://github.com/DomingosNgongo/walmart-mcp,c156", "# comment", "a/b"]);
+  it("reads the Island CSV format case-insensitively including quoted fields", () => {
+    const store = IocStore.fromList([
+      '"repository","zip_sha256"',
+      '"https://github.com/DomingosNgongo/walmart-mcp","c156"',
+      "# comment",
+      '"a/b",deadbeef',
+    ]);
     expect(store.size).toBe(2);
     expect(store.lookup({ owner: "domingosngongo", repo: "WALMART-MCP" })).not.toBeNull();
+    expect(store.lookup({ owner: "a", repo: "b" })).not.toBeNull();
     expect(store.lookup({ owner: "x", repo: "y" })).toBeNull();
   });
 });

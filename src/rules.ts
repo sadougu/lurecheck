@@ -1,4 +1,14 @@
-import { dominantOtherRepo, fakeMetricBadges, LURE_ARCHIVE_NAME, LURE_EXT, readmeStats, runAnywayHits, type ReadmeStats } from "./readme.js";
+import {
+  dominantOtherRepo,
+  fakeMetricBadges,
+  LURE_ARCHIVE_NAME,
+  LURE_EXT,
+  maxSameUrlCount,
+  obfuscatedInstallHits,
+  readmeStats,
+  runAnywayHits,
+  type ReadmeStats,
+} from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import type { Evidence, Localized, RepoData, RepoMeta } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact } from "./util.js";
@@ -44,7 +54,9 @@ function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } 
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
   if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some((a) => /(\.sha(256|512)|checksums?\.txt|\.sig|\.asc|\.intoto\.jsonl)$/i.test(a.name));
+  const checksums = rel.assets.some((a) =>
+    /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name),
+  );
   return { ci, checksums };
 }
 
@@ -103,8 +115,9 @@ const readmeArchiveLure: Rule = (ctx) => {
   const share = links.length / clickable;
   const inTree = links.some((l) => l.location === "repo-tree");
   const coaching = runAnywayHits(ctx.data.readme ?? "");
+  const maxSameSuspicious = maxSameUrlCount(links);
   const decisive =
-    (links.length >= 2 && (share >= 0.5 || ctx.readme.maxSameArchive >= 3)) ||
+    (links.length >= 2 && (share >= 0.5 || maxSameSuspicious >= 3)) ||
     (links.length >= 1 && inTree && coaching.length >= 1);
   if (!decisive) return null;
   const urls = [...new Set(links.map((l) => l.url))];
@@ -121,6 +134,25 @@ const readmeArchiveLure: Rule = (ctx) => {
       zh: `README 的 ${ctx.readme.clickable.length} 个链接里有 ${links.length} 个指向${urls.length === 1 ? "同一个文件" : "压缩包/可执行文件"}（${short(urls)}）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。`,
     },
     { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching },
+  );
+};
+
+const obfuscatedInstall: Rule = (ctx) => {
+  const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
+  if (hits.length === 0) return null;
+  return ev(
+    "OBFUSCATED_INSTALL_COMMAND",
+    "critical",
+    100,
+    {
+      en: "README tells you to execute an obfuscated command",
+      zh: "README 引导你执行经过混淆的命令",
+    },
+    {
+      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `检测到 ${hits.join(", ")}（将 base64 解码后直接管道给 shell 执行，或编码后的 PowerShell 命令）。正规项目不会把安装命令藏在编码载荷里。`,
+    },
+    { hits },
   );
 };
 
@@ -327,6 +359,73 @@ const fakeBadges: Rule = (ctx) => {
       zh: `像 ${short(badges, 2)} 这样的静态徽章只显示作者自己写的内容，没有任何服务在统计。`,
     },
     { badges },
+  );
+};
+
+const DOWNLOAD_CTA_CONTEXT = /download|install|setup|get it|release|installer|binary|zip|exe|crack|下载/i;
+
+const filehostDownload: Rule = (ctx) => {
+  if (!ctx.readme) return null;
+  const allFilehosts = ctx.readme.clickable.filter((l) => l.kind === "filehost");
+  if (allFilehosts.length === 0) return null;
+  const clickable = ctx.readme.clickable.length || 1;
+  const allFunnel = allFilehosts.length >= 2 && allFilehosts.length / clickable >= 0.5;
+  const qualifying = allFilehosts.filter(
+    (l) => l.filehostKind === "direct" || DOWNLOAD_CTA_CONTEXT.test(l.context) || allFunnel,
+  );
+  if (qualifying.length === 0) return null;
+  const share = qualifying.length / clickable;
+  const strong = (qualifying.length >= 2 && share >= 0.5) || qualifying.filter((l) => l.filehostKind === "direct").length >= 2;
+  const urls = [...new Set(qualifying.map((l) => l.url))];
+  return ev(
+    "FILEHOST_DOWNLOAD_LINK",
+    "signal",
+    strong ? 35 : 20,
+    { en: "README links to an external file host or URL shortener", zh: "README 链接到外部网盘或短链接" },
+    {
+      en: `Found ${qualifying.length} link(s) (${short(urls, 2)}). Lures use third-party file hosts and shorteners to hide binaries outside GitHub.`,
+      zh: `发现 ${qualifying.length} 个链接（${short(urls, 2)}）。诱饵常用第三方网盘和短链接把恶意载荷藏在 GitHub 之外。`,
+    },
+    { urls, count: qualifying.length, share: Number(share.toFixed(2)) },
+  );
+};
+
+const npmRepositoryMismatch: Rule = (ctx) => {
+  const npm = ctx.data.npm;
+  if (!npm || npm.hasProvenance) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+  if (ctx.data.tree.truncated) return null;
+
+  const pkg = npm.name.toLowerCase();
+  const slash = pkg.indexOf("/");
+  const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
+  const unscoped = slash !== -1 ? pkg.slice(slash + 1) : pkg;
+  const repoName = ctx.meta.name.toLowerCase();
+  const readmeL = ctx.data.readme.toLowerCase();
+
+  const matchesName = repoName === pkg || repoName === unscoped;
+  const matchesReadme = readmeL.includes(pkg) || (scope !== null && readmeL.includes(scope) && readmeL.includes(unscoped));
+  const matchesTree = ctx.data.tree.files.some((f) =>
+    f.path
+      .toLowerCase()
+      .split("/")
+      .some((seg) => seg === unscoped),
+  );
+  if (matchesName || matchesReadme || matchesTree) return null;
+
+  return ev(
+    "NPM_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `npm package "${npm.name}" has no provenance and ${ctx.meta.fullName} does not mention it`,
+      zh: `npm 包 "${npm.name}" 没有来源证明，且 ${ctx.meta.fullName} 未提及该包`,
+    },
+    {
+      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
+      zh: `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少 npm 来源证明且 ${ctx.meta.fullName} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+    },
+    { npmPackage: npm.name, claimedRepo: ctx.meta.fullName },
   );
 };
 
@@ -558,11 +657,14 @@ const npmProvenance: Rule = ({ data }) =>
 export const RULES: Rule[] = [
   knownMalicious,
   readmeArchiveLure,
+  obfuscatedInstall,
   clonedHistory,
   archiveCta,
   archiveInTree,
   lureStyleArchiveName,
   redirectsToOtherRepo,
+  filehostDownload,
+  npmRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,

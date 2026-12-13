@@ -1,5 +1,5 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
-import { extractTargets } from "./parse-command.js";
+import { extractTargets, extractTargetsFromArgv } from "./parse-command.js";
 import { detectLang, oneLineReason, VERDICT_LABEL } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
 import { githubRefFromString } from "./target.js";
@@ -22,9 +22,9 @@ export interface HookDecision {
   results: CheckResult[];
 }
 
-function commandOf(input: HookInput): string | null {
+function rawCommandOf(input: HookInput): string | string[] | null {
   const c = input.tool_input?.command ?? input.command;
-  if (Array.isArray(c)) return c.join(" ");
+  if (Array.isArray(c)) return c.filter((x): x is string => typeof x === "string");
   return typeof c === "string" ? c : null;
 }
 
@@ -36,9 +36,10 @@ export function hookTargets(input: HookInput): { targets: Target[]; mode: "gate"
     const ref = /^https?:\/\/(www\.)?github\.com\//i.test(url) ? githubRefFromString(url) : null;
     return { targets: ref ? [{ kind: "github", ref, raw: url }] : [], mode: "context" };
   }
-  const cmd = commandOf(input);
-  if (!cmd) return { targets: [], mode: "gate" };
-  return { targets: extractTargets(cmd, { skipCommon: true, limit: 3 }), mode: "gate" };
+  const cmd = rawCommandOf(input);
+  if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) return { targets: [], mode: "gate" };
+  const opts = { skipCommon: true, limit: 3 };
+  return { targets: Array.isArray(cmd) ? extractTargetsFromArgv(cmd, opts) : extractTargets(cmd, opts), mode: "gate" };
 }
 
 function reasonText(results: CheckResult[], lang: Lang): string {
@@ -98,14 +99,27 @@ async function readStdin(timeoutMs = 3000): Promise<string> {
   if (process.stdin.isTTY) return "";
   return new Promise((resolve) => {
     let buf = "";
-    const timer = setTimeout(() => resolve(buf), timeoutMs);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      process.stdin.pause();
+      resolve(buf);
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref();
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (d) => (buf += d));
-    process.stdin.on("end", () => {
-      clearTimeout(timer);
-      resolve(buf);
-    });
+    process.stdin.on("end", finish);
+    process.stdin.on("error", finish);
   });
+}
+
+function parsePositiveMs(raw: string | undefined, fallback: number): number {
+  if (!raw?.trim()) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 export async function runHookOnInput(
@@ -118,11 +132,26 @@ export async function runHookOnInput(
   if (targets.length === 0) return { stdout: decideHook([], { agent, mode, lang }), results: [] };
 
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
-  const timeoutMs = opts.timeoutMs ?? Number(process.env.LURECHECK_HOOK_TIMEOUT_MS ?? 15000);
-  const run = Promise.all(targets.map((t) => checker.check(t)));
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs).unref());
-  const results = await Promise.race([run, timeout]);
+  const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15000);
+  const ac = new AbortController();
+  const run = Promise.all(targets.map((t) => checker.check(t, { signal: ac.signal })));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      ac.abort();
+      resolve(null);
+    }, timeoutMs);
+    timer.unref();
+  });
+  let results: CheckResult[] | null;
+  try {
+    results = await Promise.race([run, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!results) {
+    // Suppress late rejections from aborted background checks so Node never emits unhandledRejection.
+    run.catch(() => {});
     const timedOut: CheckResult[] = targets.map((t) => ({
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
@@ -140,11 +169,18 @@ export async function runHookOnInput(
   return { stdout: decideHook(results, { agent, mode, lang, highAction }), results };
 }
 
+function parseAgentArg(argv: string[]): Agent | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    const v = a === "--agent" ? argv[i + 1] : a.startsWith("--agent=") ? a.slice(8) : undefined;
+    if (v === "codex" || v === "cursor" || v === "claude") return v;
+  }
+  return undefined;
+}
+
 /** `lurecheck hook [--agent claude|codex|cursor]`. Never blocks a command because lurecheck itself failed. */
 export async function runHook(argv: string[] = process.argv.slice(3)): Promise<number> {
-  const ai = argv.indexOf("--agent");
-  const agentArg = ai !== -1 ? argv[ai + 1] : undefined;
-  const agent = agentArg === "codex" || agentArg === "cursor" || agentArg === "claude" ? agentArg : undefined;
+  const agent = parseAgentArg(argv);
   try {
     const raw = await readStdin();
     if (!raw.trim()) return 0;

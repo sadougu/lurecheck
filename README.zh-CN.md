@@ -94,12 +94,13 @@ lurecheck update-ioc               # 刷新公开的恶意仓库清单
 | 规则 | 信号 |
 |---|---|
 | `IOC_KNOWN_MALICIOUS` | 被公开的威胁报告列为恶意（运行时下载，见下文） |
-| `README_ARCHIVE_LURE` | README 的大部分链接（或同一个压缩包出现 3 次以上）指向 zip/exe/cmd/msi；由 CI 构建且带校验和的 Release 下载、作者自己的 CI 构建产物（nightly.link、Actions）不算 |
+| `README_ARCHIVE_LURE` | README 的大部分链接（或同一个压缩包出现 3 次以上）指向 zip/exe/cmd/msi（包含仓库内相对链接）；由 CI 构建且带校验和的 Release 下载、作者自己的 CI 构建产物（nightly.link、Actions）不算 |
+| `OBFUSCATED_INSTALL_COMMAND` | README 引导执行经混淆的命令（如将 base64 解码后管道给 shell 执行，或 PowerShell `-EncodedCommand`） |
 | `CLONED_HISTORY_IMPERSONATION` | 不是 fork，却包含另一个同名、星标多得多的仓库的提交，而且新作者只改 README 或附带压缩包 |
 
 **信号**：分数累加，满 30 分判"需要核实"，满 60 分判"高风险"。
 
-`README_REDIRECTS_TO_OTHER_REPO`（README 把你引到另一个仓库的 Releases 去下载；如果是老牌作者自己的兄弟仓库，权重小得多）· `LURE_STYLE_ARCHIVE_NAME`（仓库里的压缩包命名和 FakeGit 载荷一致，如 `Software_v1.8.zip`、`v3.1-alpha.1.zip`）· `STAR_BURST_THEN_FLAT`（80% 以上的星标集中在 7 天内，之后归零；数据来自 GitHub 的 star 历史接口）· `STARS_WITHOUT_ENGAGEMENT`（300+ 星却没有 fork）· `PIRACY_BAIT`（crack、keygen、激活器、"Pro 2026 安装包"）· `LOOKALIKE_OWNER`（作者名和热门同名仓库的作者只差一两个字符）· `AGENT_ARTIFACT_AS_BINARY`（自称 skill/MCP 却没有清单文件、靠压缩包安装）· `BYPASS_WARNINGS_COACHING`（"点更多信息 → 仍要运行"、"关闭杀毒软件"）· `FAKE_METRIC_BADGES`（静态的"安装量 3.4k"徽章）· `PAGES_DOWNLOAD_REDIRECT` · `ARCHIVE_DOWNLOAD_LINK` · `ARCHIVE_IN_REPO` · `COPIED_HISTORY` · `README_ONLY_ACTIVITY` · `ISSUES_DISABLED` · `NEW_ACCOUNT` · `THROWAWAY_ACCOUNT` · `GENERATED_USERNAME` · `SAME_NAME_AS_POPULAR`
+`NPM_REPOSITORY_MISMATCH`（npm 包缺少来源证明，且所声称的 GitHub 仓库未提及该包，防止通过 `package.json` 冒用可信仓库）· `FILEHOST_DOWNLOAD_LINK`（README 链接到 MediaFire/Mega/Gofile 等第三方网盘或下载短链接）· `README_REDIRECTS_TO_OTHER_REPO`（README 把你引到另一个仓库的 Releases 去下载；如果是老牌作者自己的兄弟仓库，权重小得多）· `LURE_STYLE_ARCHIVE_NAME`（仓库里的压缩包命名和 FakeGit 载荷一致，如 `Software_v1.8.zip`、`v3.1-alpha.1.zip`）· `STAR_BURST_THEN_FLAT`（80% 以上的星标集中在 7 天内，之后归零；数据来自 GitHub 的 star 历史接口）· `STARS_WITHOUT_ENGAGEMENT`（300+ 星却没有 fork）· `PIRACY_BAIT`（crack、keygen、激活器、"Pro 2026 安装包"）· `LOOKALIKE_OWNER`（作者名和热门同名仓库的作者只差一两个字符）· `AGENT_ARTIFACT_AS_BINARY`（自称 skill/MCP 却没有清单文件、靠压缩包安装）· `BYPASS_WARNINGS_COACHING`（"点更多信息 → 仍要运行"、"关闭杀毒软件"）· `FAKE_METRIC_BADGES`（静态的"安装量 3.4k"徽章）· `PAGES_DOWNLOAD_REDIRECT` · `ARCHIVE_DOWNLOAD_LINK` · `ARCHIVE_IN_REPO` · `COPIED_HISTORY` · `README_ONLY_ACTIVITY` · `ISSUES_DISABLED` · `NEW_ACCOUNT` · `THROWAWAY_ACCOUNT` · `GENERATED_USERNAME` · `SAME_NAME_AS_POPULAR`
 
 **可信信号**：降低分数，但不能抵消决定性规则。
 

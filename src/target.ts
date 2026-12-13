@@ -3,20 +3,31 @@ import type { RepoRef, Target } from "./types.js";
 const OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 const REPO = "[A-Za-z0-9._-]{1,100}";
 
-// The lookbehind keeps api.github.com, gist.github.com and friends from matching.
-const GITHUB_URL = new RegExp(
-  String.raw`(?<![\w.-])(?:https?://|git\+https?://|git://|ssh://git@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
+// Keep subdomains (api.github.com, gist.github.com) and paths on other hosts (example.com/github.com/a/b) from matching.
+const GITHUB_SCHEME_URL = new RegExp(
+  String.raw`(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
   "i",
 );
-const RAW_URL = new RegExp(String.raw`(?<![\w.-])(?:https?://)?raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`, "i");
-const SSH_URL = new RegExp(String.raw`git@github\.com:(${OWNER})/(${REPO})`, "i");
+const GITHUB_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])(?:www\.)?github\.com/(${OWNER})/(${REPO})`,
+  "i",
+);
+const CODELOAD_URL = new RegExp(
+  String.raw`(?:https?://|(?<![\w./:@-]))codeload\.github\.com/(${OWNER})/(${REPO})/`,
+  "i",
+);
+const RAW_URL = new RegExp(
+  String.raw`(?:https?://|(?<![\w./:@-]))raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`,
+  "i",
+);
+const SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
 
 /** Paths on github.com that are not owners. */
 const RESERVED_OWNERS = new Set([
-  "orgs", "settings", "marketplace", "topics", "collections", "trending", "search", "sponsors",
-  "features", "about", "login", "join", "explore", "notifications", "apps", "site", "pricing",
-  "enterprise", "security", "readme", "codespaces", "issues", "pulls", "new", "repos", "users",
-  "customer-stories", "resources", "solutions", "team", "events", "contact",
+  "orgs", "organizations", "settings", "marketplace", "topics", "collections", "trending", "search", "sponsors",
+  "features", "about", "login", "join", "signup", "explore", "notifications", "apps", "site", "pricing",
+  "enterprise", "security", "advisories", "readme", "codespaces", "issues", "pulls", "new", "repos", "users",
+  "account", "dashboard", "customer-stories", "resources", "solutions", "team", "events", "contact",
 ]);
 
 export function cleanRepoName(name: string): string {
@@ -33,7 +44,7 @@ export function refFromMatch(owner: string | undefined, repo: string | undefined
 
 /** Extracts a GitHub repository reference from any URL-ish string. */
 export function githubRefFromString(s: string): RepoRef | null {
-  for (const re of [SSH_URL, RAW_URL, GITHUB_URL]) {
+  for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
     const m = s.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
@@ -43,16 +54,20 @@ export function githubRefFromString(s: string): RepoRef | null {
   return null;
 }
 
-const SHORT_REF = new RegExp(String.raw`^(?:github:)?(${OWNER})/(${REPO})$`, "i");
+const SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+const NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 const NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 
 /**
  * Parses a user-supplied target: a GitHub URL, `owner/repo`, `github:owner/repo`,
- * `npm:<package>` or a bare npm package name.
+ * an npmjs.com URL, `npm:<package>` or a bare npm package name.
  */
 export function parseTarget(input: string): Target | null {
   const raw = input.trim();
   if (!raw) return null;
+
+  const npmUrl = raw.match(NPM_URL);
+  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
 
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);

@@ -2,12 +2,12 @@
 import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-6N3EQ3GO.mjs";
+} from "./chunk-6QZNCWY7.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-4PI7IACE.mjs";
+} from "./chunk-MGSSONBG.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -15,7 +15,7 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv
-} from "./chunk-VSSPT2R2.mjs";
+} from "./chunk-5LAX7V4S.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36653,6 +36653,24 @@ function compact(r) {
   };
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
+function trustWeight(r) {
+  return r.trust.reduce((s, e) => s + e.weight, 0);
+}
+function compareCandidates(a, b) {
+  return VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score || trustWeight(a) - trustWeight(b);
+}
+async function mapLimited(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
 function createServer(checker = new Checker(checkerOptionsFromEnv())) {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
   const lang = detectLang(null);
@@ -36706,12 +36724,12 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       }
     },
     async ({ targets }) => {
-      const results = [];
-      for (const t of targets) results.push(await checker.check(t));
-      results.sort((a, b) => VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score);
-      const lines = results.map(
-        (r, i) => `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict} (score ${r.score})${r.evidence[0] ? `: ${r.evidence[0].title.en}` : ""}`
-      );
+      const results = await mapLimited(targets, 4, (t) => checker.check(t));
+      results.sort(compareCandidates);
+      const lines = results.map((r, i) => {
+        const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
+        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict} (score ${r.score})${note}`;
+      });
       return {
         content: [
           { type: "text", text: lines.join("\n") },
@@ -36727,6 +36745,7 @@ async function runMcpServer() {
   await server.connect(new StdioServerTransport());
 }
 export {
+  compareCandidates,
   createServer,
   runMcpServer
 };

@@ -1,5 +1,5 @@
 import type { GitHubClient } from "./github/client.js";
-import { BudgetError, RateLimitError } from "./github/http.js";
+import { RateLimitError } from "./github/http.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import { levenshtein, looksLikeAgentArtifact } from "./util.js";
@@ -149,6 +149,23 @@ export async function findImpersonation(
         (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20),
     );
     if (hit) {
+      // Organization-owned originals have human commit authors, so step 1 misses them; verify the foreign commit SHA here.
+      if (foreign) {
+        try {
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`);
+          if (commit) {
+            return {
+              original: hit.full_name,
+              originalStars: hit.stargazers_count,
+              method: "copied-history",
+              copiedSha: foreign.sha,
+              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner),
+            };
+          }
+        } catch {
+          // Keep the same-name match if the SHA verification probe runs out of budget or errors.
+        }
+      }
       return {
         original: hit.full_name,
         originalStars: hit.stargazers_count,
@@ -176,7 +193,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   const note = (name: string, err: unknown) => {
     data.missing.push(name);
-    if (err instanceof RateLimitError || err instanceof BudgetError) data.rateLimited = true;
+    if (err instanceof RateLimitError) data.rateLimited = true;
   };
 
   let metaJson: Json | null;
@@ -204,7 +221,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       data.commits = list ? parseCommits(list) : [];
     },
     tree: async () => {
-      const t = await gh.json<Json>(`${base}/git/trees/${encodeURIComponent(meta.defaultBranch)}?recursive=1`);
+      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+      const t = await gh.json<Json>(`${base}/git/trees/${branch}?recursive=1`);
       data.tree = t ? parseTree(t) : { truncated: false, files: [] };
     },
     releases: async () => {
@@ -243,7 +261,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
     try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref);
+      data.mcpRegistry = await lookupMcpRegistry(gh.http, ref, gh.signal);
     } catch (err) {
       note("mcpRegistry", err);
     }

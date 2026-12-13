@@ -21,7 +21,24 @@ const INSTALL_VERBS = new Set([
   "giget", "aria2c", "powershell", "pwsh",
 ]);
 
-const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas"]);
+const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+
+const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
+  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  nice: new Set(["-n", "--adjustment"]),
+  doas: new Set(["-u", "-C"]),
+  timeout: new Set(["-k", "-s", "--kill-after", "--signal"]),
+  stdbuf: new Set(["-i", "-o", "-e"]),
+};
+
+const RUNNER_VALUE_FLAGS = new Set([
+  "--registry", "--cache", "--prefix", "--userconfig", "--workspace", "-w", "-C", "--cwd", "--dir", "--config",
+  "--node-options", "--shell", "--location", "--filter", "-F",
+]);
+
+const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 
 /** Splits a shell command line into simple commands, each as a token list. Good enough for hook use. */
 export function tokenize(command: string): string[][] {
@@ -48,18 +65,55 @@ export function tokenize(command: string): string[][] {
       else tok += c;
       continue;
     }
+    if (c === "#" && !inTok) {
+      while (i < command.length && command[i] !== "\n") i++;
+      endSegment();
+      continue;
+    }
     if (c === "'" || c === '"') {
       quote = c;
       inTok = true;
     } else if (c === "\\" && i + 1 < command.length) {
       const next = command[++i]!;
-      if (next !== "\n") {
+      if (next === "\r" && command[i + 1] === "\n") {
+        i++;
+      } else if (next !== "\n" && next !== "\r") {
         tok += next;
         inTok = true;
       }
-    } else if (c === " " || c === "\t") push();
-    else if (c === "\n" || c === ";" || c === "|" || c === "&" || c === "(" || c === ")" || c === "`") {
+    } else if (c === " " || c === "\t") {
+      push();
+    } else if (SEGMENT_BREAK.has(c)) {
       endSegment();
+    } else if (c === ">" || c === "<") {
+      // Skip redirection operators and their target file so `npm i -g foo > out.log` does not parse `out.log` as a package.
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        push();
+      }
+      if (c === "<" && command[i + 1] === "<") {
+        i++;
+        continue;
+      }
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")) i++;
+      while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "\t")) i++;
+      let rq: "'" | '"' | null = null;
+      while (i + 1 < command.length) {
+        const nc = command[i + 1]!;
+        if (rq) {
+          i++;
+          if (nc === rq) rq = null;
+        } else if (nc === "'" || nc === '"') {
+          rq = nc;
+          i++;
+        } else if (nc === " " || nc === "\t" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
+          break;
+        } else {
+          i++;
+        }
+      }
     } else if (c === "$" && command[i + 1] === "(") {
       endSegment();
       i++;
@@ -89,10 +143,15 @@ function isLocalPath(s: string): boolean {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
 }
 
+function isExplicitGithubSpec(spec: string): boolean {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
+  return /^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec);
+}
+
 /** Turns a package spec (npx / npm install argument) into a target. */
 function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  if (/^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec)) {
+  if (isExplicitGithubSpec(spec)) {
     const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
     if (t?.kind === "github") out.push(t);
     return;
@@ -116,21 +175,102 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
     const a = args[i]!;
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]!);
-    } else if (a.startsWith("--package=")) explicit.push(a.slice(10));
-    else if (a === "--") {
+    } else if (a.startsWith("--package=")) {
+      explicit.push(a.slice(10));
+    } else if (a.startsWith("-p=")) {
+      explicit.push(a.slice(3));
+    } else if (RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
       i++;
       break;
-    } else if (!a.startsWith("-")) break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
   }
   return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
 }
 
+function stripWrappers(tokens: string[]): string[] {
+  let i = 0;
+  while (i < tokens.length) {
+    const cur = tokens[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cur)) {
+      i++;
+      continue;
+    }
+    const w = basename(cur);
+    if (!WRAPPERS.has(w)) break;
+    i++;
+    const valFlags = WRAPPER_VALUE_FLAGS[w];
+    while (i < tokens.length && tokens[i]!.startsWith("-")) {
+      const f = tokens[i]!;
+      i++;
+      if (f === "--") break;
+      if (valFlags?.has(f) && i < tokens.length) i++;
+    }
+    // `timeout` takes a positional duration argument before the wrapped command.
+    if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i]!)) i++;
+  }
+  return tokens.slice(i);
+}
+
+function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_FLAGS): string[] {
+  const out: string[] = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (afterDoubleDash) {
+      out.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) out.push(a);
+  }
+  return out;
+}
+
+function findFirstPositional(args: string[]): { value: string; index: number } | null {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
+    if (RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) return { value: a, index: i };
+  }
+  return null;
+}
+
 function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
-  let t = tokens;
-  while (t.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]!) || WRAPPERS.has(basename(t[0]!)))) t = t.slice(1);
+  const t = stripWrappers(tokens);
   if (!t.length) return;
   const verb = basename(t[0]!);
   const args = t.slice(1);
+
+  // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."` (and Codex argv arrays).
+  if (SHELLS.has(verb) && depth < 3) {
+    const isPs = verb === "powershell" || verb === "pwsh";
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c$/i.test(a);
+      if (isCmdFlag && args[i + 1]) {
+        const script = isPs ? args.slice(i + 1).join(" ") : args[i + 1]!;
+        for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+        return;
+      }
+      if (!a.startsWith("-")) break;
+    }
+  }
+
   if (!INSTALL_VERBS.has(verb)) return;
 
   // Any GitHub URL handed to an install/download command.
@@ -139,7 +279,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     if (ref) out.push({ kind: "github", ref, raw: a });
   }
 
-  const sub = args.filter((a) => !a.startsWith("-"));
+  const sub = positionalArgs(args);
 
   if (verb === "gh" && sub[0] === "repo" && (sub[1] === "clone" || sub[1] === "fork") && sub[2]) {
     const tg = parseTarget(sub[2]);
@@ -161,21 +301,32 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
   }
 
+  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install")) {
+    for (const a of args) {
+      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
+    }
+  }
+
+  const firstPos = findFirstPositional(args);
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx"
       ? args
-      : (verb === "pnpm" || verb === "yarn") && args[0] === "dlx"
-        ? args.slice(1)
-        : verb === "npm" && (args[0] === "exec" || args[0] === "x")
-          ? args.slice(1)
+      : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx"
+        ? args.slice(firstPos.index + 1)
+        : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")
+          ? args.slice(firstPos.index + 1)
           : null;
   if (runner) {
     const { pkg, rest, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
-      if ((name === "skills" || name === "add-skill") && rest[0] === "add" && rest[1]) packageTarget(rest[1], out, { skipCommon: false });
-      else if ((name === "degit" || name === "giget") && rest[0]) packageTarget(rest[0], out, { skipCommon: false });
+      const restPos = rest.filter((a) => !a.startsWith("-"));
+      if ((name === "skills" || name === "add-skill") && restPos[0] === "add" && restPos[1]) {
+        packageTarget(restPos[1], out, { skipCommon: false });
+      } else if ((name === "degit" || name === "giget") && restPos[0]) {
+        packageTarget(restPos[0], out, { skipCommon: false });
+      }
       if (!explicit.length) packageTarget(pkg, out, opts);
     }
     return;
@@ -183,19 +334,57 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
 
   const installSubs = new Set(["install", "i", "add", "a", "isntall", "global"]);
   if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
-    const global = sub[0] === "global" || args.includes("-g") || args.includes("--global");
-    // Project dependencies are a package-scanner's job; the hook only looks at global installs,
-    // which is how CLIs, MCP servers and agent tools get onto a machine.
-    if (opts.skipCommon && !global) return;
+    const locIdx = args.indexOf("--location");
+    const global =
+      sub[0] === "global" ||
+      args.includes("-g") ||
+      args.includes("--global") ||
+      args.includes("--location=global") ||
+      (locIdx !== -1 && args[locIdx + 1] === "global");
     const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
-    for (const p of pkgs) packageTarget(p, out, opts);
+    // Project dependencies are a package-scanner's job; in hook mode only check global installs,
+    // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
+    for (const p of pkgs) {
+      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
+      packageTarget(p, out, opts);
+    }
     return;
   }
 
   if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
+    const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
+    const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
-    if (sub[0] === "mcp" && sub[1] === "add" && dd !== -1) analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
-    if (sub[0] === "plugin" && sub[1] === "marketplace" && sub[2] === "add" && sub[3]) packageTarget(sub[3], out, { skipCommon: false });
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
+      if (dd !== -1) {
+        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+      } else {
+        // Also handle `claude mcp add <name> npx -y <pkg>` without `--`.
+        const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
+        const start = nameIdx !== -1 ? nameIdx + 1 : 2;
+        const cmdIdx = args.findIndex(
+          (a, idx) => idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
+        );
+        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+      }
+    }
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
+      for (const a of args) {
+        if (!a.trim().startsWith("{")) continue;
+        try {
+          const parsed = JSON.parse(a) as { command?: unknown; args?: unknown };
+          if (typeof parsed.command === "string") {
+            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x): x is string => typeof x === "string") : [];
+            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+          }
+        } catch {
+          /* ignore non-JSON args */
+        }
+      }
+    }
+    if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
+      packageTarget(mcpSub[3], out, { skipCommon: false });
+    }
   }
 }
 
@@ -205,10 +394,7 @@ export interface ExtractOptions {
   limit?: number;
 }
 
-/** Finds every GitHub repository or npm package a shell command would fetch or install. */
-export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+function dedupeTargets(out: Target[], limit: number): Target[] {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -217,5 +403,19 @@ export function extractTargets(command: string, opts: ExtractOptions = {}): Targ
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, opts.limit ?? 5);
+  return unique.slice(0, limit);
+}
+
+/** Finds every GitHub repository or npm package a shell command would fetch or install. */
+export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
+  const out: Target[] = [];
+  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargets(out, opts.limit ?? 5);
+}
+
+/** Same as `extractTargets`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
+export function extractTargetsFromArgv(argv: string[], opts: ExtractOptions = {}): Target[] {
+  const out: Target[] = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargets(out, opts.limit ?? 5);
 }

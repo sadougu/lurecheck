@@ -12,9 +12,9 @@ interface RegistryEntry {
 }
 
 /** Looks the repository up in the official MCP Registry (search by repo name, match by URL). */
-export async function lookupMcpRegistry(http: Http, ref: RepoRef): Promise<McpRegistryInfo> {
+export async function lookupMcpRegistry(http: Http, ref: RepoRef, signal?: AbortSignal): Promise<McpRegistryInfo> {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response } = await http.get(url, { Accept: "application/json" }, DAY);
+  const { response } = await http.get(url, { Accept: "application/json" }, DAY, signal);
   if (response.status !== 200) throw new Error(`MCP registry HTTP ${response.status}`);
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
   const want = refKey(ref);
@@ -35,26 +35,45 @@ export function isDomainNamespace(serverName: string): boolean {
   return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
 }
 
+function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | null {
+  const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
+  if (!repoUrl) return null;
+  const direct = githubRefFromString(repoUrl);
+  if (direct) return direct;
+  const clean = repoUrl.replace(/#.*$/, "");
+  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
+  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
+  return null;
+}
+
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
-export async function lookupNpm(http: Http, name: string): Promise<NpmInfo | null> {
+export async function lookupNpm(http: Http, name: string, signal?: AbortSignal): Promise<NpmInfo | null> {
   const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
-  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4);
+  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
   const data = JSON.parse(response.body) as {
     repository?: string | { url?: string };
+    homepage?: string;
+    bugs?: string | { url?: string };
     "dist-tags"?: { latest?: string };
-    versions?: Record<string, { dist?: { attestations?: unknown }; repository?: string | { url?: string } }>;
+    versions?: Record<
+      string,
+      {
+        dist?: { attestations?: { url?: string; provenance?: unknown } | null };
+        repository?: string | { url?: string };
+        homepage?: string;
+        bugs?: string | { url?: string };
+      }
+    >;
   };
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
-  const repoField = version?.repository ?? data.repository;
-  const repoUrl = typeof repoField === "string" ? repoField : repoField?.url;
-  let repository: RepoRef | null = null;
-  if (repoUrl) {
-    repository = githubRefFromString(repoUrl);
-    if (!repository && /^[\w.-]+\/[\w.-]+$/.test(repoUrl)) repository = githubRefFromString(`https://github.com/${repoUrl}`);
-    if (!repository && repoUrl.startsWith("github:")) repository = githubRefFromString(`https://github.com/${repoUrl.slice(7)}`);
-  }
-  return { name, repository, hasProvenance: Boolean(version?.dist?.attestations), latest };
+  const repository =
+    parseRepoField(version?.repository ?? data.repository) ??
+    parseRepoField(version?.bugs ?? data.bugs) ??
+    parseRepoField(version?.homepage ?? data.homepage);
+  const att = version?.dist?.attestations;
+  const hasProvenance = Boolean(att && typeof att === "object" && (att.provenance || att.url));
+  return { name, repository, hasProvenance, latest };
 }

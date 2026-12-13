@@ -24,20 +24,42 @@ export function checkerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Che
   };
 }
 
+const IOC_REFRESH_MS = 24 * 60 * 60 * 1000;
+const IOC_RETRY_MS = 60 * 1000;
+
 /** Long-lived checker: reuses the HTTP cache, token and IOC list across checks (MCP server, hook). */
 export class Checker {
   readonly gh: GitHubClient;
   private iocPromise: Promise<IocStore | null> | null;
+  private iocLoadedAt = 0;
+  private iocFailedOnly = false;
+  private readonly fixedIoc: boolean;
   private readonly opts: CheckerOptions;
 
   constructor(opts: CheckerOptions = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
-    this.iocPromise = opts.ioc !== undefined ? Promise.resolve(opts.ioc) : null;
+    this.fixedIoc = opts.ioc !== undefined;
+    this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
 
-  ioc(): Promise<IocStore | null> {
-    this.iocPromise ??= IocStore.load(this.gh.http).catch(() => null);
+  ioc(signal?: AbortSignal): Promise<IocStore | null> {
+    if (this.fixedIoc) return this.iocPromise!;
+    const age = Date.now() - this.iocLoadedAt;
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocFailedOnly && age > IOC_RETRY_MS));
+    if (!this.iocPromise || stale) {
+      this.iocLoadedAt = Date.now();
+      this.iocFailedOnly = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal })
+        .then((store) => {
+          this.iocFailedOnly = store.loaded.length === 0 && store.failed.length > 0;
+          return store;
+        })
+        .catch(() => {
+          this.iocFailedOnly = true;
+          return null;
+        });
+    }
     return this.iocPromise;
   }
 
@@ -45,7 +67,7 @@ export class Checker {
     return this.opts.now ? this.opts.now() : new Date();
   }
 
-  async check(input: string | Target): Promise<CheckResult> {
+  async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
@@ -54,12 +76,12 @@ export class Checker {
       return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
     }
 
-    this.gh.startCheck();
+    const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
     let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo = (await lookupNpm(this.gh.http, target.name)) ?? undefined;
+        npmInfo = (await lookupNpm(gh.http, target.name, opts.signal)) ?? undefined;
       } catch (err) {
         return { ...base, repo: null, npmPackage: target.name, verdict: "error", coverage: { complete: false, missing: ["npm"] }, error: String(err) };
       }
@@ -82,8 +104,8 @@ export class Checker {
     }
 
     const data = await collectRepo(ref, {
-      gh: this.gh,
-      ioc: await this.ioc(),
+      gh,
+      ioc: await this.ioc(opts.signal),
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
     });
@@ -100,7 +122,7 @@ export class Checker {
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
-      apiCalls: this.gh.calls,
+      apiCalls: gh.calls,
       checkedAt,
     };
   }
