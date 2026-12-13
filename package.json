@@ -19,7 +19,20 @@
     "build": "tsup && node scripts/copy-plugin-dist.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "eval": "node dist/eval.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sadougu/lurecheck.git"
+  },
+  "homepage": "https://github.com/sadougu/lurecheck#readme",
+  "bugs": {
+    "url": "https://github.com/sadougu/lurecheck/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "keywords": [
     "security",
