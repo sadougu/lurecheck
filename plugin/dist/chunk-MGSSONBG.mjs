@@ -5,7 +5,7 @@ import {
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-VSSPT2R2.mjs";
+} from "./chunk-5LAX7V4S.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -106,7 +106,34 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "powershell",
   "pwsh"
 ]);
-var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas"]);
+var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
+var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+var WRAPPER_VALUE_FLAGS = {
+  sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
+  env: /* @__PURE__ */ new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  nice: /* @__PURE__ */ new Set(["-n", "--adjustment"]),
+  doas: /* @__PURE__ */ new Set(["-u", "-C"]),
+  timeout: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]),
+  stdbuf: /* @__PURE__ */ new Set(["-i", "-o", "-e"])
+};
+var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "--registry",
+  "--cache",
+  "--prefix",
+  "--userconfig",
+  "--workspace",
+  "-w",
+  "-C",
+  "--cwd",
+  "--dir",
+  "--config",
+  "--node-options",
+  "--shell",
+  "--location",
+  "--filter",
+  "-F"
+]);
+var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 function tokenize(command) {
   const segments = [];
   let cur = [];
@@ -131,18 +158,54 @@ function tokenize(command) {
       else tok += c;
       continue;
     }
+    if (c === "#" && !inTok) {
+      while (i < command.length && command[i] !== "\n") i++;
+      endSegment();
+      continue;
+    }
     if (c === "'" || c === '"') {
       quote = c;
       inTok = true;
     } else if (c === "\\" && i + 1 < command.length) {
       const next = command[++i];
-      if (next !== "\n") {
+      if (next === "\r" && command[i + 1] === "\n") {
+        i++;
+      } else if (next !== "\n" && next !== "\r") {
         tok += next;
         inTok = true;
       }
-    } else if (c === " " || c === "	") push();
-    else if (c === "\n" || c === ";" || c === "|" || c === "&" || c === "(" || c === ")" || c === "`") {
+    } else if (c === " " || c === "	") {
+      push();
+    } else if (SEGMENT_BREAK.has(c)) {
       endSegment();
+    } else if (c === ">" || c === "<") {
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        push();
+      }
+      if (c === "<" && command[i + 1] === "<") {
+        i++;
+        continue;
+      }
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")) i++;
+      while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "	")) i++;
+      let rq = null;
+      while (i + 1 < command.length) {
+        const nc = command[i + 1];
+        if (rq) {
+          i++;
+          if (nc === rq) rq = null;
+        } else if (nc === "'" || nc === '"') {
+          rq = nc;
+          i++;
+        } else if (nc === " " || nc === "	" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
+          break;
+        } else {
+          i++;
+        }
+      }
     } else if (c === "$" && command[i + 1] === "(") {
       endSegment();
       i++;
@@ -168,9 +231,13 @@ function stripVersion(spec) {
 function isLocalPath(s) {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
 }
+function isExplicitGithubSpec(spec) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
+  return /^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec);
+}
 function packageTarget(spec, out, opts) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  if (/^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec)) {
+  if (isExplicitGithubSpec(spec)) {
     const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
     if (t?.kind === "github") out.push(t);
     return;
@@ -192,26 +259,100 @@ function runnerPackage(args) {
     const a = args[i];
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]);
-    } else if (a.startsWith("--package=")) explicit.push(a.slice(10));
-    else if (a === "--") {
+    } else if (a.startsWith("--package=")) {
+      explicit.push(a.slice(10));
+    } else if (a.startsWith("-p=")) {
+      explicit.push(a.slice(3));
+    } else if (RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
       i++;
       break;
-    } else if (!a.startsWith("-")) break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
   }
   return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
 }
+function stripWrappers(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const cur = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cur)) {
+      i++;
+      continue;
+    }
+    const w = basename(cur);
+    if (!WRAPPERS.has(w)) break;
+    i++;
+    const valFlags = WRAPPER_VALUE_FLAGS[w];
+    while (i < tokens.length && tokens[i].startsWith("-")) {
+      const f = tokens[i];
+      i++;
+      if (f === "--") break;
+      if (valFlags?.has(f) && i < tokens.length) i++;
+    }
+    if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i])) i++;
+  }
+  return tokens.slice(i);
+}
+function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  const out = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (afterDoubleDash) {
+      out.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) out.push(a);
+  }
+  return out;
+}
+function findFirstPositional(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
+    if (RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) return { value: a, index: i };
+  }
+  return null;
+}
 function analyzeSegment(tokens, out, opts, depth = 0) {
-  let t = tokens;
-  while (t.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]) || WRAPPERS.has(basename(t[0])))) t = t.slice(1);
+  const t = stripWrappers(tokens);
   if (!t.length) return;
   const verb = basename(t[0]);
   const args = t.slice(1);
+  if (SHELLS.has(verb) && depth < 3) {
+    const isPs = verb === "powershell" || verb === "pwsh";
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c$/i.test(a);
+      if (isCmdFlag && args[i + 1]) {
+        const script = isPs ? args.slice(i + 1).join(" ") : args[i + 1];
+        for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+        return;
+      }
+      if (!a.startsWith("-")) break;
+    }
+  }
   if (!INSTALL_VERBS.has(verb)) return;
   for (const a of args) {
     const ref = githubRefFromString(a);
     if (ref) out.push({ kind: "github", ref, raw: a });
   }
-  const sub = args.filter((a) => !a.startsWith("-"));
+  const sub = positionalArgs(args);
   if (verb === "gh" && sub[0] === "repo" && (sub[1] === "clone" || sub[1] === "fork") && sub[2]) {
     const tg = parseTarget(sub[2]);
     if (tg?.kind === "github") out.push(tg);
@@ -229,35 +370,74 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   if (verb === "degit" || verb === "giget") {
     if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
   }
-  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && args[0] === "dlx" ? args.slice(1) : verb === "npm" && (args[0] === "exec" || args[0] === "x") ? args.slice(1) : null;
+  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install")) {
+    for (const a of args) {
+      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
+    }
+  }
+  const firstPos = findFirstPositional(args);
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx" ? args.slice(firstPos.index + 1) : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x") ? args.slice(firstPos.index + 1) : null;
   if (runner) {
     const { pkg, rest, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
-      if ((name === "skills" || name === "add-skill") && rest[0] === "add" && rest[1]) packageTarget(rest[1], out, { skipCommon: false });
-      else if ((name === "degit" || name === "giget") && rest[0]) packageTarget(rest[0], out, { skipCommon: false });
+      const restPos = rest.filter((a) => !a.startsWith("-"));
+      if ((name === "skills" || name === "add-skill") && restPos[0] === "add" && restPos[1]) {
+        packageTarget(restPos[1], out, { skipCommon: false });
+      } else if ((name === "degit" || name === "giget") && restPos[0]) {
+        packageTarget(restPos[0], out, { skipCommon: false });
+      }
       if (!explicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
   const installSubs = /* @__PURE__ */ new Set(["install", "i", "add", "a", "isntall", "global"]);
   if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
-    const global = sub[0] === "global" || args.includes("-g") || args.includes("--global");
-    if (opts.skipCommon && !global) return;
+    const locIdx = args.indexOf("--location");
+    const global = sub[0] === "global" || args.includes("-g") || args.includes("--global") || args.includes("--location=global") || locIdx !== -1 && args[locIdx + 1] === "global";
     const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
-    for (const p of pkgs) packageTarget(p, out, opts);
+    for (const p of pkgs) {
+      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
+      packageTarget(p, out, opts);
+    }
     return;
   }
   if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
+    const mcpFlags = /* @__PURE__ */ new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
+    const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
-    if (sub[0] === "mcp" && sub[1] === "add" && dd !== -1) analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
-    if (sub[0] === "plugin" && sub[1] === "marketplace" && sub[2] === "add" && sub[3]) packageTarget(sub[3], out, { skipCommon: false });
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
+      if (dd !== -1) {
+        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+      } else {
+        const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
+        const start = nameIdx !== -1 ? nameIdx + 1 : 2;
+        const cmdIdx = args.findIndex(
+          (a, idx) => idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a)))
+        );
+        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+      }
+    }
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
+      for (const a of args) {
+        if (!a.trim().startsWith("{")) continue;
+        try {
+          const parsed = JSON.parse(a);
+          if (typeof parsed.command === "string") {
+            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
+            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+          }
+        } catch {
+        }
+      }
+    }
+    if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
+      packageTarget(mcpSub[3], out, { skipCommon: false });
+    }
   }
 }
-function extractTargets(command, opts = {}) {
-  const out = [];
-  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+function dedupeTargets(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -266,7 +446,17 @@ function extractTargets(command, opts = {}) {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, opts.limit ?? 5);
+  return unique.slice(0, limit);
+}
+function extractTargets(command, opts = {}) {
+  const out = [];
+  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargets(out, opts.limit ?? 5);
+}
+function extractTargetsFromArgv(argv, opts = {}) {
+  const out = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargets(out, opts.limit ?? 5);
 }
 
 // src/report.ts
@@ -344,6 +534,7 @@ function formatResult(r, lang, color = false) {
 
 export {
   extractTargets,
+  extractTargetsFromArgv,
   detectLang,
   VERDICT_LABEL,
   oneLineReason,

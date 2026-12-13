@@ -59,4 +59,20 @@ describe("recorded legitimate repos", () => {
     expect(ids(r)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
     expect(r.trust.map((e) => e.ruleId)).toContain("CI_BUILT_RELEASES");
   });
+
+  it("recognizes trust signals on github/github-mcp-server", async () => {
+    const r = await replay("github/github-mcp-server");
+    expect(r.verdict).toBe("no-lure-signals");
+    expect(r.evidence).toEqual([]);
+    expect(r.coverage.complete).toBe(true);
+    expect(r.trust.map((e) => e.ruleId)).toEqual(
+      expect.arrayContaining([
+        "VERIFIED_ORGANIZATION",
+        "OFFICIAL_MCP_REGISTRY",
+        "CI_BUILT_RELEASES",
+        "ESTABLISHED_OWNER",
+        "ORGANIC_ENGAGEMENT",
+      ]),
+    );
+  });
 });

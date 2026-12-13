@@ -25,23 +25,48 @@ interface Flags {
   json: boolean;
   lang: string | null;
   noIoc: boolean;
+  help: boolean;
+  unknown: string[];
   positional: string[];
 }
 
 function parseFlags(args: string[]): Flags {
-  const f: Flags = { json: false, lang: null, noIoc: false, positional: [] };
+  const f: Flags = { json: false, lang: null, noIoc: false, help: false, unknown: [], positional: [] };
+  let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === "--json") f.json = true;
-    else if (a === "--no-ioc") f.noIoc = true;
-    else if (a === "--lang") f.lang = args[++i] ?? null;
-    else if (a.startsWith("--lang=")) f.lang = a.slice(7);
-    else f.positional.push(a);
+    if (restPositional) {
+      f.positional.push(a);
+    } else if (a === "--") {
+      restPositional = true;
+    } else if (a === "--json") {
+      f.json = true;
+    } else if (a === "--no-ioc") {
+      f.noIoc = true;
+    } else if (a === "--help" || a === "-h") {
+      f.help = true;
+    } else if (a === "--lang") {
+      f.lang = args[++i] ?? null;
+    } else if (a.startsWith("--lang=")) {
+      f.lang = a.slice(7);
+    } else if (a.startsWith("-")) {
+      f.unknown.push(a);
+    } else {
+      f.positional.push(a);
+    }
   }
   return f;
 }
 
 async function cmdCheck(flags: Flags): Promise<number> {
+  if (flags.help) {
+    console.log(HELP);
+    return 0;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(`lurecheck check: unknown option(s): ${flags.unknown.join(", ")}`);
+    return 1;
+  }
   if (flags.positional.length === 0) {
     console.error("lurecheck check: give at least one target, e.g. lurecheck check owner/repo");
     return 1;
@@ -61,21 +86,35 @@ async function cmdCheck(flags: Flags): Promise<number> {
   return EXIT_CODES[worst.verdict];
 }
 
-function cmdParse(flags: Flags): number {
-  const targets = extractTargets(flags.positional.join(" "));
+function cmdParse(args: string[]): number {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    console.log(HELP);
+    return 0;
+  }
+  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
+  const targets = extractTargets(cmdArgs.join(" "));
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
   return 0;
 }
 
-async function cmdUpdateIoc(): Promise<number> {
+async function cmdUpdateIoc(args: string[]): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(HELP);
+    return 0;
+  }
   // ttl 0 forces revalidation against the source.
   const http = new Http({ cacheDir: defaultCacheDir() });
   let failed = 0;
   for (const src of IOC_SOURCES) {
-    const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
-    if (response.status !== 200) {
+    try {
+      const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
+      if (response.status !== 200) {
+        failed++;
+        console.error(`✖ ${src.id}: HTTP ${response.status}`);
+      }
+    } catch (err) {
       failed++;
-      console.error(`✖ ${src.id}: HTTP ${response.status}`);
+      console.error(`✖ ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   const store = await IocStore.load(http);
@@ -86,12 +125,11 @@ async function cmdUpdateIoc(): Promise<number> {
 
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
-  const flags = parseFlags(rest);
   switch (cmd) {
     case "check":
-      return cmdCheck(flags);
+      return cmdCheck(parseFlags(rest));
     case "parse":
-      return cmdParse(flags);
+      return cmdParse(rest);
     case "hook": {
       const { runHook } = await import("./hook.js");
       return runHook(rest);
@@ -102,7 +140,7 @@ export async function main(argv: string[]): Promise<number> {
       return -1; // keep running
     }
     case "update-ioc":
-      return cmdUpdateIoc();
+      return cmdUpdateIoc(rest);
     case "--version":
     case "-v":
       console.log(VERSION);

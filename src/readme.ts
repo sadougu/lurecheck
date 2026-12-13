@@ -9,21 +9,28 @@ export interface ReadmeLink {
   kind: LinkKind;
   /** For archive/binary links: where the file lives. */
   location?: "repo-tree" | "repo-release" | "other-github" | "ci-artifact" | "external";
-  /** GitHub account named in the link path (github.com, raw, nightly.link), lower-cased. */
+  /** For filehost links: anonymous file hosts vs URL shorteners vs general cloud drives. */
+  filehostKind?: "direct" | "shortener" | "cloud";
+  /** GitHub account named in the link path (github.com, raw, nightly.link, codeload), lower-cased. */
   linkOwner?: string;
   /** For github.com links into another repository: `owner/repo`, lower-cased. */
   otherRepo?: string;
 }
 
 /** Windows-style payload containers used by FakeGit-style lures. */
-export const LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk)$/i;
+export const LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
 /** Other binaries: plausible for real apps, still worth noting. */
 const OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
 const IMAGE_HOSTS = /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images\.githubusercontent\.com|private-user-images\.githubusercontent\.com|camo\.githubusercontent\.com|forthebadge\.com|readme-typing-svg\.demolab\.com|skillicons\.dev)$/i;
-const FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|dropbox\.com|drive\.google\.com|anonfiles\.com|pixeldrain\.com|bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su)$/i;
+const DIRECT_FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|anonfiles\.com|pixeldrain\.com|workupload\.com|sendspace\.com)$/i;
+const SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su|rebrand\.ly|clck\.ru)$/i;
+const CLOUD_DRIVE_HOSTS = /(^|\.)(dropbox\.com|drive\.google\.com)$/i;
 
 const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
+const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
+const REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
+const REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
 
 function pathOf(u: URL): string {
   try {
@@ -33,7 +40,7 @@ function pathOf(u: URL): string {
   }
 }
 
-export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "kind" | "location" | "linkOwner"> {
+export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
   let u: URL;
   try {
     u = new URL(rawUrl);
@@ -41,12 +48,26 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
     return { kind: "other" };
   }
   const host = u.hostname.toLowerCase();
+  const isGithub = host === "github.com" || host === "www.github.com";
   const path = pathOf(u);
   const self = `/${ref.owner}/${ref.repo}/`.toLowerCase();
   const firstSegment = path.split("/")[1]?.toLowerCase();
-  const linkOwner = ["github.com", "www.github.com", "raw.githubusercontent.com", "nightly.link"].includes(host) ? firstSegment : undefined;
+  const linkOwner =
+    isGithub || host === "raw.githubusercontent.com" || host === "nightly.link" || host === "codeload.github.com"
+      ? firstSegment
+      : undefined;
 
   if (IMAGE_HOSTS.test(host) || IMAGE_EXT.test(path)) return { kind: "image" };
+
+  if (host === "codeload.github.com") {
+    const lowerPath = `${path.toLowerCase()}/`;
+    const isZip = /\/(legacy\.)?zip\//i.test(path);
+    return {
+      kind: isZip ? "archive" : "binary",
+      location: lowerPath.startsWith(self) ? "repo-release" : "other-github",
+      linkOwner,
+    };
+  }
 
   const isLure = LURE_EXT.test(path);
   const isBinary = OTHER_BINARY_EXT.test(path);
@@ -54,13 +75,13 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
     const kind: LinkKind = isLure ? "archive" : "binary";
     const lowerPath = `${path.toLowerCase()}/`;
     // CI build artifacts (nightly builds) served by nightly.link or GitHub Actions.
-    if (host === "nightly.link" || (host === "github.com" && /^\/[^/]+\/[^/]+\/actions\//i.test(path))) {
+    if (host === "nightly.link" || (isGithub && /^\/[^/]+\/[^/]+\/actions\//i.test(path))) {
       return { kind, location: "ci-artifact", linkOwner };
     }
     if (host === "raw.githubusercontent.com") {
       return { kind, location: lowerPath.startsWith(self) ? "repo-tree" : "other-github", linkOwner };
     }
-    if (host === "github.com") {
+    if (isGithub) {
       if (lowerPath.startsWith(`${self}releases/download/`) || lowerPath.startsWith(`${self}releases/latest/download/`)) {
         return { kind, location: "repo-release", linkOwner };
       }
@@ -70,9 +91,11 @@ export function classifyLink(rawUrl: string, ref: RepoRef): Pick<ReadmeLink, "ki
     return { kind, location: "external" };
   }
 
-  if (host === "github.com" && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
+  if (isGithub && /\/releases(\/latest|\/tag\/[^/]+)?\/?$/i.test(path)) return { kind: "releases-page" };
   if (host.endsWith(".github.io")) return { kind: "pages" };
-  if (FILE_HOSTS.test(host)) return { kind: "filehost" };
+  if (DIRECT_FILE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "direct" };
+  if (SHORTENER_HOSTS.test(host)) return { kind: "filehost", filehostKind: "shortener" };
+  if (CLOUD_DRIVE_HOSTS.test(host)) return { kind: "filehost", filehostKind: "cloud" };
   return { kind: "other" };
 }
 
@@ -83,17 +106,49 @@ function otherRepoOf(rawUrl: string, ref: RepoRef): string | undefined {
   return key === `${ref.owner}/${ref.repo}`.toLowerCase() ? undefined : key;
 }
 
-/** Every http(s) URL in the README, in order, with the text that precedes it. */
+function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false): string | null {
+  const clean = href.trim().replace(/[.,;:!?*_`]+$/, "");
+  if (!clean || /^(https?:|mailto:|javascript:|tel:|data:|#)/i.test(clean)) return null;
+  if (/[{}$,;<>\\]/.test(clean)) return null;
+  if (clean.startsWith("//")) return `https:${clean}`;
+  if (clean.startsWith("/")) return `https://github.com${clean}`;
+  if (requirePathChar && !/[/.]/.test(clean)) return null;
+  const rel = clean.replace(/^(\.\/)+/, "");
+  if (!rel || rel.startsWith("../")) return null;
+  return `https://github.com/${ref.owner}/${ref.repo}/blob/HEAD/${rel}`;
+}
+
+/** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
 export function extractLinks(markdown: string, ref: RepoRef): ReadmeLink[] {
-  const links: ReadmeLink[] = [];
+  const found: { index: number; link: ReadmeLink }[] = [];
+  const push = (index: number, url: string, contextIndex = index) => {
+    const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
+    const otherRepo = otherRepoOf(url, ref);
+    found.push({ index, link: { url, context, ...classifyLink(url, ref), ...(otherRepo ? { otherRepo } : {}) } });
+  };
+
   for (const m of markdown.matchAll(URL_RE)) {
     const url = m[0].replace(/[.,;:!?*_`]+$/, "");
-    const start = m.index ?? 0;
-    const context = markdown.slice(Math.max(0, start - 80), start).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref);
-    links.push({ url, context, ...classifyLink(url, ref), ...(otherRepo ? { otherRepo } : {}) });
+    push(m.index ?? 0, url);
   }
-  return links;
+  for (const [re, requirePathChar] of [
+    [REL_MD_LINK_RE, false],
+    [REL_HTML_LINK_RE, false],
+    [REL_REF_DEF_RE, true],
+  ] as const) {
+    for (const m of markdown.matchAll(re)) {
+      const href = m[1];
+      if (!href) continue;
+      const resolved = resolveRelativeHref(href, ref, requirePathChar);
+      if (!resolved) continue;
+      const start = m.index ?? 0;
+      // Include the full link tag/text as preceding context so CTA labels ("Download") are preserved.
+      const ctxEnd = start + m[0].length;
+      push(start, resolved, ctxEnd);
+    }
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found.map((f) => f.link);
 }
 
 /** The other repository the README sends people to most, if any. */
@@ -122,6 +177,15 @@ export interface ReadmeStats {
   /** Highest number of times a single archive URL is linked. */
   maxSameArchive: number;
   distinctArchives: string[];
+}
+
+export function maxSameUrlCount(links: ReadmeLink[]): number {
+  const counts = new Map<string, number>();
+  for (const l of links) {
+    const key = l.url.split(/[?#]/)[0]!.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Math.max(0, ...counts.values());
 }
 
 export function readmeStats(markdown: string, ref: RepoRef): ReadmeStats {
@@ -157,19 +221,58 @@ export function runAnywayHits(markdown: string): string[] {
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
 
-/** Static shields.io badges that claim metrics a static image cannot know. */
+/** Obfuscated shell/PowerShell install one-liners (e.g. ClickFix / macOS AMOS lures). */
+export const OBFUSCATED_INSTALL_PATTERNS: { id: string; re: RegExp }[] = [
+  {
+    id: "base64-pipe-shell",
+    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i,
+  },
+  {
+    id: "base64-herestring-shell",
+    re: /base64\s+(?:-d|-D|--decode)\s*<<<\s*["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*(?:ba|z|da|k|a)?sh\b/i,
+  },
+  {
+    id: "download-base64-shell",
+    re: /\b(?:curl|wget)\b[^\n|]*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i,
+  },
+  {
+    id: "powershell-encoded",
+    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i,
+  },
+];
+
+export function obfuscatedInstallHits(markdown: string): string[] {
+  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
+}
+
+const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** Static shields.io / badgen.net badges that claim metrics a static image cannot know. */
 export function fakeMetricBadges(markdown: string): string[] {
   const out: string[] = [];
-  const re = /img\.shields\.io\/badge\/([^?)\s"']+)/gi;
-  for (const m of markdown.matchAll(re)) {
-    let spec = m[1] ?? "";
-    try {
-      spec = decodeURIComponent(spec);
-    } catch {
-      /* keep raw */
-    }
+  for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
+    const spec = safeDecode(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
-    if (/^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/.test(label)) out.push(spec);
+    if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
+  }
+  for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
+    const params = new URLSearchParams(m[1] ?? "");
+    const label = (params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const message = params.get("message") ?? "";
+    if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
+  }
+  for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
+    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecode(m[2] ?? "");
+    if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;
 }
