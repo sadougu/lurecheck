@@ -86,7 +86,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure --lang zh
 
 ### 配置 GitHub API 额度（推荐）
 
-单次检查大约消耗 **6–8 次请求**，响应会自动缓存到本地。GitHub token 可选，但配置后可将限额从 **60 次/小时提高到 5,000 次/小时**：
+单次检查大约消耗 **6–10 次请求**，响应会自动缓存到本地。GitHub token 可选，但配置后可将限额从 **60 次/小时提高到 5,000 次/小时**：
 
 - `lurecheck` 会自动读取 `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN`，或自动调用 `gh auth token`（需先执行 `gh auth login`）。
 

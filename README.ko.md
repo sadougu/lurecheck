@@ -86,7 +86,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### GitHub API 할당량 (권장)
 
-검사 1회당 약 **6–8회 요청**을 사용하며 응답은 로컬에 캐시됩니다. GitHub 토큰은 선택 사항이지만 설정 시 제한이 **시간당 60회 → 5,000회**로 늘어납니다:
+검사 1회당 약 **6–10회 요청**을 사용하며 응답은 로컬에 캐시됩니다. GitHub 토큰은 선택 사항이지만 설정 시 제한이 **시간당 60회 → 5,000회**로 늘어납니다:
 
 - `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` 또는 `gh auth token`(`gh auth login`)을 자동으로 읽습니다.
 

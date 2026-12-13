@@ -257,6 +257,23 @@ describe("collectRepo API call efficiency & canonical IOC matching", () => {
     expect(d3.missing).toEqual([]);
     expect(d3.starHistoryComplete).toBe(true);
     expect(recentBurst.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
+
+    // Exact thresholds: stars === 100 vs 99, age === 203 days (2026-04-29) vs 204 days (2026-04-28).
+    const atMinStars = repoTransport({ stargazers_count: 100, created_at: "2026-10-15T00:00:00Z" });
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: atMinStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(atMinStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
+
+    const belowMinStars = repoTransport({ stargazers_count: 99, created_at: "2026-10-15T00:00:00Z" });
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: belowMinStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(belowMinStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
+
+    const atMaxAge = repoTransport({ stargazers_count: 500, created_at: "2026-04-29T00:00:00Z" });
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: atMaxAge.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(atMaxAge.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
+
+    const overMaxAge = repoTransport({ stargazers_count: 500, created_at: "2026-04-28T00:00:00Z" });
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: overMaxAge.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
+    expect(overMaxAge.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
   });
 
   it("checks the IOC store against the canonical repo name after a GitHub redirect", async () => {
