@@ -5,20 +5,23 @@
 [中文说明](README.zh-CN.md)
 
 ```text
-$ npx lurecheck check Aleksa1982/claude-mem
+$ npx lurecheck check sadougu/lurecheck-demo-lure
 
-lurecheck · Aleksa1982/claude-mem
+lurecheck · sadougu/lurecheck-demo-lure
 HIGH RISK — do not install   score 100/100
 
   ✖ README funnels you to a downloadable archive or executable
-    4 of 4 links point to the same file (…/src/ui/viewer/assets/claude-mem-v3.7-beta.5.zip).
-  ✖ Copy of thedotmack/claude-mem re-published under another account
-    Commit f7561bd4f8ec also exists in thedotmack/claude-mem (118,025 stars), but this repo is not
-    a GitHub fork. Every commit by Aleksa1982 only edits the README. Use the original instead.
+    3 of 4 links point to the same file (…/assets/demo-mcp-v1.2-beta.1.zip).
+  ! Presents itself as a skill / MCP server / agent plugin but installs from an archive
+  ! README coaches you past security warnings
+  ! Committed archive is named like known malware packages
   ! Archives or executables are committed to the repository
+  ! README shows hand-typed install / rating badges
   ! Recent activity is only README edits
   ! Issues are turned off
 ```
+
+> `sadougu/lurecheck-demo-lure` is a harmless test fixture maintained for trying out `lurecheck` safely (its zip contains only plain text).
 
 ## Why
 

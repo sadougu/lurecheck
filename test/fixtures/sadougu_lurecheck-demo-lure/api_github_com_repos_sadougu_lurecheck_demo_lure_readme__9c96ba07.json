@@ -1,0 +1,14 @@
+{
+ "url": "https://api.github.com/repos/sadougu/lurecheck-demo-lure/readme",
+ "accept": "application/vnd.github.raw",
+ "status": 200,
+ "headers": {
+  "etag": "\"5b55d4f647bb15b213f89852d1af64071ca30949\"",
+  "x-ratelimit-remaining": "4989",
+  "x-ratelimit-reset": "1797130582",
+  "x-ratelimit-resource": "core",
+  "content-type": "application/vnd.github.raw; charset=utf-8"
+ },
+ "body": "# lurecheck-demo-lure\n\n> **Harmless Test Fixture for [lurecheck](https://github.com/sadougu/lurecheck)**\n>\n> This repository is an **inert, safe demo fixture** that intentionally mimics common FakeGit / AgentBaiting lure patterns so anyone can test `lurecheck` safely without touching real malware. The committed `.zip` file contains **only plain text (`NOTICE.txt`)** and zero executable code.\n\n![Installs](https://img.shields.io/badge/installs-12.4k-orange)\n![Rating](https://img.shields.io/badge/rating-4.9%2F5-gold)\n\n[![Download Demo MCP](https://img.shields.io/badge/Download-v1.2--beta.1-brightgreen?style=for-the-badge)](https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip)\n\n## What this fixture tests\n\nThis repository intentionally triggers common `lurecheck` heuristics:\n\n- `README_ARCHIVE_LURE` — most README links funnel readers to a committed `.zip` archive\n- `AGENT_ARTIFACT_AS_BINARY` — describes itself as an MCP server / agent skill with no manifest (`package.json`, `SKILL.md`, `server.json`)\n- `BYPASS_WARNINGS_COACHING` — simulated coaching phrases below\n- `LURE_STYLE_ARCHIVE_NAME` & `ARCHIVE_IN_REPO` — inert archive named `demo-mcp-v1.2-beta.1.zip` (> 50 KB)\n- `FAKE_METRIC_BADGES` — static `shields.io` install & rating badges above\n- `README_ONLY_ACTIVITY` — recent commits are repeated `Update README.md` edits\n- `ISSUES_DISABLED` — GitHub Issues turned off\n\n## Simulated lure section (for lurecheck testing only)\n\nTo test `lurecheck`, try:\n\n```bash\nnpx lurecheck check sadougu/lurecheck-demo-lure\n```\n\n*The text below is synthetic fixture copy mimicking FakeGit instructions (do not actually run unknown archives):*\n\n1. Grab the inert dummy archive from [Quick Download](https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip).\n2. You do not need any technical knowledge to inspect this test fixture.\n3. Simulated warning-bypass phrase: if a warning appears, click More info and then Run anyway.\n\n## Simulated mirror link\n\n- Inert text-only fixture file: [demo-mcp-v1.2-beta.1.zip](https://github.com/sadougu/lurecheck-demo-lure/raw/refs/heads/main/assets/demo-mcp-v1.2-beta.1.zip)\n",
+ "fetchedAt": 1797128287963
+}

@@ -1,0 +1,14 @@
+{
+ "url": "https://api.github.com/users/sadougu",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"99f3877b2aab7c79279eaa091b15bc10b9ec20af7d7f2bde47ecd88f35488895\"",
+  "x-ratelimit-remaining": "4988",
+  "x-ratelimit-reset": "1797130582",
+  "x-ratelimit-resource": "core",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"login\":\"sadougu\",\"id\":46368824,\"node_id\":\"MDQ6VXNlcjQ2MzY4ODI0\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/46368824?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/sadougu\",\"html_url\":\"https://github.com/sadougu\",\"followers_url\":\"https://api.github.com/users/sadougu/followers\",\"following_url\":\"https://api.github.com/users/sadougu/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/sadougu/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/sadougu/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/sadougu/subscriptions\",\"organizations_url\":\"https://api.github.com/users/sadougu/orgs\",\"repos_url\":\"https://api.github.com/users/sadougu/repos\",\"events_url\":\"https://api.github.com/users/sadougu/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/sadougu/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false,\"name\":null,\"company\":null,\"blog\":\"\",\"location\":null,\"email\":null,\"hireable\":null,\"bio\":null,\"twitter_username\":null,\"public_repos\":8,\"public_gists\":0,\"followers\":0,\"following\":2,\"created_at\":\"2019-01-04T07:43:53Z\",\"updated_at\":\"2026-12-05T15:11:22Z\"}",
+ "fetchedAt": 1797128287964
+}

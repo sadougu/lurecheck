@@ -1,0 +1,14 @@
+{
+ "url": "https://api.github.com/repos/sadougu/lurecheck-demo-lure/git/trees/main?recursive=1",
+ "accept": "application/vnd.github+json",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"6db952d7b65277a6d4b1cad2ba2d2ad043ba5a6dc53f6ba9acfce0aa17d1205f\"",
+  "x-ratelimit-remaining": "4995",
+  "x-ratelimit-reset": "1797131727",
+  "x-ratelimit-resource": "core",
+  "content-type": "application/json; charset=utf-8"
+ },
+ "body": "{\"sha\":\"822afbc53f7f836cf6573c636fc9846b0a0ba0f8\",\"url\":\"https://api.github.com/repos/sadougu/lurecheck-demo-lure/git/trees/822afbc53f7f836cf6573c636fc9846b0a0ba0f8\",\"tree\":[{\"path\":\"README.md\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"5b55d4f647bb15b213f89852d1af64071ca30949\",\"size\":2213,\"url\":\"https://api.github.com/repos/sadougu/lurecheck-demo-lure/git/blobs/5b55d4f647bb15b213f89852d1af64071ca30949\"},{\"path\":\"assets\",\"mode\":\"040000\",\"type\":\"tree\",\"sha\":\"f6a52aef2628ece1017c1107562d1edf39f1dd00\",\"url\":\"https://api.github.com/repos/sadougu/lurecheck-demo-lure/git/trees/f6a52aef2628ece1017c1107562d1edf39f1dd00\"},{\"path\":\"assets/demo-mcp-v1.2-beta.1.zip\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"eabb5d3bf8e73fa562ff32a8c14b7e2248e53ac9\",\"size\":62121,\"url\":\"https://api.github.com/repos/sadougu/lurecheck-demo-lure/git/blobs/eabb5d3bf8e73fa562ff32a8c14b7e2248e53ac9\"}],\"truncated\":false}",
+ "fetchedAt": 1797128287965
+}

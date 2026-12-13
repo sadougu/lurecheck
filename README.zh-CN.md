@@ -5,20 +5,23 @@
 [English](README.md)
 
 ```text
-$ npx lurecheck check Aleksa1982/claude-mem --lang zh
+$ npx lurecheck check sadougu/lurecheck-demo-lure --lang zh
 
-lurecheck · Aleksa1982/claude-mem
+lurecheck · sadougu/lurecheck-demo-lure
 高风险 —— 不要安装   风险分 100/100
 
   ✖ README 把你引导去下载压缩包或可执行文件
-    README 的 4 个链接里有 4 个指向同一个文件（…/claude-mem-v3.7-beta.5.zip）。
-  ✖ thedotmack/claude-mem 的复制品，被换了个账号重新发布
-    提交 f7561bd4f8ec 同样存在于 thedotmack/claude-mem（118,025 星），但本仓库并不是 GitHub fork。
-    Aleksa1982 的所有提交都只改了 README。请改用原仓库。
+    README 的 4 个链接里有 3 个指向同一个文件（…/assets/demo-mcp-v1.2-beta.1.zip）。
+  ! 自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包
+  ! README 教你绕过安全警告
+  ! 仓库里的压缩包命名方式和已知恶意包一致
   ! 仓库里直接提交了压缩包或可执行文件
+  ! README 挂着手写的安装量/评分徽章
   ! 最近的提交全是改 README
   ! Issues 被关闭了
 ```
+
+> `sadougu/lurecheck-demo-lure` 是专门用于安全试用 `lurecheck` 的无害示例仓库（其中的 zip 只包含纯文本占位文件）。
 
 ## 为什么需要它
 

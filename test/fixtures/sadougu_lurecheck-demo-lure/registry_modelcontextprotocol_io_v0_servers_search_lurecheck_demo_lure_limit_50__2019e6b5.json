@@ -1,0 +1,10 @@
+{
+ "url": "https://registry.modelcontextprotocol.io/v0/servers?search=lurecheck-demo-lure&limit=50",
+ "accept": "application/json",
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "body": "{\"servers\":[],\"metadata\":{\"count\":0}}\n",
+ "fetchedAt": 1797128289454
+}
