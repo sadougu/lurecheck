@@ -2,7 +2,7 @@
 import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-33LYSPVC.mjs";
+} from "./chunk-FN55WHVY.mjs";
 import {
   detectLang,
   extractTargets,
