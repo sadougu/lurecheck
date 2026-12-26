@@ -6,13 +6,13 @@ import {
   extractTargets,
   extractTargetsFromArgv,
   oneLineReason
-} from "./chunk-3OWNYGLS.mjs";
+} from "./chunk-X2F77YLR.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
-  githubRefFromString
-} from "./chunk-JPKBT7O7.mjs";
+  githubWebUrlRef
+} from "./chunk-M263BGYK.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -24,7 +24,7 @@ function hookTargets(input) {
   const tool = input.tool_name ?? "";
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
     const url = input.tool_input.url;
-    const ref = /^https?:\/\/(www\.)?github\.com\//i.test(url) ? githubRefFromString(url) : null;
+    const ref = githubWebUrlRef(url);
     return { targets: ref ? [{ kind: "github", ref, raw: url }] : [], mode: "context" };
   }
   const cmd = rawCommandOf(input);

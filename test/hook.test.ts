@@ -3,7 +3,7 @@ import { Checker } from "../src/check.js";
 import { decideHook, hookTargets, runHookOnInput } from "../src/hook.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { parseTarget } from "../src/target.js";
+import { githubRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
 import type { CheckResult, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict): CheckResult {
@@ -80,6 +80,28 @@ describe("hookTargets", () => {
   it("treats WebFetch of a repo page as context only, and ignores other URLs", () => {
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode).toBe("context");
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://example.com/github.com/a/b" } }).targets).toHaveLength(0);
+  });
+
+  it("canonicalizes non-canonical GitHub URLs in WebFetch and rejects non-repo GitHub hosts", () => {
+    const portRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com:443/test-lure/blocked-repo" } });
+    expect(portRes.mode).toBe("context");
+    expect(portRes.targets).toEqual([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com:443/test-lure/blocked-repo" },
+    ]);
+
+    const dotRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com./test-lure/blocked-repo" } });
+    expect(dotRes.mode).toBe("context");
+    expect(dotRes.targets).toEqual([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com./test-lure/blocked-repo" },
+    ]);
+
+    const encodedRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://user@www.github.com.:443//%74est-lure/blocked-repo" } });
+    expect(encodedRes.targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+
+    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://raw.githubusercontent.com/test-lure/blocked-repo/main/README.md" } }).targets).toHaveLength(0);
+    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://codeload.github.com/test-lure/blocked-repo/zip/main" } }).targets).toHaveLength(0);
+    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://api.github.com/repos/test-lure/blocked-repo" } }).targets).toHaveLength(0);
+    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "ssh://git@github.com:22/test-lure/blocked-repo" } }).targets).toHaveLength(0);
   });
 });
 
@@ -172,6 +194,56 @@ describe("targets and IOC lists", () => {
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
     expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
+  });
+
+  it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {
+    const expected = { owner: "test-lure", repo: "blocked-repo" };
+    for (const url of [
+      "https://github.com:443/test-lure/blocked-repo",
+      "http://github.com:80/test-lure/blocked-repo",
+      "ssh://git@github.com:22/test-lure/blocked-repo",
+      "git+ssh://git@github.com:22/test-lure/blocked-repo.git",
+      "git+https://github.com:443/test-lure/blocked-repo@main",
+      "git://github.com:9418/test-lure/blocked-repo.git",
+      "https://github.com./test-lure/blocked-repo",
+      "https://www.github.com.:443/test-lure/blocked-repo",
+      "https://github.com//test-lure/blocked-repo",
+      "https://github.com///test-lure///blocked-repo///",
+      "https://github.com/%74est-lure/blocked-repo",
+      "https://github.com/test-lure/%62locked-repo",
+      "https://github.com/%74est-lure/%62locked-repo%2egit",
+      "https://user:pass@github.com:443/test-lure/blocked-repo",
+      "https://raw.githubusercontent.com./test-lure/blocked-repo/main/install.sh",
+      "https://codeload.github.com:443/test-lure/blocked-repo/zip/refs/heads/main",
+      "git@github.com:test-lure/blocked-repo",
+      "git@github.com.:test-lure/blocked-repo.git",
+      "github.com/test-lure/blocked-repo",
+      "github.com./test-lure/blocked-repo",
+    ]) {
+      expect(githubRefFromString(url), url).toEqual(expected);
+    }
+
+    expect(githubWebUrlRef("https://github.com:443/test-lure/blocked-repo")).toEqual(expected);
+    expect(githubWebUrlRef("https://github.com./test-lure/blocked-repo")).toEqual(expected);
+    expect(githubWebUrlRef("https://raw.githubusercontent.com/test-lure/blocked-repo/main/x")).toBeNull();
+    expect(githubWebUrlRef("https://api.github.com/repos/test-lure/blocked-repo")).toBeNull();
+    expect(githubWebUrlRef("git+https://github.com/test-lure/blocked-repo")).toBeNull();
+
+    for (const bad of [
+      "https://api.github.com/repos/test-lure/blocked-repo",
+      "https://gist.github.com/test-lure/blocked-repo",
+      "https://example.com/github.com/a/b",
+      "https://example.com/?next=https://github.com/a/b",
+      "example.com/github.com/a/b",
+      "api.github.com/a/b",
+      "https://github.com/%ZZ/blocked-repo",
+      "https://github.com/test-lure/%E0%A4%A",
+      "https://github.com/%73ettings/tokens",
+      "https://github.com/test-lure/%2e%2e",
+      "https://github.com/test-lure/repo%2fsub",
+    ]) {
+      expect(githubRefFromString(bad), bad).toBeNull();
+    }
   });
 
   it("reads the Island CSV format case-insensitively including quoted fields", () => {

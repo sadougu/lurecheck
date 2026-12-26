@@ -2,25 +2,32 @@ import type { RepoRef, Target } from "./types.js";
 
 const OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 const REPO = "[A-Za-z0-9._-]{1,100}";
+const OWNER_RE = new RegExp(`^${OWNER}$`);
+const REPO_RE = new RegExp(`^${REPO}$`);
+
+const SCHEME_PREFIX = /^(?:git\+)?[a-z][a-z0-9+.-]*:\/\//i;
+const GIT_PLUS_PREFIX = /^git\+(?=(?:https?|ssh):\/\/)/i;
+const FLAG_VALUE_PREFIX = /^-{1,2}[A-Za-z0-9_-]+=(.+)$/;
+
+const SUPPORTED_PROTOCOLS = new Set(["http:", "https:", "ssh:", "git:"]);
+const HTTP_PROTOCOLS = new Set(["http:", "https:"]);
+const GITHUB_PAGE_HOSTS = new Set(["github.com", "www.github.com"]);
+const GITHUB_ALL_HOSTS = new Set(["github.com", "www.github.com", "raw.githubusercontent.com", "codeload.github.com"]);
 
 // Keep subdomains (api.github.com, gist.github.com) and paths on other hosts (example.com/github.com/a/b) from matching.
-const GITHUB_SCHEME_URL = new RegExp(
-  String.raw`(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
-  "i",
-);
 const GITHUB_BARE_URL = new RegExp(
-  String.raw`(?<![\w./:@-])(?:www\.)?github\.com/(${OWNER})/(${REPO})`,
+  String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`,
   "i",
 );
-const CODELOAD_URL = new RegExp(
-  String.raw`(?:https?://|(?<![\w./:@-]))codeload\.github\.com/(${OWNER})/(${REPO})/`,
+const CODELOAD_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`,
   "i",
 );
-const RAW_URL = new RegExp(
-  String.raw`(?:https?://|(?<![\w./:@-]))raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`,
+const RAW_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`,
   "i",
 );
-const SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
+const SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com\.?:/*(${OWNER})/+(${REPO})`, "i");
 
 /** Paths on github.com that are not owners. */
 const RESERVED_OWNERS = new Set([
@@ -29,6 +36,10 @@ const RESERVED_OWNERS = new Set([
   "enterprise", "security", "advisories", "readme", "codespaces", "issues", "pulls", "new", "repos", "users",
   "account", "dashboard", "customer-stories", "resources", "solutions", "team", "events", "contact",
 ]);
+
+function normalizeHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.+$/, "");
+}
 
 export function cleanRepoName(name: string): string {
   return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
@@ -42,10 +53,68 @@ export function refFromMatch(owner: string | undefined, repo: string | undefined
   return { owner, repo: r };
 }
 
+function parseGithubSchemeUrl(
+  raw: string,
+  opts: { protocols: Set<string>; hosts: Set<string>; stripGitPlus: boolean },
+): RepoRef | null {
+  const candidate = opts.stripGitPlus ? raw.replace(GIT_PLUS_PREFIX, "") : raw;
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (!opts.protocols.has(url.protocol)) return null;
+  if (!opts.hosts.has(normalizeHost(url.hostname))) return null;
+
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+
+  let owner: string;
+  let rawRepo: string;
+  try {
+    owner = decodeURIComponent(segments[0]!);
+    rawRepo = decodeURIComponent(segments[1]!);
+  } catch {
+    return null;
+  }
+
+  if (!OWNER_RE.test(owner)) return null;
+  const cleanedRepo = cleanRepoName(rawRepo.replace(/@.*$/, ""));
+  if (!REPO_RE.test(cleanedRepo)) return null;
+  return refFromMatch(owner, cleanedRepo);
+}
+
+/**
+ * Parses an HTTP(S) GitHub repository page URL (`github.com` or `www.github.com`)
+ * with canonical hostname, port, slash, and percent-encoding handling.
+ */
+export function githubWebUrlRef(s: string): RepoRef | null {
+  const trimmed = s.trim();
+  if (!SCHEME_PREFIX.test(trimmed)) return null;
+  return parseGithubSchemeUrl(trimmed, {
+    protocols: HTTP_PROTOCOLS,
+    hosts: GITHUB_PAGE_HOSTS,
+    stripGitPlus: false,
+  });
+}
+
 /** Extracts a GitHub repository reference from any URL-ish string. */
 export function githubRefFromString(s: string): RepoRef | null {
-  for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
-    const m = s.match(re);
+  let candidate = s.trim();
+  const flagMatch = candidate.match(FLAG_VALUE_PREFIX);
+  if (flagMatch?.[1]) candidate = flagMatch[1];
+
+  if (SCHEME_PREFIX.test(candidate)) {
+    return parseGithubSchemeUrl(candidate, {
+      protocols: SUPPORTED_PROTOCOLS,
+      hosts: GITHUB_ALL_HOSTS,
+      stripGitPlus: true,
+    });
+  }
+
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = candidate.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
       if (ref) return ref;

@@ -174,23 +174,28 @@ var Http = class {
 // src/target.ts
 var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 var REPO = "[A-Za-z0-9._-]{1,100}";
-var GITHUB_SCHEME_URL = new RegExp(
-  String.raw`(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})`,
-  "i"
-);
+var OWNER_RE = new RegExp(`^${OWNER}$`);
+var REPO_RE = new RegExp(`^${REPO}$`);
+var SCHEME_PREFIX = /^(?:git\+)?[a-z][a-z0-9+.-]*:\/\//i;
+var GIT_PLUS_PREFIX = /^git\+(?=(?:https?|ssh):\/\/)/i;
+var FLAG_VALUE_PREFIX = /^-{1,2}[A-Za-z0-9_-]+=(.+)$/;
+var SUPPORTED_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "ssh:", "git:"]);
+var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
+var GITHUB_PAGE_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com"]);
+var GITHUB_ALL_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com", "raw.githubusercontent.com", "codeload.github.com"]);
 var GITHUB_BARE_URL = new RegExp(
-  String.raw`(?<![\w./:@-])(?:www\.)?github\.com/(${OWNER})/(${REPO})`,
+  String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`,
   "i"
 );
-var CODELOAD_URL = new RegExp(
-  String.raw`(?:https?://|(?<![\w./:@-]))codeload\.github\.com/(${OWNER})/(${REPO})/`,
+var CODELOAD_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`,
   "i"
 );
-var RAW_URL = new RegExp(
-  String.raw`(?:https?://|(?<![\w./:@-]))raw\.githubusercontent\.com/(${OWNER})/(${REPO})/`,
+var RAW_BARE_URL = new RegExp(
+  String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`,
   "i"
 );
-var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
+var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com\.?:/*(${OWNER})/+(${REPO})`, "i");
 var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "orgs",
   "organizations",
@@ -230,6 +235,9 @@ var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "events",
   "contact"
 ]);
+function normalizeHost(hostname) {
+  return hostname.toLowerCase().replace(/\.+$/, "");
+}
 function cleanRepoName(name) {
   return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
 }
@@ -240,9 +248,53 @@ function refFromMatch(owner, repo) {
   if (!r || r === "." || r === "..") return null;
   return { owner, repo: r };
 }
+function parseGithubSchemeUrl(raw, opts) {
+  const candidate = opts.stripGitPlus ? raw.replace(GIT_PLUS_PREFIX, "") : raw;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (!opts.protocols.has(url.protocol)) return null;
+  if (!opts.hosts.has(normalizeHost(url.hostname))) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  let owner;
+  let rawRepo;
+  try {
+    owner = decodeURIComponent(segments[0]);
+    rawRepo = decodeURIComponent(segments[1]);
+  } catch {
+    return null;
+  }
+  if (!OWNER_RE.test(owner)) return null;
+  const cleanedRepo = cleanRepoName(rawRepo.replace(/@.*$/, ""));
+  if (!REPO_RE.test(cleanedRepo)) return null;
+  return refFromMatch(owner, cleanedRepo);
+}
+function githubWebUrlRef(s) {
+  const trimmed = s.trim();
+  if (!SCHEME_PREFIX.test(trimmed)) return null;
+  return parseGithubSchemeUrl(trimmed, {
+    protocols: HTTP_PROTOCOLS,
+    hosts: GITHUB_PAGE_HOSTS,
+    stripGitPlus: false
+  });
+}
 function githubRefFromString(s) {
-  for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
-    const m = s.match(re);
+  let candidate = s.trim();
+  const flagMatch = candidate.match(FLAG_VALUE_PREFIX);
+  if (flagMatch?.[1]) candidate = flagMatch[1];
+  if (SCHEME_PREFIX.test(candidate)) {
+    return parseGithubSchemeUrl(candidate, {
+      protocols: SUPPORTED_PROTOCOLS,
+      hosts: GITHUB_ALL_HOSTS,
+      stripGitPlus: true
+    });
+  }
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = candidate.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
       if (ref) return ref;
@@ -1849,6 +1901,7 @@ export {
   defaultCacheDir,
   Http,
   refFromMatch,
+  githubWebUrlRef,
   githubRefFromString,
   parseTarget,
   refKey,

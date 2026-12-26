@@ -2,7 +2,7 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { extractTargets, extractTargetsFromArgv } from "./parse-command.js";
 import { detectLang, oneLineReason, VERDICT_LABEL } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
-import { githubRefFromString } from "./target.js";
+import { githubWebUrlRef } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 
 export type Agent = "claude" | "codex" | "cursor";
@@ -33,7 +33,7 @@ export function hookTargets(input: HookInput): { targets: Target[]; mode: "gate"
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
     const url = input.tool_input.url;
     // Only repository pages, not raw files or API calls.
-    const ref = /^https?:\/\/(www\.)?github\.com\//i.test(url) ? githubRefFromString(url) : null;
+    const ref = githubWebUrlRef(url);
     return { targets: ref ? [{ kind: "github", ref, raw: url }] : [], mode: "context" };
   }
   const cmd = rawCommandOf(input);
