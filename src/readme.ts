@@ -229,13 +229,9 @@ export function dominantOtherRepo(stats: ReadmeStats): { repo: string; count: nu
 export const LURE_ARCHIVE_NAME = /(?:^|[-_ ])v?\d{1,2}\.\d{1,2}(?:-(?:alpha|beta)\.\d{1,2})?\.(?:zip|rar|7z)$/i;
 
 export interface ReadmeStats {
-  links: ReadmeLink[];
   /** Links that are not images. */
   clickable: ReadmeLink[];
   lureArchiveLinks: ReadmeLink[];
-  /** Highest number of times a single archive URL is linked. */
-  maxSameArchive: number;
-  distinctArchives: string[];
 }
 
 export function maxSameUrlCount(links: ReadmeLink[]): number {
@@ -251,17 +247,9 @@ export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] =
   const links = extractLinks(markdown, ref, aliases);
   const clickable = links.filter((l) => l.kind !== "image");
   const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
-  const counts = new Map<string, number>();
-  for (const l of lureArchiveLinks) {
-    const key = l.url.split(/[?#]/)[0]!.toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
   return {
-    links,
     clickable,
     lureArchiveLinks,
-    maxSameArchive: Math.max(0, ...counts.values()),
-    distinctArchives: [...counts.keys()],
   };
 }
 
