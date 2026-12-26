@@ -279,6 +279,45 @@ function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
 
+// src/util.ts
+function levenshtein(a, b) {
+  const s = a.toLowerCase();
+  const t = b.toLowerCase();
+  if (s === t) return 0;
+  const prev = Array.from({ length: t.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= s.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= t.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (s[i - 1] === t[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[t.length];
+}
+var AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
+function looksLikeAgentArtifact(meta) {
+  const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
+  return AGENT_WORDS.test(text);
+}
+function daysBetween(a, b) {
+  return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
+}
+async function mapLimited(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const concurrency = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 // src/github/client.ts
 import { execFileSync } from "child_process";
 var API = "https://api.github.com";
@@ -614,32 +653,6 @@ async function lookupNpm(http, name, signal) {
   return { name, repository, hasProvenance, latest };
 }
 
-// src/util.ts
-function levenshtein(a, b) {
-  const s = a.toLowerCase();
-  const t = b.toLowerCase();
-  if (s === t) return 0;
-  const prev = Array.from({ length: t.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= s.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= t.length; j++) {
-      const tmp = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (s[i - 1] === t[j - 1] ? 0 : 1));
-      diag = tmp;
-    }
-  }
-  return prev[t.length];
-}
-var AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
-function looksLikeAgentArtifact(meta) {
-  const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
-  return AGENT_WORDS.test(text);
-}
-function daysBetween(a, b) {
-  return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
-}
-
 // src/collect.ts
 function parseMeta(j) {
   return {
@@ -777,7 +790,7 @@ async function findImpersonation(gh, meta, commits) {
 async function collectRepo(ref, deps) {
   const { gh } = deps;
   const data = { ref, missing: [], rateLimited: false, notFound: false };
-  data.ioc = deps.ioc?.lookup(ref) ?? null;
+  const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
   const note = (name, err) => {
     data.missing.push(name);
     if (err instanceof RateLimitError) data.rateLimited = true;
@@ -787,73 +800,78 @@ async function collectRepo(ref, deps) {
     metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
+    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
     return data;
   }
   if (!metaJson) {
     data.notFound = true;
+    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
     return data;
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
   const canonicalRef = { owner: meta.owner, repo: meta.name };
-  if (!data.ioc) data.ioc = deps.ioc?.lookup(canonicalRef) ?? null;
   const base = `/repos/${meta.fullName}`;
   const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
   const createdMs = Date.parse(meta.createdAt);
   const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
-  const tasks = {
-    readme: async () => {
+  const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
+  const runTask = async (name, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      note(name, err);
+    }
+  };
+  const parallelTasks = [
+    iocPromise.then((store) => {
+      data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
+    }),
+    runTask("readme", async () => {
       data.readme = await gh.text(`${base}/readme`, "application/vnd.github.raw") ?? "";
-    },
-    commits: async () => {
+    }),
+    runTask("commits", async () => {
       const list = await gh.json(`${base}/commits?per_page=100`);
       data.commits = list ? parseCommits(list) : [];
-    },
-    tree: async () => {
+    }).then(() => {
+      if (gh.signal?.aborted) {
+        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+        return;
+      }
+      return runTask("impersonation", async () => {
+        data.impersonation = await findImpersonation(gh, meta, data.commits);
+      });
+    }),
+    runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
       data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    },
-    releases: async () => {
+    }),
+    runTask("releases", async () => {
       const list = await gh.json(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
-    },
-    ...needsStarHistory ? {
-      starHistory: async () => {
+    }),
+    ...needsStarHistory ? [
+      runTask("starHistory", async () => {
         const weeks = await gh.json(`${base}/stargazers/history?per_page=30`);
         if (!weeks) throw new Error("star history unavailable");
         data.starHistory = parseStarHistory(weeks);
         data.starHistoryComplete = true;
-      }
-    } : {},
-    owner: async () => {
+      })
+    ] : [],
+    runTask("owner", async () => {
       const o = await gh.json(ownerPath);
       if (o) data.owner = parseOwner(o);
       else throw new Error("owner unavailable");
-    }
-  };
-  await Promise.all(
-    Object.entries(tasks).map(async ([name, fn]) => {
-      try {
-        await fn();
-      } catch (err) {
-        note(name, err);
-      }
-    })
-  );
-  try {
-    data.impersonation = await findImpersonation(gh, meta, data.commits);
-  } catch (err) {
-    note("impersonation", err);
-  }
-  if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
-    try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
-    } catch (err) {
-      note("mcpRegistry", err);
-    }
-  }
+    }),
+    ...needsMcpRegistry ? [
+      runTask("mcpRegistry", async () => {
+        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
+      })
+    ] : []
+  ];
+  await Promise.all(parallelTasks);
   return data;
 }
 
@@ -1792,6 +1810,7 @@ var Checker = class {
     if (!target) {
       return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
     }
+    const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
     let ref;
@@ -1820,7 +1839,7 @@ var Checker = class {
     }
     const data = await collectRepo(ref, {
       gh,
-      ioc: await this.ioc(opts.signal),
+      ioc: iocPromise,
       skipRegistry: this.opts.skipRegistry,
       now: this.now()
     });
@@ -1852,6 +1871,7 @@ export {
   githubRefFromString,
   parseTarget,
   refKey,
+  mapLimited,
   discoverToken,
   IOC_SOURCES,
   IocStore,

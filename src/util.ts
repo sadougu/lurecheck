@@ -29,3 +29,17 @@ export function looksLikeAgentArtifact(meta: Pick<RepoMeta, "name" | "descriptio
 export function daysBetween(a: string | Date, b: string | Date): number {
   return (new Date(b).getTime() - new Date(a).getTime()) / 86_400_000;
 }
+
+export async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const concurrency = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
