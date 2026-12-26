@@ -617,7 +617,14 @@ export interface ExtractOptions {
   limit?: number;
 }
 
-function dedupeTargets(out: Target[], limit: number): Target[] {
+export interface ExtractResult {
+  targets: Target[];
+  truncated: boolean;
+  totalCount: number;
+  uncheckedTargets: Target[];
+}
+
+function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -626,19 +633,37 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets,
+  };
+}
+
+/** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
+export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
+  const out: Target[] = [];
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+
+/** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
+export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
+  const out: Target[] = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
 }
 
 /** Finds every GitHub repository or npm package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return extractTargetsDetailed(command, opts).targets;
 }
 
 /** Same as `extractTargets`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgv(argv: string[], opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return extractTargetsFromArgvDetailed(argv, opts).targets;
 }

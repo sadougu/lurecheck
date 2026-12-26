@@ -3,10 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
-import { collectRepo, findImpersonation, parseMeta } from "../src/collect.js";
+import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
-import { BudgetError, Http, HttpStatusError, RateLimitError, type HttpResponse, type Transport } from "../src/github/http.js";
+import {
+  BudgetError,
+  Http,
+  HttpStatusError,
+  RateLimitError,
+  readResponseBody,
+  type HttpResponse,
+  type Transport,
+} from "../src/github/http.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
 function fakeTransport(): { transport: Transport; urls: string[] } {
@@ -672,17 +680,17 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     expect(dMetaErr.ioc).toEqual({ source: "async-feed" });
   });
 
-  it("aborts overlapped IOC and repo requests cleanly without unhandled rejections", async () => {
-    let abortedCount = 0;
-    const transport: Transport = (_url, _headers, signal) =>
+  it("aborts repo requests cleanly on caller cancel without aborting the shared IOC load or causing unhandled rejections", async () => {
+    const abortedUrls: string[] = [];
+    const transport: Transport = (url, _headers, signal) =>
       new Promise<HttpResponse>((_resolve, reject) => {
         if (signal?.aborted) {
-          abortedCount++;
+          abortedUrls.push(url);
           reject(new Error("aborted"));
           return;
         }
         signal?.addEventListener("abort", () => {
-          abortedCount++;
+          abortedUrls.push(url);
           reject(new Error("aborted"));
         });
       });
@@ -693,7 +701,386 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     setTimeout(() => ac.abort(), 15);
     const res = await pending;
     expect(res.verdict).toBe("error");
-    expect(abortedCount).toBeGreaterThanOrEqual(2); // both npm and IOC in-flight requests aborted
+    expect(abortedUrls).toHaveLength(1);
+    expect(abortedUrls[0]).toContain("registry.npmjs.org");
+  });
+});
+
+describe("IOC stale-if-error fallback, abort isolation, and coverage reporting", () => {
+  const IOC_URL = "https://example.com/malicious.csv";
+
+  function ageCacheDir(dir: string, ageMs: number): number {
+    const httpDir = join(dir, "http");
+    const ts = Date.now() - ageMs;
+    for (const file of readdirSync(httpDir)) {
+      const full = join(httpDir, file);
+      const entry = JSON.parse(readFileSync(full, "utf8")) as { fetchedAt: number };
+      entry.fetchedAt = ts;
+      writeFileSync(full, JSON.stringify(entry));
+    }
+    return ts;
+  }
+
+  function cleanRepoTransport(iocHandler: (url: string, signal?: AbortSignal) => Promise<HttpResponse>): Transport {
+    return async (url, _headers, signal): Promise<HttpResponse> => {
+      if (url.includes("raw.githubusercontent.com/island-io/")) {
+        return iocHandler(url, signal);
+      }
+      if (url.endsWith("/repos/acme/clean") || url.endsWith("/repos/evil/lure")) {
+        const isEvil = url.endsWith("/repos/evil/lure");
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: isEvil ? "evil/lure" : "acme/clean",
+            owner: { login: isEvil ? "evil" : "acme", type: "User" },
+            name: isEvil ? "lure" : "clean",
+            description: "demo",
+            fork: false,
+            archived: false,
+            stargazers_count: 10,
+            forks_count: 1,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            topics: [],
+            language: "TypeScript",
+            created_at: "2024-01-01T00:00:00Z",
+            pushed_at: "2026-11-01T00:00:00Z",
+            default_branch: "main",
+            size: 10,
+          }),
+        };
+      }
+      if (url.includes("/readme")) return { status: 200, headers: {}, body: "# demo" };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/users/")) {
+        return { status: 200, headers: {}, body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}' };
+      }
+      if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+  }
+
+  it("Http.get with staleIfError returns expired (>24h) cached 200 on network error or non-200 and stays strict on ttlMs=0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-http-"));
+    try {
+      const okHttp = new Http({
+        transport: async () => ({ status: 200, headers: {}, body: "evil/lure\n" }),
+        cacheDir: dir,
+      });
+      const r1 = await okHttp.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
+      expect(r1.response.status).toBe(200);
+      expect(r1.stale).toBe(false);
+
+      // Expire well beyond the 24h TTL and DEFAULT_MAX_STALE_MS (48h old).
+      const oldTs = ageCacheDir(dir, 48 * 60 * 60 * 1000);
+
+      // Network failure -> returns stale 200.
+      const netErrHttp = new Http({
+        transport: async () => {
+          throw new TypeError("fetch failed");
+        },
+        cacheDir: dir,
+      });
+      const rNet = await netErrHttp.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
+      expect(rNet.stale).toBe(true);
+      expect(rNet.fromNetwork).toBe(false);
+      expect(rNet.fetchedAt).toBe(oldTs);
+      expect(rNet.response.body).toBe("evil/lure\n");
+
+      // Non-200 (404 / 503) -> returns stale 200 and does NOT overwrite the cached 200 on disk.
+      const http404 = new Http({
+        transport: async () => ({ status: 404, headers: {}, body: "Not Found" }),
+        cacheDir: dir,
+      });
+      const r404 = await http404.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
+      expect(r404.stale).toBe(true);
+      expect(r404.response.status).toBe(200);
+      expect(r404.response.body).toBe("evil/lure\n");
+
+      // ttlMs === 0 stays strict even with staleIfError: true.
+      await expect(netErrHttp.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, { staleIfError: true })).rejects.toThrow("fetch failed");
+      const rStrict404 = await http404.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, { staleIfError: true });
+      expect(rStrict404.response.status).toBe(404);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("IocStore.load populates entries from expired disk cache on network error or HTTP 503 and tracks stale separately", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-store-"));
+    try {
+      const sources = [{ id: "test-ioc", url: IOC_URL, attribution: "Test IOC Feed" }];
+      const warmHttp = new Http({
+        transport: async () => ({ status: 200, headers: {}, body: "repository,zip_sha256\nevil/lure,abc\n" }),
+        cacheDir: dir,
+      });
+      const fresh = await IocStore.load(warmHttp, { sources });
+      expect(fresh.loaded).toEqual(["test-ioc"]);
+      expect(fresh.stale).toEqual([]);
+      expect(fresh.failed).toEqual([]);
+      expect(fresh.lookup({ owner: "evil", repo: "lure" })).toEqual({ source: "Test IOC Feed" });
+
+      // Expire beyond 24h TTL (36h old).
+      const oldTs = ageCacheDir(dir, 36 * 60 * 60 * 1000);
+
+      for (const transport of [
+        (async () => {
+          throw new TypeError("fetch failed");
+        }) as Transport,
+        (async () => ({ status: 503, headers: {}, body: "Service Unavailable" })) as Transport,
+      ]) {
+        const store = await IocStore.load(new Http({ transport, cacheDir: dir }), { sources });
+        expect(store.loaded).toEqual([]);
+        expect(store.stale).toEqual(["test-ioc"]);
+        expect(store.failed).toEqual([]);
+        expect(store.staleFetchedAt).toBe(oldTs);
+        expect(store.size).toBe(1);
+        expect(store.lookup({ owner: "evil", repo: "lure" })).toEqual({ source: "Test IOC Feed" });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("decouples Checker.ioc from caller aborts so caller B still receives the loaded IocStore and iocNeedsRetry stays false", async () => {
+    let iocCalls = 0;
+    let resolveIoc!: (res: HttpResponse) => void;
+    const transport: Transport = (url) => {
+      if (url.includes("raw.githubusercontent.com/island-io/")) {
+        iocCalls++;
+        return new Promise<HttpResponse>((resolve) => {
+          resolveIoc = resolve;
+        });
+      }
+      return Promise.resolve({ status: 404, headers: {}, body: "{}" });
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null });
+    const acA = new AbortController();
+    const acB = new AbortController();
+
+    const pA = checker.ioc(acA.signal);
+    const pB = checker.ioc(acB.signal);
+
+    // Caller A aborts mid-flight.
+    acA.abort();
+    expect(await pA).toBeNull();
+
+    // Shared IOC load finishes in the background.
+    resolveIoc({ status: 200, headers: {}, body: "repository,zip_sha256\nevil/lure,deadbeef\n" });
+
+    const storeB = await pB;
+    expect(storeB).not.toBeNull();
+    expect(storeB!.loaded).toEqual(["island-agentbaiting-2026-07"]);
+    expect(storeB!.lookup({ owner: "evil", repo: "lure" })).toBeTruthy();
+
+    // Subsequent caller reuses the loaded store without retrying; iocNeedsRetry stayed false.
+    const storeC = await checker.ioc();
+    expect(storeC).toBe(storeB);
+    expect(iocCalls).toBe(1);
+    expect((checker as unknown as { iocNeedsRetry: boolean }).iocNeedsRetry).toBe(false);
+  });
+
+  it("records ioc in coverage.missing when IOC load fails without cache, and omits it when IOC is disabled", async () => {
+    const failingIocTransport = cleanRepoTransport(async () => {
+      throw new TypeError("fetch failed");
+    });
+
+    // IOC enabled, no cache, fetch fails -> missing: ["ioc"], complete: false, verdict stays no-lure-signals (exit 0).
+    const checkerEnabled = new Checker({ transport: failingIocTransport, cacheDir: null, token: null, skipRegistry: true });
+    const resMissing = await checkerEnabled.check("acme/clean");
+    expect(resMissing.verdict).toBe("no-lure-signals");
+    expect(resMissing.coverage.complete).toBe(false);
+    expect(resMissing.coverage.missing).toEqual(["ioc"]);
+
+    // IOC explicitly disabled (ioc: null / --no-ioc / LURECHECK_NO_IOC=1) -> missing does NOT include ioc.
+    const checkerDisabled = new Checker({ transport: failingIocTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const resDisabled = await checkerDisabled.check("acme/clean");
+    expect(resDisabled.verdict).toBe("no-lure-signals");
+    expect(resDisabled.coverage.complete).toBe(true);
+    expect(resDisabled.coverage.missing).toEqual([]);
+  });
+
+  it("reports a missing public list even when a local list loaded", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-local-"));
+    const localFile = join(dir, "local.txt");
+    writeFileSync(localFile, "mine/blocked\n");
+    vi.stubEnv("LURECHECK_IOC_FILE", localFile);
+    try {
+      const transport = cleanRepoTransport(async () => {
+        throw new TypeError("fetch failed");
+      });
+      const checker = new Checker({ transport, cacheDir: null, token: null, skipRegistry: true });
+      expect((await checker.ioc())!.lookup({ owner: "mine", repo: "blocked" })).toBeTruthy();
+      expect((await checker.check("acme/clean")).coverage.missing).toEqual(["ioc"]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries a stale list after a minute instead of keeping it for a day", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-retry-"));
+    let online = true;
+    let calls = 0;
+    const transport = cleanRepoTransport(async () => {
+      calls++;
+      if (!online) throw new TypeError("fetch failed");
+      return { status: 200, headers: {}, body: "repository\nevil/lure\n" };
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await new Checker({ transport, cacheDir: dir, token: null }).ioc();
+      vi.setSystemTime(Date.now() + 36 * 60 * 60 * 1000);
+      online = false;
+      const checker = new Checker({ transport, cacheDir: dir, token: null });
+      expect((await checker.ioc())!.stale).toHaveLength(1);
+
+      online = true;
+      await checker.ioc();
+      expect(calls).toBe(2);
+      vi.setSystemTime(Date.now() + 61 * 1000);
+      const store = (await checker.ioc())!;
+      expect(calls).toBe(3);
+      expect(store.stale).toEqual([]);
+      expect(store.loaded).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("dispose cancels a list download still in flight", async () => {
+    let aborted = false;
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise((_resolve, reject) => {
+        signal!.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    const checker = new Checker({ transport, cacheDir: null, token: null });
+    const pending = checker.ioc();
+    checker.dispose();
+    await pending;
+    expect(aborted).toBe(true);
+  });
+
+  it("matches known-malicious repos from expired IOC cache on 503 while keeping clean repos at no-lure-signals with iocStale", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-e2e-"));
+    try {
+      const warmTransport = cleanRepoTransport(async () => ({
+        status: 200,
+        headers: {},
+        body: "repository,zip_sha256\nevil/lure,abc\n",
+      }));
+      const warmChecker = new Checker({ transport: warmTransport, cacheDir: dir, token: null, skipRegistry: true });
+      expect((await warmChecker.check("evil/lure")).verdict).toBe("known-malicious");
+
+      // Expire cache beyond 24h TTL.
+      ageCacheDir(dir, 36 * 60 * 60 * 1000);
+
+      const outageTransport = cleanRepoTransport(async () => ({
+        status: 503,
+        headers: {},
+        body: "Service Unavailable",
+      }));
+      const offlineChecker = new Checker({ transport: outageTransport, cacheDir: dir, token: null, skipRegistry: true });
+
+      const evilRes = await offlineChecker.check("evil/lure");
+      expect(evilRes.verdict).toBe("known-malicious");
+      expect(evilRes.coverage.complete).toBe(true);
+      expect(evilRes.coverage.missing).toEqual([]);
+      expect(evilRes.coverage.iocStale).toBe(true);
+      expect(evilRes.coverage.iocStaleFetchedAt).toBeTruthy();
+
+      const cleanRes = await offlineChecker.check("acme/clean");
+      expect(cleanRes.verdict).toBe("no-lure-signals");
+      expect(cleanRes.coverage.complete).toBe(true);
+      expect(cleanRes.coverage.missing).toEqual([]);
+      expect(cleanRes.coverage.iocStale).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("response body and README size caps", () => {
+  it("readResponseBody truncates oversized streams cleanly, retains initial bytes, and cancels the stream", async () => {
+    let canceled = false;
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        if (pulled > 100) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new TextEncoder().encode("A".repeat(1024)));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const res = new Response(stream);
+    const body = await readResponseBody(res, 2500);
+    expect(body).toBe("A".repeat(2500));
+    expect(canceled).toBe(true);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it("rejects an oversized body that must arrive whole instead of cutting it", async () => {
+    await expect(readResponseBody(new Response('{"a":"' + "x".repeat(5000) + '"}'), 1000, true)).rejects.toThrow("exceeds 1000 bytes");
+    expect(await readResponseBody(new Response('{"a":1}'), 1000, true)).toBe('{"a":1}');
+  });
+
+  it("collectRepo passes MAX_README_BYTES to transport and caps oversized READMEs without failing", async () => {
+    let seenReadmeCap: number | undefined;
+    const prefix = "# Intro\nDownload https://raw.githubusercontent.com/a/big/main/app.zip\n";
+    const oversizedReadme = prefix + "x".repeat(MAX_README_BYTES + 50_000);
+    const transport: Transport = async (url, _headers, _signal, opts): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/a/big")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "a/big",
+            owner: { login: "a", type: "User" },
+            name: "big",
+            stargazers_count: 10,
+            forks_count: 1,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            default_branch: "main",
+            created_at: "2024-01-01T00:00:00Z",
+          }),
+        };
+      }
+      if (url.endsWith("/repos/a/big/readme")) {
+        seenReadmeCap = opts?.maxBodyBytes;
+        return { status: 200, headers: {}, body: oversizedReadme };
+      }
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/users/")) return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const d = await collectRepo(
+      { owner: "a", repo: "big" },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true },
+    );
+    expect(seenReadmeCap).toBe(MAX_README_BYTES);
+    expect(d.missing).toEqual([]);
+    expect(d.readme).toBeDefined();
+    expect(d.readme!.length).toBe(MAX_README_BYTES);
+    expect(d.readme!.startsWith(prefix)).toBe(true);
   });
 });
 

@@ -7,6 +7,8 @@ import type { FailureReason } from "../types.js";
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
 export const DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+/** Safety limit for responses that must arrive whole; full npm metadata of a popular package already exceeds 30 MB. */
+export const DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 
 export interface HttpResponse {
   status: number;
@@ -14,7 +16,17 @@ export interface HttpResponse {
   body: string;
 }
 
-export type Transport = (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<HttpResponse>;
+export interface TransportOptions {
+  /** Keep only this many body bytes, for text that is still useful when cut. Without it, an oversized body is an error. */
+  maxBodyBytes?: number;
+}
+
+export type Transport = (
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  opts?: TransportOptions,
+) => Promise<HttpResponse>;
 
 export class RateLimitError extends Error {
   constructor(message = "GitHub API rate limit reached") {
@@ -110,14 +122,67 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return ac.signal;
 }
 
-export const fetchTransport: Transport = async (url, headers, signal) => {
+/**
+ * Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached.
+ * With `whole`, a body over the cap throws: half a JSON document must not be parsed or cached.
+ */
+export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false): Promise<string> {
+  if (maxBytes <= 0) {
+    await res.body?.cancel().catch(() => {});
+    return "";
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (truncated) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+
+export const fetchTransport: Transport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(10_000, signal), redirect: "follow" });
   const out: Record<string, string> = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  return { status: res.status, headers: out, body: await res.text() };
+  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
+  return { status: res.status, headers: out, body };
 };
 
 export function defaultCacheDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -241,6 +306,10 @@ export interface HttpGetOptions {
   onNetworkResponse?: (res: HttpResponse) => void;
   /** Override maximum stale age (ms) for this request. */
   maxStaleMs?: number;
+  /** Maximum response body bytes to read from the network before truncating. */
+  maxBodyBytes?: number;
+  /** Opt-in stale-if-error mode: return an expired cached 200 response on transport failure or any non-200 status. */
+  staleIfError?: boolean;
 }
 
 export interface HttpGetResult {
@@ -333,7 +402,7 @@ export class Http {
       }
     }
 
-    const cached = memCached ?? (await this.readCache(cacheKey));
+    const cached = memCached ?? (this.cacheDir ? await this.readCache(cacheKey) : null);
     if (ttl > 0 && cached && !memCached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
@@ -341,7 +410,12 @@ export class Http {
 
     const checkNow = Date.now();
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError
+      ? ttlMs > 0 &&
+        cached !== null &&
+        cached.status === 200 &&
+        (opts.maxStaleMs === undefined || (opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs))
+      : ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
 
     if (opts?.beforeNetwork) {
       try {
@@ -450,7 +524,12 @@ export class Http {
   ): Promise<HttpGetResult> {
     let res: HttpResponse;
     try {
-      res = await this.transport(url, reqHeaders, signal);
+      res = await this.transport(
+        url,
+        reqHeaders,
+        signal,
+        opts?.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : undefined,
+      );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -466,7 +545,7 @@ export class Http {
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
 
-    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+    if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }

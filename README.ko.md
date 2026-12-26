@@ -113,7 +113,8 @@ claude --plugin-dir ./plugin
 
 | 판정 | 훅 동작 |
 |---|---|
-| `known-malicious`, `high` | 명령 실행을 차단하고 사유를 Claude에 전달 (`LURECHECK_HIGH_ACTION=ask`로 확인 요청으로 변경 가능) |
+| `known-malicious` | 항상 명령 실행을 차단하고 사유를 전달 (`LURECHECK_ALLOW`나 `LURECHECK_HIGH_ACTION`으로 우회 불가) |
+| `high` | 명령 실행을 차단하고 사유를 전달 (`LURECHECK_ALLOW=<대상>`으로 특정 대상 허용, `LURECHECK_HIGH_ACTION=ask`로 확인 요청으로 변경 가능) |
 | `review` | 탐지 신호를 표시하고 사용자 확인 요청 |
 | `incomplete` | 명령을 통과시키고 검사가 완료되지 않았음을 안내 |
 | `no-lure-signals`, `not-found` | 조용히 통과 |
@@ -170,7 +171,8 @@ lurecheck update-ioc                # 공개 악성 저장소 목록 갱신
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 인증 (시간당 60 → 5,000회) |
 | `LURECHECK_LANG` | 시스템 로캘 (`en` / `zh`) | CLI 및 훅 출력 언어 |
-| `LURECHECK_HIGH_ACTION` | `deny` | `ask` 설정 시 `high`에서도 차단 대신 사용자 확인 |
+| `LURECHECK_ALLOW` | *(없음)* | 쉼표로 구분한 대상 (`owner/repo`, GitHub URL 또는 npm 패키지). 휴리스틱 `high` 차단을 해제 (`known-malicious`에는 적용 안 됨) |
+| `LURECHECK_HIGH_ACTION` | `deny` | `ask` 설정 시 휴리스틱 `high`에서 차단 대신 사용자 확인 (`known-malicious`에는 적용 안 됨) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 타임아웃(ms) |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP 및 IOC 응답 캐시 디렉터리 |
 | `LURECHECK_IOC_FILE` | *(없음)* | 사용자 정의 로컬 차단 목록(줄당 `owner/repo` 또는 URL) |
