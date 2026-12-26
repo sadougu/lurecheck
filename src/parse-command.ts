@@ -1,4 +1,4 @@
-import { githubRefFromString, parseTarget, refFromMatch, refKey } from "./target.js";
+import { githubRefFromString, githubShortRefFromString, parseTarget, refFromMatch, refKey } from "./target.js";
 import type { Target } from "./types.js";
 
 /**
@@ -230,15 +230,15 @@ function isLocalPath(s: string): boolean {
 
 function isExplicitGithubSpec(spec: string): boolean {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return /^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec);
+  return githubShortRefFromString(spec) !== null;
 }
 
 /** Turns a package spec (npx / npm install argument) into a target. */
 function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  if (isExplicitGithubSpec(spec)) {
-    const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
-    if (t?.kind === "github") out.push(t);
+  const shortRef = githubShortRefFromString(spec);
+  if (shortRef) {
+    out.push({ kind: "github", ref: shortRef, raw: spec });
     return;
   }
   const ref = githubRefFromString(spec);
@@ -519,7 +519,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   }
 
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
+    if (sub[0]) packageTarget(sub[0], out, { skipCommon: false });
   }
 
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
