@@ -29,3 +29,11 @@ export function looksLikeAgentArtifact(meta: Pick<RepoMeta, "name" | "descriptio
 export function daysBetween(a: string | Date, b: string | Date): number {
   return (new Date(b).getTime() - new Date(a).getTime()) / 86_400_000;
 }
+
+export function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}

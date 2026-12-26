@@ -1,4 +1,5 @@
 import type { RepoRef } from "./types.js";
+import { safeDecodeURIComponent } from "./util.js";
 
 export type LinkKind = "archive" | "binary" | "releases-page" | "pages" | "filehost" | "image" | "other";
 
@@ -35,14 +36,6 @@ const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
 const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
 const REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 const REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
-
-function pathOf(u: URL): string {
-  try {
-    return decodeURIComponent(u.pathname);
-  } catch {
-    return u.pathname;
-  }
-}
 
 function hasFilehostResource(
   u: URL,
@@ -92,7 +85,7 @@ function classifyLinkWithPrefixes(
   }
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
-  const path = pathOf(u);
+  const path = safeDecodeURIComponent(u.pathname);
   const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath: string, suffix: string) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
@@ -313,19 +306,11 @@ export function obfuscatedInstallHits(markdown: string): string[] {
 
 const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
 
-function safeDecode(s: string): string {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-}
-
 /** Static shields.io / badgen.net badges that claim metrics a static image cannot know. */
 export function fakeMetricBadges(markdown: string): string[] {
   const out: string[] = [];
   for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = safeDecode(m[1] ?? "");
+    const spec = safeDecodeURIComponent(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
     if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
   }
@@ -336,8 +321,8 @@ export function fakeMetricBadges(markdown: string): string[] {
     if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const value = safeDecode(m[2] ?? "");
+    const label = safeDecodeURIComponent(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecodeURIComponent(m[2] ?? "");
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;
