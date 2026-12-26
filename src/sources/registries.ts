@@ -1,15 +1,5 @@
-import {
-  HttpStatusError,
-  isRateLimitResponse,
-  type Http,
-  type HttpResponse,
-} from "../github/http.js";
-import {
-  githubRefFromString,
-  githubShortRefFromString,
-  normalizePypiName,
-  refKey,
-} from "../target.js";
+import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
+import { githubRefFromString, githubShortRefFromString, normalizePypiName, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, PypiInfo, RepoRef } from "../types.js";
 
 const MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
@@ -23,8 +13,7 @@ interface RegistryEntry {
 
 function registryError(registry: string, { status, ...rest }: HttpResponse): Error {
   const message = `${registry} HTTP ${status}`;
-  if (isRateLimitResponse({ status, ...rest }))
-    return new HttpStatusError(status, "rate-limit", message);
+  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
   if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
   return new Error(message);
 }
@@ -37,12 +26,7 @@ export async function lookupMcpRegistry(
   onStale?: (fetchedAt: number) => void,
 ): Promise<McpRegistryInfo> {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response, stale, fetchedAt } = await http.get(
-    url,
-    { Accept: "application/json" },
-    DAY,
-    signal,
-  );
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status !== 200) throw registryError("MCP registry", response);
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
@@ -93,12 +77,7 @@ export async function lookupNpm(
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
   const fetchMeta = async (suffix = "") => {
-    const { response, stale, fetchedAt } = await http.get(
-      `https://registry.npmjs.org/${path}${suffix}`,
-      { Accept: "application/json" },
-      DAY / 4,
-      signal,
-    );
+    const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
     return response;
   };
@@ -202,12 +181,7 @@ export async function lookupPypi(
 ): Promise<PypiInfo | null> {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(
-    url,
-    { Accept: "application/json" },
-    DAY / 4,
-    signal,
-  );
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);

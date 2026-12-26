@@ -45,12 +45,7 @@ function stubChecker(verdicts: Record<string, Partial<CheckResult>> = {}) {
     const verdict: Verdict = over.verdict ?? "no-lure-signals";
     return {
       target: raw,
-      repo:
-        over.repo !== undefined
-          ? over.repo
-          : raw.startsWith("npm:")
-            ? `owner/${raw.slice(4)}`
-            : raw,
+      repo: over.repo !== undefined ? over.repo : raw.startsWith("npm:") ? `owner/${raw.slice(4)}` : raw,
       ...(raw.startsWith("npm:") ? { npmPackage: raw.slice(4) } : {}),
       verdict,
       score: over.score ?? (verdict === "high" ? 100 : verdict === "review" ? 40 : 0),
@@ -79,18 +74,10 @@ describe("discoverLocalSources", () => {
 
     // macOS user configs
     writeNested(home, ".claude.json", '{"mcpServers":{}}');
-    writeNested(
-      home,
-      "Library/Application Support/Claude/claude_desktop_config.json",
-      '{"mcpServers":{}}',
-    );
+    writeNested(home, "Library/Application Support/Claude/claude_desktop_config.json", '{"mcpServers":{}}');
     writeNested(home, ".cursor/mcp.json", '{"mcpServers":{}}');
     writeNested(home, "Library/Application Support/Code/User/mcp.json", '{"servers":{}}');
-    writeNested(
-      home,
-      ".codex/config.toml",
-      '[mcp_servers.demo]\ncommand = "npx"\nargs = ["-y", "demo-mcp"]\n',
-    );
+    writeNested(home, ".codex/config.toml", '[mcp_servers.demo]\ncommand = "npx"\nargs = ["-y", "demo-mcp"]\n');
     writeNested(home, ".codeium/windsurf/mcp_config.json", '{"mcpServers":{}}');
     writeNested(home, ".gemini/settings.json", '{"mcpServers":{}}');
     writeNested(home, ".claude/skills/my-skill/SKILL.md", "---\nname: my-skill\n---\n");
@@ -99,19 +86,9 @@ describe("discoverLocalSources", () => {
     writeNested(cwd, ".mcp.json", '{"mcpServers":{}}');
     writeNested(cwd, ".cursor/mcp.json", '{"mcpServers":{}}');
     writeNested(cwd, ".vscode/mcp.json", '{"servers":{}}');
-    writeNested(
-      cwd,
-      "skills/proj-skill/.git/config",
-      '[remote "origin"]\n  url = https://github.com/acme/proj-skill.git\n',
-    );
+    writeNested(cwd, "skills/proj-skill/.git/config", '[remote "origin"]\n  url = https://github.com/acme/proj-skill.git\n');
 
-    const macAll = discoverLocalSources({
-      scope: "all",
-      cwd,
-      homeDir: home,
-      platform: "darwin",
-      env: {},
-    });
+    const macAll = discoverLocalSources({ scope: "all", cwd, homeDir: home, platform: "darwin", env: {} });
     expect(macAll.map((s) => s.agent)).toEqual(
       expect.arrayContaining([
         "Claude Code",
@@ -127,23 +104,11 @@ describe("discoverLocalSources", () => {
     expect(macAll.some((s) => s.path.endsWith("my-skill") && s.kind === "skill-dir")).toBe(true);
     expect(macAll.some((s) => s.path.endsWith("proj-skill") && s.kind === "skill-dir")).toBe(true);
 
-    const projectOnly = discoverLocalSources({
-      scope: "project",
-      cwd,
-      homeDir: home,
-      platform: "darwin",
-      env: {},
-    });
+    const projectOnly = discoverLocalSources({ scope: "project", cwd, homeDir: home, platform: "darwin", env: {} });
     expect(projectOnly.every((s) => s.path.startsWith(cwd))).toBe(true);
     expect(projectOnly).toHaveLength(4);
 
-    const userOnly = discoverLocalSources({
-      scope: "user",
-      cwd,
-      homeDir: home,
-      platform: "darwin",
-      env: {},
-    });
+    const userOnly = discoverLocalSources({ scope: "user", cwd, homeDir: home, platform: "darwin", env: {} });
     expect(userOnly.every((s) => s.path.startsWith(home))).toBe(true);
     expect(userOnly).toHaveLength(8);
 
@@ -158,9 +123,7 @@ describe("discoverLocalSources", () => {
       platform: "linux",
       env: { XDG_CONFIG_HOME: xdg },
     });
-    expect(
-      linuxUser.some((s) => s.path === join(xdg, "Claude", "claude_desktop_config.json")),
-    ).toBe(true);
+    expect(linuxUser.some((s) => s.path === join(xdg, "Claude", "claude_desktop_config.json"))).toBe(true);
     expect(linuxUser.some((s) => s.path === join(xdg, "Code", "User", "mcp.json"))).toBe(true);
 
     // Windows APPDATA
@@ -174,9 +137,7 @@ describe("discoverLocalSources", () => {
       platform: "win32",
       env: { APPDATA: appData },
     });
-    expect(
-      winUser.some((s) => s.path === join(appData, "Claude", "claude_desktop_config.json")),
-    ).toBe(true);
+    expect(winUser.some((s) => s.path === join(appData, "Claude", "claude_desktop_config.json"))).toBe(true);
     expect(winUser.some((s) => s.path === join(appData, "Code", "User", "mcp.json"))).toBe(true);
   });
 });
@@ -279,16 +240,8 @@ url = "https://github.com/acme/codex-mcp"
     );
 
     // Project skill dir with .git/config and local-only skill
-    writeNested(
-      cwd,
-      "skills/git-skill/.git/config",
-      '[remote "origin"]\n url = https://github.com/acme/git-skill.git\n',
-    );
-    writeNested(
-      cwd,
-      "skills/local-skill/SKILL.md",
-      "---\nname: local-only-skill\n---\nNo external installs.\n",
-    );
+    writeNested(cwd, "skills/git-skill/.git/config", '[remote "origin"]\n url = https://github.com/acme/git-skill.git\n');
+    writeNested(cwd, "skills/local-skill/SKILL.md", "---\nname: local-only-skill\n---\nNo external installs.\n");
 
     const { checker, calls, getMaxInFlight } = stubChecker({
       "npm:shared-mcp-server": { verdict: "review", score: 45 },
@@ -375,13 +328,7 @@ MY_SECRET = "${secrets[2]}"
       requestedHeaders.push(headers);
       return { status: 404, headers: {}, body: "{}" };
     };
-    const checker = new Checker({
-      transport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
 
     const report = await scanLocalConfigs(checker, { paths: [mcpJson, codexToml] });
     const serialized = JSON.stringify(report);
@@ -403,9 +350,7 @@ MY_SECRET = "${secrets[2]}"
     const badToml = writeNested(dir, "bad.toml", "[mcp_servers.broken\ncommand = 'npx'");
     const { checker } = stubChecker();
 
-    await expect(
-      scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] }),
-    ).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] })).rejects.toThrow(ScanPathError);
     await expect(scanLocalConfigs(checker, { paths: [badJson] })).rejects.toThrow(ScanPathError);
     await expect(scanLocalConfigs(checker, { paths: [badToml] })).rejects.toThrow(ScanPathError);
 
@@ -419,13 +364,7 @@ MY_SECRET = "${secrets[2]}"
     });
     expect(report.summary.targets).toBe(0);
     expect(report.summary.worstVerdict).toBeNull();
-    expect(report.unreadable).toEqual([
-      {
-        source: join(badAutoDir, ".mcp.json"),
-        agent: "Claude Code",
-        error: "syntax error at line 1",
-      },
-    ]);
+    expect(report.unreadable).toEqual([{ source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" }]);
     expect(report.summary.unreadable).toBe(1);
     expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
     expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
@@ -433,17 +372,10 @@ MY_SECRET = "${secrets[2]}"
 
   it("does not quote a file it cannot parse", async () => {
     const dir = makeTempDir("lurecheck-quote-");
-    const files = {
-      ".env": "API_KEY=sk-live-SECRET\n",
-      "key.json": "hunter2-SECRET",
-      "a.json": '{"a":"sk-SECRET"x}',
-      "a.toml": 'k = "sk-SECRET" x',
-    };
+    const files = { ".env": "API_KEY=sk-live-SECRET\n", "key.json": "hunter2-SECRET", "a.json": '{"a":"sk-SECRET"x}', "a.toml": 'k = "sk-SECRET" x' };
     const { checker } = stubChecker();
     for (const [name, content] of Object.entries(files)) {
-      const err = await scanLocalConfigs(checker, {
-        paths: [writeNested(dir, name, content)],
-      }).catch((e: unknown) => e);
+      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch((e: unknown) => e);
       expect(err, name).toBeInstanceOf(ScanPathError);
       expect((err as Error).message, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
     }
@@ -481,18 +413,8 @@ args = [
 `,
     );
     const { checker, calls } = stubChecker();
-    const report = await scanLocalConfigs(checker, {
-      paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")],
-    });
-    expect(new Set(calls)).toEqual(
-      new Set([
-        "npm:jsonc-mcp",
-        "npm:win-mcp",
-        "npm:wincmd-mcp",
-        "npm:dotted-mcp",
-        "npm:inline-mcp",
-      ]),
-    );
+    const report = await scanLocalConfigs(checker, { paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")] });
+    expect(new Set(calls)).toEqual(new Set(["npm:jsonc-mcp", "npm:win-mcp", "npm:wincmd-mcp", "npm:dotted-mcp", "npm:inline-mcp"]));
     expect(report.results.map((r) => r.name)).toContain("inline");
   });
 
@@ -521,10 +443,7 @@ args = [
     expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell"]);
     const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
     expect(reasons).toEqual({
-      docker: "unsupported-source",
-      uvWith: "unsupported-source",
-      uvLocal: "local-only",
-      node: "local-only",
+      docker: "unsupported-source", uvWith: "unsupported-source", uvLocal: "local-only", node: "local-only",
     });
     expect(formatScanReport(report, "en", false)).toContain("NOT checked");
   });
@@ -532,16 +451,8 @@ args = [
   it("cleans invisible characters out of server and skill names", async () => {
     const dir = makeTempDir("lurecheck-names-");
     const hidden = [..."obey"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
-    writeNested(
-      dir,
-      "skills/s/SKILL.md",
-      `---\nname: "nice${hidden}"\nrepository: acme/skill\n---\n`,
-    );
-    writeNested(
-      dir,
-      ".mcp.json",
-      JSON.stringify({ mcpServers: { [`srv${hidden}`]: { command: "node" } } }),
-    );
+    writeNested(dir, "skills/s/SKILL.md", `---\nname: "nice${hidden}"\nrepository: acme/skill\n---\n`);
+    writeNested(dir, ".mcp.json", JSON.stringify({ mcpServers: { [`srv${hidden}`]: { command: "node" } } }));
     const { checker } = stubChecker();
     const report = await scanLocalConfigs(checker, { paths: [dir] });
     expect(report.results[0]!.name).toBe("nice");
@@ -567,12 +478,7 @@ args = [
         score: 0,
         failureReason: "rate-limit",
         resetAt: "2026-12-25T21:00:00.000Z",
-        coverage: {
-          complete: false,
-          missing: ["meta"],
-          reason: "rate-limit",
-          resetAt: "2026-12-25T21:00:00.000Z",
-        },
+        coverage: { complete: false, missing: ["meta"], reason: "rate-limit", resetAt: "2026-12-25T21:00:00.000Z" },
       },
     });
 

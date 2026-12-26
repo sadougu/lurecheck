@@ -14,10 +14,7 @@ const API_TTL_MS = 15 * 60 * 1000;
 const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
 const GH_TOKEN_TIMEOUT_MS = 1500;
 
-function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): {
-  token: string | null;
-  skipGh: boolean;
-} {
+function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
     if (v) return { token: v, skipGh: true };
@@ -117,10 +114,7 @@ export class GitHubClient {
   private readonly waitOnSearchLimit: boolean;
   private readonly state: PoolState;
 
-  constructor(
-    opts: GitHubClientOptions = {},
-    shared?: { http: Http; state: PoolState; signal?: AbortSignal },
-  ) {
+  constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; state: PoolState; signal?: AbortSignal }) {
     this.http = shared?.http ?? new Http(opts);
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
@@ -219,19 +213,12 @@ export class GitHubClient {
 
   private recordStale(fetchedAt?: number): void {
     this.stale = true;
-    if (
-      fetchedAt !== undefined &&
-      (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)
-    ) {
+    if (fetchedAt !== undefined && (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)) {
       this.staleFetchedAt = fetchedAt;
     }
   }
 
-  private recordResponseHeaders(
-    response: HttpResponse,
-    pool: "core" | "search",
-    countCall: boolean,
-  ): "core" | "search" {
+  private recordResponseHeaders(response: HttpResponse, pool: "core" | "search", countCall: boolean): "core" | "search" {
     if (countCall) this.calls++;
     const reported = response.headers["x-ratelimit-resource"];
     const resource = reported === "core" || reported === "search" ? reported : pool;
@@ -288,13 +275,7 @@ export class GitHubClient {
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
             const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
-            if (
-              pool === "search" &&
-              this.waitOnSearchLimit &&
-              allowRetry &&
-              resetMs > 0 &&
-              resetMs < 70_000
-            ) {
+            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 70_000) {
               await sleep(resetMs + 1500, this.signal);
               this.state.limited.delete(pool);
             } else if (resetMs <= 0 && this.state.resetBy[pool]) {
@@ -348,11 +329,7 @@ export class GitHubClient {
     if (response.status === 404 || response.status === 409) return null;
     if (response.status === 599) throw new Error(response.body);
     if (response.status >= 500 && response.status < 600) {
-      throw new HttpStatusError(
-        response.status,
-        "server-error",
-        `GitHub API ${response.status} for ${path}`,
-      );
+      throw new HttpStatusError(response.status, "server-error", `GitHub API ${response.status} for ${path}`);
     }
     if (response.status >= 400) throw new Error(`GitHub API ${response.status} for ${path}`);
     return { status: response.status, body: response.body };

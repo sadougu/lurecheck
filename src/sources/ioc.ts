@@ -60,10 +60,7 @@ export class IocStore {
           store.addLines(response.body, src.attribution);
           if (stale) {
             store.stale.push(src.id);
-            if (
-              fetchedAt !== undefined &&
-              (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)
-            ) {
+            if (fetchedAt !== undefined && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
               store.staleFetchedAt = fetchedAt;
             }
           } else {
@@ -98,9 +95,7 @@ export class IocStore {
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
       const ref =
-        githubRefFromString(first) ??
-        githubShortRefFromString(first) ??
-        githubRefFromString(`https://github.com/${first}`);
+        githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }

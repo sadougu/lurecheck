@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-55F5BPC6.mjs";
+} from "./chunk-LJBSZHDE.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-NEC754WM.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-WRGGXYCL.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36750,30 +36750,9 @@ var rankCandidatesOutputShape = {
 var scanReportOutputShape = {
   scope: external_exports.string(),
   scannedAt: external_exports.string(),
-  summary: external_exports.looseObject({
-    sources: external_exports.number(),
-    targets: external_exports.number(),
-    skipped: external_exports.number(),
-    worstVerdict: verdictSchema.nullable()
-  }),
-  results: external_exports.array(
-    external_exports.object({
-      source: external_exports.string(),
-      agent: external_exports.string(),
-      kind: external_exports.string(),
-      name: external_exports.string(),
-      ...checkResultShape
-    })
-  ),
-  skipped: external_exports.array(
-    external_exports.object({
-      source: external_exports.string(),
-      agent: external_exports.string(),
-      kind: external_exports.string(),
-      name: external_exports.string(),
-      reason: external_exports.string()
-    })
-  ),
+  summary: external_exports.looseObject({ sources: external_exports.number(), targets: external_exports.number(), skipped: external_exports.number(), worstVerdict: verdictSchema.nullable() }),
+  results: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), ...checkResultShape })),
+  skipped: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })),
   unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
 };
 var MAX_COMMAND_TARGETS = 5;
@@ -36838,14 +36817,8 @@ function serializeScanReport(report, lang) {
       name: entry.name,
       ...serializeResult(entry.result, lang)
     })),
-    skipped: report.skipped.map((entry) => ({
-      ...entry,
-      source: sanitizeInlineText(entry.source, 1e3)
-    })),
-    unreadable: report.unreadable.map((entry) => ({
-      ...entry,
-      source: sanitizeInlineText(entry.source, 1e3)
-    }))
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) }))
   };
 }
 function resolveLang(lang) {
@@ -36879,9 +36852,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Check a repository, skill or MCP server before installing it",
       description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
-        target: external_exports.string().describe(
-          "owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"
-        ),
+        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: checkResultShape,
@@ -36917,12 +36888,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
-          structuredContent: {
-            results: [],
-            truncated: false,
-            totalTargets: 0,
-            uncheckedTargets: []
-          }
+          structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] }
         };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
@@ -36963,13 +36929,10 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const isEdge = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
         const scorePart = isEdge ? "" : activeLang === "zh" ? ` (\u98CE\u9669\u5206 ${r.score})` : ` (score ${r.score})`;
         const flags = [];
-        if (r.stale || r.coverage.stale)
-          flags.push(activeLang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
+        if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
         if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "\u8FC7\u671F IOC" : "stale ioc");
-        if (r.coverage.missing.includes("ioc"))
-          flags.push(activeLang === "zh" ? "\u7F3A\u5C11 IOC" : "missing ioc");
-        if (r.tokenInvalid || r.coverage.tokenInvalid)
-          flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
+        if (r.coverage.missing.includes("ioc")) flags.push(activeLang === "zh" ? "\u7F3A\u5C11 IOC" : "missing ioc");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "\uFF1A" : ": ";
         const trustSep = activeLang === "zh" ? "\uFF1B" : "; ";
@@ -36990,9 +36953,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Scan local MCP configs and installed skill directories",
       description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " + GUIDANCE,
       inputSchema: {
-        paths: external_exports.array(external_exports.string()).optional().describe(
-          "Optional config files or skill directories to scan; omit to auto-discover local agent configs"
-        ),
+        paths: external_exports.array(external_exports.string()).optional().describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
         scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
@@ -37011,11 +36972,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
           structuredContent: serializeScanReport(report, activeLang)
         };
       } catch (err) {
-        if (err instanceof ScanPathError)
-          return {
-            isError: true,
-            content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }]
-          };
+        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
         throw err;
       }
     }

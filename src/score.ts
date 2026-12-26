@@ -1,12 +1,4 @@
-import type {
-  CheckResult,
-  Coverage,
-  Evidence,
-  FailureReason,
-  RepoData,
-  ScoreBreakdown,
-  Verdict,
-} from "./types.js";
+import type { CheckResult, Coverage, Evidence, FailureReason, RepoData, ScoreBreakdown, Verdict } from "./types.js";
 
 export const HIGH_THRESHOLD = 60;
 export const REVIEW_THRESHOLD = 30;
@@ -23,15 +15,11 @@ export function emptyScoreBreakdown(): ScoreBreakdown {
 
 /** The package claims a repository that does not know it, so that repository's good name says nothing about the package. */
 function hasUnverifiedPackageLink(evidence: Evidence[]): boolean {
-  return evidence.some(
-    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH",
-  );
+  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
 }
 
 export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">): ScoreBreakdown {
-  const riskTotal = r.evidence
-    .filter((e) => e.severity === "signal")
-    .reduce((s, e) => s + e.weight, 0);
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
   const trustIgnored = hasUnverifiedPackageLink(r.evidence);
   const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
   const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
@@ -40,9 +28,7 @@ export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">)
     riskTotal,
     trustOffset,
     appliedTrustOffset,
-    ...(trustIgnored && trustOffset !== 0
-      ? { trustIgnoredReason: "unverified-package-repository" as const }
-      : {}),
+    ...(trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" as const } : {}),
     critical,
     thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
   };
@@ -96,14 +82,7 @@ export function coverageOf(data: RepoData): Coverage {
 export function decide(
   data: RepoData,
   evidence: Evidence[],
-): {
-  verdict: Verdict;
-  score: number;
-  scoreBreakdown: ScoreBreakdown;
-  risk: Evidence[];
-  trust: Evidence[];
-  coverage: Coverage;
-} {
+): { verdict: Verdict; score: number; scoreBreakdown: ScoreBreakdown; risk: Evidence[]; trust: Evidence[]; coverage: Coverage } {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
@@ -120,8 +99,7 @@ export function decide(
   else if (!data.meta) verdict = "incomplete";
   else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m)))
-    verdict = "incomplete";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
   return { verdict, score, scoreBreakdown, risk, trust, coverage };

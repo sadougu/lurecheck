@@ -132,30 +132,9 @@ const rankCandidatesOutputShape = {
 const scanReportOutputShape = {
   scope: z.string(),
   scannedAt: z.string(),
-  summary: z.looseObject({
-    sources: z.number(),
-    targets: z.number(),
-    skipped: z.number(),
-    worstVerdict: verdictSchema.nullable(),
-  }),
-  results: z.array(
-    z.object({
-      source: z.string(),
-      agent: z.string(),
-      kind: z.string(),
-      name: z.string(),
-      ...checkResultShape,
-    }),
-  ),
-  skipped: z.array(
-    z.object({
-      source: z.string(),
-      agent: z.string(),
-      kind: z.string(),
-      name: z.string(),
-      reason: z.string(),
-    }),
-  ),
+  summary: z.looseObject({ sources: z.number(), targets: z.number(), skipped: z.number(), worstVerdict: verdictSchema.nullable() }),
+  results: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape })),
+  skipped: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() })),
   unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
 };
 
@@ -175,9 +154,7 @@ function boundedData(value: unknown, depth = 0): unknown {
   if (depth >= MAX_DATA_DEPTH) return "…";
   if (Array.isArray(value)) {
     const items = value.slice(0, MAX_DATA_ITEMS).map((v) => boundedData(v, depth + 1));
-    return value.length > MAX_DATA_ITEMS
-      ? [...items, `… ${value.length - MAX_DATA_ITEMS} more`]
-      : items;
+    return value.length > MAX_DATA_ITEMS ? [...items, `… ${value.length - MAX_DATA_ITEMS} more`] : items;
   }
   return Object.fromEntries(
     Object.entries(value)
@@ -211,9 +188,7 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...(r.error !== undefined
-      ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) }
-      : {}),
+    ...(r.error !== undefined ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) } : {}),
     ...(r.failureReason !== undefined ? { failureReason: r.failureReason } : {}),
     ...(r.resetAt !== undefined ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {}),
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
@@ -234,14 +209,8 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
       name: entry.name,
       ...serializeResult(entry.result, lang),
     })),
-    skipped: report.skipped.map((entry) => ({
-      ...entry,
-      source: sanitizeInlineText(entry.source, 1000),
-    })),
-    unreadable: report.unreadable.map((entry) => ({
-      ...entry,
-      source: sanitizeInlineText(entry.source, 1000),
-    })),
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
   };
 }
 
@@ -294,14 +263,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
         GUIDANCE,
       inputSchema: {
-        target: z
-          .string()
-          .describe(
-            "owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>",
-          ),
-        lang: langSchema
-          .optional()
-          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: checkResultShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -327,9 +290,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         GUIDANCE,
       inputSchema: {
         command: z.string().describe("The shell command you are about to run"),
-        lang: langSchema
-          .optional()
-          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: checkInstallCommandOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -346,12 +307,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
             : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
-          structuredContent: {
-            results: [],
-            truncated: false,
-            totalTargets: 0,
-            uncheckedTargets: [],
-          },
+          structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] },
         };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
@@ -385,14 +341,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "checks each and orders them from most to least trustworthy. Use it before recommending one. " +
         GUIDANCE,
       inputSchema: {
-        targets: z
-          .array(z.string())
-          .min(1)
-          .max(8)
-          .describe("Candidate repos: owner/repo, URLs or npm:<package>"),
-        lang: langSchema
-          .optional()
-          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        targets: z.array(z.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: rankCandidatesOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -402,21 +352,17 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
-        const isEdge =
-          r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const isEdge = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
         const scorePart = isEdge
           ? ""
           : activeLang === "zh"
             ? ` (风险分 ${r.score})`
             : ` (score ${r.score})`;
         const flags: string[] = [];
-        if (r.stale || r.coverage.stale)
-          flags.push(activeLang === "zh" ? "过期缓存" : "stale cache");
+        if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "过期缓存" : "stale cache");
         if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "过期 IOC" : "stale ioc");
-        if (r.coverage.missing.includes("ioc"))
-          flags.push(activeLang === "zh" ? "缺少 IOC" : "missing ioc");
-        if (r.tokenInvalid || r.coverage.tokenInvalid)
-          flags.push(activeLang === "zh" ? "令牌无效" : "invalid token");
+        if (r.coverage.missing.includes("ioc")) flags.push(activeLang === "zh" ? "缺少 IOC" : "missing ioc");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "令牌无效" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "：" : ": ";
         const trustSep = activeLang === "zh" ? "；" : "; ";
@@ -452,16 +398,12 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         paths: z
           .array(z.string())
           .optional()
-          .describe(
-            "Optional config files or skill directories to scan; omit to auto-discover local agent configs",
-          ),
+          .describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
         scope: z
           .enum(["user", "project", "all"])
           .optional()
           .describe("Discovery scope when paths is omitted (default: all)"),
-        lang: langSchema
-          .optional()
-          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -478,11 +420,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           structuredContent: serializeScanReport(report, activeLang),
         };
       } catch (err) {
-        if (err instanceof ScanPathError)
-          return {
-            isError: true,
-            content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }],
-          };
+        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
         throw err;
       }
     },

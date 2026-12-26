@@ -39,19 +39,11 @@ function fakeTransport(): { transport: Transport; urls: string[] } {
     if (url.includes("/search/")) {
       return {
         status: 403,
-        headers: {
-          "x-ratelimit-resource": "search",
-          "x-ratelimit-remaining": "0",
-          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
-        },
+        headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600) },
         body: '{"message":"API rate limit exceeded"}',
       };
     }
-    return {
-      status: 200,
-      headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "4321" },
-      body: '{"ok":true}',
-    };
+    return { status: 200, headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "4321" }, body: '{"ok":true}' };
   };
   return { transport, urls };
 }
@@ -128,15 +120,8 @@ describe("GitHubClient rate-limit pools", () => {
           body: '{"message":"You have exceeded a secondary rate limit"}',
         };
       };
-      const gh = new GitHubClient({
-        transport,
-        cacheDir: null,
-        token: null,
-        waitOnSearchLimit: true,
-      });
-      const pending = expect(gh.get("/search/repositories?q=x")).rejects.toBeInstanceOf(
-        RateLimitError,
-      );
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      const pending = expect(gh.get("/search/repositories?q=x")).rejects.toBeInstanceOf(RateLimitError);
       await vi.advanceTimersByTimeAsync(5000);
       await pending;
       // Retries at most once instead of looping until the budget runs out.
@@ -148,12 +133,7 @@ describe("GitHubClient rate-limit pools", () => {
 });
 
 describe("GitHubClient lazy async token discovery", () => {
-  const ENV_KEYS = [
-    "LURECHECK_GITHUB_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "LURECHECK_NO_GH",
-  ] as const;
+  const ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "LURECHECK_NO_GH"] as const;
   let savedEnv: Record<string, string | undefined>;
 
   beforeEach(() => {
@@ -184,12 +164,10 @@ describe("GitHubClient lazy async token discovery", () => {
 
   it("shares a single async gh lookup across concurrent forCheck views and caches the result", async () => {
     let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
-    childProcessMock.execFile.mockImplementation(
-      (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
-        finishGh = cb;
-        return {} as never;
-      },
-    );
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+      finishGh = cb;
+      return {} as never;
+    });
 
     const authHeaders: Array<string | undefined> = [];
     const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
@@ -235,21 +213,11 @@ describe("GitHubClient lazy async token discovery", () => {
     };
 
     // Error / timeout case
-    childProcessMock.execFile.mockImplementation(
-      (
-        _cmd: string,
-        _args: string[],
-        _opts: unknown,
-        cb: (err: Error | null, stdout: string, stderr: string) => void,
-      ) => {
-        const err = Object.assign(new Error("Command timed out"), {
-          killed: true,
-          signal: "SIGTERM",
-        });
-        cb(err, "", "");
-        return {} as never;
-      },
-    );
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      const err = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
+      cb(err, "", "");
+      return {} as never;
+    });
 
     const ghErr = new GitHubClient({ transport, cacheDir: null });
     expect(await ghErr.json("/repos/a/1")).toEqual({ ok: true });
@@ -261,17 +229,10 @@ describe("GitHubClient lazy async token discovery", () => {
 
     // Empty output case
     childProcessMock.execFile.mockReset();
-    childProcessMock.execFile.mockImplementation(
-      (
-        _cmd: string,
-        _args: string[],
-        _opts: unknown,
-        cb: (err: Error | null, stdout: string, stderr: string) => void,
-      ) => {
-        cb(null, "   \n", "");
-        return {} as never;
-      },
-    );
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      cb(null, "   \n", "");
+      return {} as never;
+    });
 
     const ghEmpty = new GitHubClient({ transport, cacheDir: null });
     expect(await ghEmpty.json("/repos/b/1")).toEqual({ ok: true });
@@ -313,17 +274,10 @@ describe("GitHubClient lazy async token discovery", () => {
   });
 
   it("does not trigger a second gh lookup after 401 invalidation", async () => {
-    childProcessMock.execFile.mockImplementation(
-      (
-        _cmd: string,
-        _args: string[],
-        _opts: unknown,
-        cb: (err: Error | null, stdout: string, stderr: string) => void,
-      ) => {
-        cb(null, "gho_revoked\n", "");
-        return {} as never;
-      },
-    );
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      cb(null, "gho_revoked\n", "");
+      return {} as never;
+    });
 
     const seenAuth: boolean[] = [];
     const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
@@ -347,13 +301,11 @@ describe("GitHubClient lazy async token discovery", () => {
   it("does not abort or poison the shared gh lookup when one forCheck view is aborted", async () => {
     let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
     let passedOpts: Record<string, unknown> | undefined;
-    childProcessMock.execFile.mockImplementation(
-      (_cmd: string, _args: string[], opts: Record<string, unknown>, cb: typeof finishGh) => {
-        passedOpts = opts;
-        finishGh = cb;
-        return {} as never;
-      },
-    );
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], opts: Record<string, unknown>, cb: typeof finishGh) => {
+      passedOpts = opts;
+      finishGh = cb;
+      return {} as never;
+    });
 
     const authHeaders: Array<string | undefined> = [];
     const transport: Transport = async (_url, headers, signal): Promise<HttpResponse> => {
@@ -399,20 +351,12 @@ describe("findImpersonation for organization-owned originals", () => {
         return {
           status: 200,
           headers: {},
-          body: JSON.stringify({
-            full_name: "alice/cool-tool",
-            stargazers_count: 500,
-            owner: { login: "alice" },
-          }),
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 500, owner: { login: "alice" } }),
         };
       }
       if (url.endsWith("/repos/alice/cool-tool/commits/deadbeef1234")) {
         commitAccepts.push(headers.Accept ?? "");
-        return {
-          status: 200,
-          headers: { "content-type": "application/vnd.github.sha; charset=utf-8" },
-          body: "deadbeef1234",
-        };
+        return { status: 200, headers: { "content-type": "application/vnd.github.sha; charset=utf-8" }, body: "deadbeef1234" };
       }
       return { status: 404, headers: {}, body: "{}" };
     };
@@ -437,12 +381,7 @@ describe("findImpersonation for organization-owned originals", () => {
     };
     const commits: CommitInfo[] = [
       { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
-      {
-        sha: "deadbeef1234",
-        authorLogin: "alice",
-        authorName: "Alice",
-        message: "feat: real commit",
-      },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
     ];
     const imp = await findImpersonation(gh, meta, commits);
     expect(imp).toMatchObject({
@@ -464,24 +403,13 @@ describe("findImpersonation for organization-owned originals", () => {
           status: 200,
           headers: {},
           body: JSON.stringify({
-            items: [
-              {
-                name: "github-mcp-server",
-                full_name: "github/github-mcp-server",
-                stargazers_count: 34000,
-                owner: { login: "github" },
-              },
-            ],
+            items: [{ name: "github-mcp-server", full_name: "github/github-mcp-server", stargazers_count: 34000, owner: { login: "github" } }],
           }),
         };
       }
       if (url.endsWith("/repos/github/github-mcp-server/commits/deadbeef1234")) {
         commitAccepts.push(headers.Accept ?? "");
-        return {
-          status: 200,
-          headers: { "content-type": "application/vnd.github.sha; charset=utf-8" },
-          body: "deadbeef1234",
-        };
+        return { status: 200, headers: { "content-type": "application/vnd.github.sha; charset=utf-8" }, body: "deadbeef1234" };
       }
       return { status: 404, headers: {}, body: "{}" };
     };
@@ -506,12 +434,7 @@ describe("findImpersonation for organization-owned originals", () => {
     };
     const commits: CommitInfo[] = [
       { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
-      {
-        sha: "deadbeef1234",
-        authorLogin: "alice",
-        authorName: "Alice",
-        message: "feat: real commit",
-      },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
     ];
     const imp = await findImpersonation(gh, meta, commits);
     expect(imp).toMatchObject({
@@ -523,96 +446,38 @@ describe("findImpersonation for organization-owned originals", () => {
   });
 
   it("still finds copied history behind dozens of README bumps", async () => {
-    const bumps = Array.from({ length: 90 }, (_, i) => ({
-      sha: `bump${i}`,
-      author: { login: "faker" },
-      commit: { message: "Update README.md" },
-    }));
-    const copied = Array.from({ length: 50 }, (_, i) => ({
-      sha: `real${i}`,
-      author: { login: "alice" },
-      commit: { message: "feat: real work" },
-    }));
-    const ok = (body: unknown): HttpResponse => ({
-      status: 200,
-      headers: {},
-      body: typeof body === "string" ? body : JSON.stringify(body),
-    });
+    const bumps = Array.from({ length: 90 }, (_, i) => ({ sha: `bump${i}`, author: { login: "faker" }, commit: { message: "Update README.md" } }));
+    const copied = Array.from({ length: 50 }, (_, i) => ({ sha: `real${i}`, author: { login: "alice" }, commit: { message: "feat: real work" } }));
+    const ok = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: typeof body === "string" ? body : JSON.stringify(body) });
     const transport: Transport = async (url): Promise<HttpResponse> => {
       const page = url.match(/\/repos\/faker\/cool-tool\/commits\?per_page=(\d+)$/);
       if (page) return ok([...bumps, ...copied].slice(0, Number(page[1])));
       if (url.endsWith("/repos/faker/cool-tool")) {
-        return ok({
-          full_name: "faker/cool-tool",
-          owner: { login: "faker", type: "User" },
-          name: "cool-tool",
-          stargazers_count: 3,
-          default_branch: "main",
-          created_at: "2026-11-01T00:00:00Z",
-        });
+        return ok({ full_name: "faker/cool-tool", owner: { login: "faker", type: "User" }, name: "cool-tool", stargazers_count: 3, default_branch: "main", created_at: "2026-11-01T00:00:00Z" });
       }
-      if (url.endsWith("/repos/alice/cool-tool"))
-        return ok({
-          full_name: "alice/cool-tool",
-          owner: { login: "alice" },
-          stargazers_count: 9_000,
-        });
+      if (url.endsWith("/repos/alice/cool-tool")) return ok({ full_name: "alice/cool-tool", owner: { login: "alice" }, stargazers_count: 9_000 });
       if (url.endsWith("/repos/alice/cool-tool/commits/real0")) return ok("real0");
       return { status: 404, headers: {}, body: "{}" };
     };
     const d = await collectRepo(
       { owner: "faker", repo: "cool-tool" },
-      {
-        gh: new GitHubClient({ transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now: new Date("2026-11-18T00:00:00Z"),
-      },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
     );
-    expect(d.impersonation).toMatchObject({
-      original: "alice/cool-tool",
-      method: "copied-history",
-      copiedSha: "real0",
-    });
+    expect(d.impersonation).toMatchObject({ original: "alice/cool-tool", method: "copied-history", copiedSha: "real0" });
   });
 
   it("still runs the same-name search when the commit author's repo is blocked or taken down", async () => {
     for (const status of [403, 451]) {
       const transport: Transport = async (url): Promise<HttpResponse> => {
-        if (url.endsWith("/repos/alice/cool-tool"))
-          return { status, headers: {}, body: '{"message":"Repository access blocked"}' };
+        if (url.endsWith("/repos/alice/cool-tool")) return { status, headers: {}, body: '{"message":"Repository access blocked"}' };
         if (url.includes("/search/repositories")) {
-          return {
-            status: 200,
-            headers: {},
-            body: JSON.stringify({
-              items: [
-                {
-                  name: "cool-tool",
-                  full_name: "acme/cool-tool",
-                  stargazers_count: 9_000,
-                  owner: { login: "acme" },
-                },
-              ],
-            }),
-          };
+          return { status: 200, headers: {}, body: JSON.stringify({ items: [{ name: "cool-tool", full_name: "acme/cool-tool", stargazers_count: 9_000, owner: { login: "acme" } }] }) };
         }
         return { status: 404, headers: {}, body: "{}" };
       };
-      const meta = parseMeta({
-        full_name: "faker/cool-tool",
-        owner: { login: "faker" },
-        name: "cool-tool",
-        stargazers_count: 3,
-      });
-      const commits: CommitInfo[] = [
-        { sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "feat: x" },
-      ];
-      const imp = await findImpersonation(
-        new GitHubClient({ transport, cacheDir: null, token: null }),
-        meta,
-        commits,
-      );
+      const meta = parseMeta({ full_name: "faker/cool-tool", owner: { login: "faker" }, name: "cool-tool", stargazers_count: 3 });
+      const commits: CommitInfo[] = [{ sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "feat: x" }];
+      const imp = await findImpersonation(new GitHubClient({ transport, cacheDir: null, token: null }), meta, commits);
       expect(imp).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
     }
   });
@@ -679,18 +544,11 @@ describe("collectRepo API call efficiency & canonical IOC matching", () => {
       }
       if (url.includes("/readme")) return { status: 200, headers: {}, body: "# app" };
       if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/git/trees/"))
-        return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
       if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
       if (url.includes("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/users/"))
-        return {
-          status: 200,
-          headers: {},
-          body: '{"login":"canonical-org","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
-        };
-      if (url.includes("/search/repositories"))
-        return { status: 200, headers: {}, body: '{"items":[]}' };
+      if (url.includes("/users/")) return { status: 200, headers: {}, body: '{"login":"canonical-org","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
       return { status: 404, headers: {}, body: "{}" };
     };
     return { transport, urls };
@@ -700,116 +558,45 @@ describe("collectRepo API call efficiency & canonical IOC matching", () => {
     const now = new Date("2026-11-18T00:00:00Z");
 
     const lowStars = repoTransport({ stargazers_count: 50, created_at: "2026-11-01T00:00:00Z" });
-    const d1 = await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: lowStars.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    const d1 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: lowStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(d1.missing).toEqual([]);
     expect(lowStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
 
     const oldRepo = repoTransport({ stargazers_count: 5000, created_at: "2024-01-01T00:00:00Z" });
-    const d2 = await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: oldRepo.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    const d2 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: oldRepo.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(d2.missing).toEqual([]);
     expect(oldRepo.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
 
-    const recentBurst = repoTransport({
-      stargazers_count: 500,
-      created_at: "2026-10-15T00:00:00Z",
-    });
-    const d3 = await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: recentBurst.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    const recentBurst = repoTransport({ stargazers_count: 500, created_at: "2026-10-15T00:00:00Z" });
+    const d3 = await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: recentBurst.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(d3.missing).toEqual([]);
     expect(d3.starHistoryComplete).toBe(true);
     expect(recentBurst.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
 
     // Exact thresholds: stars === 100 vs 99, age === 203 days (2026-04-29) vs 204 days (2026-04-28).
     const atMinStars = repoTransport({ stargazers_count: 100, created_at: "2026-10-15T00:00:00Z" });
-    await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: atMinStars.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: atMinStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(atMinStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
 
-    const belowMinStars = repoTransport({
-      stargazers_count: 99,
-      created_at: "2026-10-15T00:00:00Z",
-    });
-    await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: belowMinStars.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    const belowMinStars = repoTransport({ stargazers_count: 99, created_at: "2026-10-15T00:00:00Z" });
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: belowMinStars.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(belowMinStars.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
 
     const atMaxAge = repoTransport({ stargazers_count: 500, created_at: "2026-04-29T00:00:00Z" });
-    await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: atMaxAge.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: atMaxAge.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(atMaxAge.urls.some((u) => u.includes("/stargazers/history"))).toBe(true);
 
     const overMaxAge = repoTransport({ stargazers_count: 500, created_at: "2026-04-28T00:00:00Z" });
-    await collectRepo(
-      { owner: "canonical-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport: overMaxAge.transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-        now,
-      },
-    );
+    await collectRepo({ owner: "canonical-org", repo: "app" }, { gh: new GitHubClient({ transport: overMaxAge.transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now });
     expect(overMaxAge.urls.some((u) => u.includes("/stargazers/history"))).toBe(false);
   });
 
   it("checks the IOC store against the canonical repo name after a GitHub redirect", async () => {
-    const { transport, urls } = repoTransport({
-      full_name: "canonical-org/app",
-      owner: { login: "canonical-org", type: "User" },
-      name: "app",
-    });
+    const { transport, urls } = repoTransport({ full_name: "canonical-org/app", owner: { login: "canonical-org", type: "User" }, name: "app" });
     const ioc = IocStore.fromList(["canonical-org/app"], "test-feed");
     const d = await collectRepo(
       { owner: "old-org", repo: "app" },
-      {
-        gh: new GitHubClient({ transport, cacheDir: null, token: null }),
-        ioc,
-        skipRegistry: true,
-        now: new Date("2026-11-18T00:00:00Z"),
-      },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
     );
     expect(d.ioc).toEqual({ source: "test-feed" });
     expect(urls).toContain("https://api.github.com/repos/canonical-org/app/commits?per_page=100");
@@ -828,27 +615,15 @@ describe("Http disk cache", () => {
         return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
       };
       const http = new Http({ transport, cacheDir: dir });
-      const r1 = await http.get(
-        "https://api.github.com/repos/org/priv",
-        { Accept: "application/json" },
-        60_000,
-      );
+      const r1 = await http.get("https://api.github.com/repos/org/priv", { Accept: "application/json" }, 60_000);
       expect(r1.response.status).toBe(404);
       // Authenticated request must NOT receive the cached anonymous 404.
-      const r2 = await http.get(
-        "https://api.github.com/repos/org/priv",
-        { Accept: "application/json", Authorization: "Bearer tok" },
-        60_000,
-      );
+      const r2 = await http.get("https://api.github.com/repos/org/priv", { Accept: "application/json", Authorization: "Bearer tok" }, 60_000);
       expect(r2.response.status).toBe(200);
       expect(r2.fromNetwork).toBe(true);
       // Even with LURECHECK_CACHE_TTL_MS set, ttlMs=0 forces revalidation.
       process.env.LURECHECK_CACHE_TTL_MS = "99999999";
-      const r3 = await http.get(
-        "https://api.github.com/repos/org/priv",
-        { Accept: "application/json", Authorization: "Bearer tok" },
-        0,
-      );
+      const r3 = await http.get("https://api.github.com/repos/org/priv", { Accept: "application/json", Authorization: "Bearer tok" }, 0);
       expect(r3.fromNetwork).toBe(true);
       expect(calls).toBe(3);
     } finally {
@@ -861,16 +636,8 @@ describe("Http disk cache", () => {
   it("enforces bounded stale-if-error fallback and keeps ttlMs=0 strict (update-ioc)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-http-"));
     try {
-      const okTransport: Transport = async () => ({
-        status: 200,
-        headers: {},
-        body: "malicious/repo\n",
-      });
-      const httpWarm = new Http({
-        transport: okTransport,
-        cacheDir: dir,
-        maxStaleMs: 60 * 60 * 1000,
-      });
+      const okTransport: Transport = async () => ({ status: 200, headers: {}, body: "malicious/repo\n" });
+      const httpWarm = new Http({ transport: okTransport, cacheDir: dir, maxStaleMs: 60 * 60 * 1000 });
       const r1 = await httpWarm.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000);
       expect(r1.fromNetwork).toBe(true);
       expect(r1.stale).toBe(false);
@@ -888,34 +655,22 @@ describe("Http disk cache", () => {
       const downTransport: Transport = async () => {
         throw new TypeError("fetch failed");
       };
-      const httpDown = new Http({
-        transport: downTransport,
-        cacheDir: dir,
-        maxStaleMs: 60 * 60 * 1000,
-      });
+      const httpDown = new Http({ transport: downTransport, cacheDir: dir, maxStaleMs: 60 * 60 * 1000 });
 
       // With ttlMs > 0, bounded stale cache is returned with original fetchedAt.
-      const rStale = await httpDown.get(
-        "https://example.com/ioc.csv",
-        { Accept: "text/plain" },
-        1000,
-      );
+      const rStale = await httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000);
       expect(rStale.fromNetwork).toBe(false);
       expect(rStale.stale).toBe(true);
       expect(rStale.fetchedAt).toBe(thirtyMinAgo);
       expect(rStale.response.body).toBe("malicious/repo\n");
 
       // With ttlMs === 0 (like update-ioc), stale fallback is strictly disabled!
-      await expect(
-        httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 0),
-      ).rejects.toThrow("fetch failed");
+      await expect(httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 0)).rejects.toThrow("fetch failed");
 
       // If stale entry exceeds maxStaleMs, do NOT serve stale cache.
       entry.fetchedAt = Date.now() - 2 * 60 * 60 * 1000;
       writeFileSync(cacheFile, JSON.stringify(entry));
-      await expect(
-        httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000),
-      ).rejects.toThrow("fetch failed");
+      await expect(httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000)).rejects.toThrow("fetch failed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -932,11 +687,7 @@ describe("Http disk cache", () => {
         }
         return {
           status: 403,
-          headers: {
-            "x-ratelimit-resource": "core",
-            "x-ratelimit-remaining": "0",
-            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
-          },
+          headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600) },
           body: '{"message":"API rate limit exceeded"}',
         };
       };
@@ -961,39 +712,16 @@ describe("Http disk cache", () => {
   });
 
   it("preserves HTTP 403 forbidden, 451 legal-unavailable, 5xx server-error, and timeout causes", async () => {
-    const statusTransport =
-      (status: number): Transport =>
-      async () => ({ status, headers: {}, body: "{}" });
-    const gh403 = new GitHubClient({
-      transport: statusTransport(403),
-      cacheDir: null,
-      token: null,
-    });
-    await expect(gh403.get("/repos/a/b")).rejects.toMatchObject({
-      status: 403,
-      reason: "forbidden",
-    });
+    const statusTransport = (status: number): Transport => async () => ({ status, headers: {}, body: "{}" });
+    const gh403 = new GitHubClient({ transport: statusTransport(403), cacheDir: null, token: null });
+    await expect(gh403.get("/repos/a/b")).rejects.toMatchObject({ status: 403, reason: "forbidden" });
     await expect(gh403.get("/repos/a/b")).rejects.toBeInstanceOf(HttpStatusError);
 
-    const gh451 = new GitHubClient({
-      transport: statusTransport(451),
-      cacheDir: null,
-      token: null,
-    });
-    await expect(gh451.get("/repos/a/b")).rejects.toMatchObject({
-      status: 451,
-      reason: "legal-unavailable",
-    });
+    const gh451 = new GitHubClient({ transport: statusTransport(451), cacheDir: null, token: null });
+    await expect(gh451.get("/repos/a/b")).rejects.toMatchObject({ status: 451, reason: "legal-unavailable" });
 
-    const gh503 = new GitHubClient({
-      transport: statusTransport(503),
-      cacheDir: null,
-      token: null,
-    });
-    await expect(gh503.get("/repos/a/b")).rejects.toMatchObject({
-      status: 503,
-      reason: "server-error",
-    });
+    const gh503 = new GitHubClient({ transport: statusTransport(503), cacheDir: null, token: null });
+    await expect(gh503.get("/repos/a/b")).rejects.toMatchObject({ status: 503, reason: "server-error" });
 
     const timeoutTransport: Transport = async () => {
       const err = new Error("The operation was aborted due to timeout");
@@ -1002,11 +730,7 @@ describe("Http disk cache", () => {
     };
     const d = await collectRepo(
       { owner: "a", repo: "b" },
-      {
-        gh: new GitHubClient({ transport: timeoutTransport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-      },
+      { gh: new GitHubClient({ transport: timeoutTransport, cacheDir: null, token: null }), ioc: null, skipRegistry: true },
     );
     expect(d.notFound).toBe(false);
     expect(d.failures).toEqual([{ collector: "meta", reason: "timeout" }]);
@@ -1034,12 +758,7 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
   it("overlaps IOC loading with lookupNpm, overlaps lookupMcpRegistry with repo fetches, and starts findImpersonation right after commits settle", async () => {
     const timeline: Record<string, { start: number; end: number }> = {};
     const t0 = performance.now();
-    const record = async <T>(
-      key: string,
-      delayMs: number,
-      signal: AbortSignal | undefined,
-      value: T,
-    ): Promise<T> => {
+    const record = async <T>(key: string, delayMs: number, signal: AbortSignal | undefined, value: T): Promise<T> => {
       const start = performance.now() - t0;
       await sleep(delayMs, signal);
       const end = performance.now() - t0;
@@ -1103,28 +822,17 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
               sha: "abc123",
               author: { login: "alice" },
               committer: { login: "alice" },
-              commit: {
-                author: { name: "Alice", date: "2026-11-01T00:00:00Z" },
-                message: "feat: server",
-              },
+              commit: { author: { name: "Alice", date: "2026-11-01T00:00:00Z" }, message: "feat: server" },
             },
           ]),
         });
       }
       if (url.endsWith("/repos/github/github-mcp-server/readme")) {
         // Deliberately slower than commits so we can verify impersonation starts before readme settles.
-        return record("readme", 110, signal, {
-          status: 200,
-          headers: {},
-          body: "# GitHub MCP Server\nRun `npx github-mcp-server`",
-        });
+        return record("readme", 110, signal, { status: 200, headers: {}, body: "# GitHub MCP Server\nRun `npx github-mcp-server`" });
       }
       if (url.includes("/git/trees/")) {
-        return record("tree", 50, signal, {
-          status: 200,
-          headers: {},
-          body: '{"truncated":false,"tree":[{"path":"go.mod","type":"blob","size":100}]}',
-        });
+        return record("tree", 50, signal, { status: 200, headers: {}, body: '{"truncated":false,"tree":[{"path":"go.mod","type":"blob","size":100}]}' });
       }
       if (url.includes("/releases?")) {
         return record("releases", 50, signal, { status: 200, headers: {}, body: "[]" });
@@ -1133,14 +841,7 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
         return record("owner", 50, signal, {
           status: 200,
           headers: {},
-          body: JSON.stringify({
-            login: "github",
-            type: "Organization",
-            created_at: "2008-05-11T00:00:00Z",
-            followers: 10000,
-            public_repos: 500,
-            is_verified: true,
-          }),
+          body: JSON.stringify({ login: "github", type: "Organization", created_at: "2008-05-11T00:00:00Z", followers: 10000, public_repos: 500, is_verified: true }),
         });
       }
       if (url.includes("registry.modelcontextprotocol.io")) {
@@ -1148,33 +849,17 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
           status: 200,
           headers: {},
           body: JSON.stringify({
-            servers: [
-              {
-                server: {
-                  name: "com.github/github-mcp-server",
-                  repository: { url: "https://github.com/github/github-mcp-server" },
-                },
-              },
-            ],
+            servers: [{ server: { name: "com.github/github-mcp-server", repository: { url: "https://github.com/github/github-mcp-server" } } }],
           }),
         });
       }
       if (url.endsWith("/repos/alice/github-mcp-server")) {
-        return record("impersonation", 40, signal, {
-          status: 404,
-          headers: {},
-          body: '{"message":"Not Found"}',
-        });
+        return record("impersonation", 40, signal, { status: 404, headers: {}, body: '{"message":"Not Found"}' });
       }
       return { status: 404, headers: {}, body: "{}" };
     };
 
-    const checker = new Checker({
-      transport,
-      cacheDir: null,
-      token: null,
-      now: () => new Date("2026-11-18T00:00:00Z"),
-    });
+    const checker = new Checker({ transport, cacheDir: null, token: null, now: () => new Date("2026-11-18T00:00:00Z") });
     const res = await checker.check("npm:github-mcp-server");
 
     expect(res.verdict).toBe("no-lure-signals");
@@ -1193,10 +878,7 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
 
   it("applies async IOC promises to canonical redirects and early-return notFound/meta-error paths", async () => {
     const delayedIoc = new Promise<IocStore>((resolve) => {
-      setTimeout(
-        () => resolve(IocStore.fromList(["canonical-org/app", "deleted-org/lure"], "async-feed")),
-        25,
-      );
+      setTimeout(() => resolve(IocStore.fromList(["canonical-org/app", "deleted-org/lure"], "async-feed")), 25);
     });
 
     const notFoundTransport: Transport = async (): Promise<HttpResponse> => ({
@@ -1206,11 +888,7 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     });
     const dNotFound = await collectRepo(
       { owner: "deleted-org", repo: "lure" },
-      {
-        gh: new GitHubClient({ transport: notFoundTransport, cacheDir: null, token: null }),
-        ioc: delayedIoc,
-        skipRegistry: true,
-      },
+      { gh: new GitHubClient({ transport: notFoundTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
     );
     expect(dNotFound.notFound).toBe(true);
     expect(dNotFound.ioc).toEqual({ source: "async-feed" });
@@ -1222,11 +900,7 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     });
     const dMetaErr = await collectRepo(
       { owner: "deleted-org", repo: "lure" },
-      {
-        gh: new GitHubClient({ transport: errorTransport, cacheDir: null, token: null }),
-        ioc: delayedIoc,
-        skipRegistry: true,
-      },
+      { gh: new GitHubClient({ transport: errorTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
     );
     expect(dMetaErr.missing).toContain("meta");
     expect(dMetaErr.ioc).toEqual({ source: "async-feed" });
@@ -1273,9 +947,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     return ts;
   }
 
-  function cleanRepoTransport(
-    iocHandler: (url: string, signal?: AbortSignal) => Promise<HttpResponse>,
-  ): Transport {
+  function cleanRepoTransport(iocHandler: (url: string, signal?: AbortSignal) => Promise<HttpResponse>): Transport {
     return async (url, _headers, signal): Promise<HttpResponse> => {
       if (url.includes("raw.githubusercontent.com/island-io/")) {
         return iocHandler(url, signal);
@@ -1308,18 +980,12 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
       }
       if (url.includes("/readme")) return { status: 200, headers: {}, body: "# demo" };
       if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/git/trees/"))
-        return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
       if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
       if (url.includes("/users/")) {
-        return {
-          status: 200,
-          headers: {},
-          body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}',
-        };
+        return { status: 200, headers: {}, body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}' };
       }
-      if (url.includes("/search/repositories"))
-        return { status: 200, headers: {}, body: '{"items":[]}' };
+      if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
       return { status: 404, headers: {}, body: "{}" };
     };
   }
@@ -1331,13 +997,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
         transport: async () => ({ status: 200, headers: {}, body: "evil/lure\n" }),
         cacheDir: dir,
       });
-      const r1 = await okHttp.get(
-        IOC_URL,
-        { Accept: "text/plain" },
-        24 * 60 * 60 * 1000,
-        undefined,
-        { staleIfError: true },
-      );
+      const r1 = await okHttp.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
       expect(r1.response.status).toBe(200);
       expect(r1.stale).toBe(false);
 
@@ -1351,13 +1011,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
         },
         cacheDir: dir,
       });
-      const rNet = await netErrHttp.get(
-        IOC_URL,
-        { Accept: "text/plain" },
-        24 * 60 * 60 * 1000,
-        undefined,
-        { staleIfError: true },
-      );
+      const rNet = await netErrHttp.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
       expect(rNet.stale).toBe(true);
       expect(rNet.fromNetwork).toBe(false);
       expect(rNet.fetchedAt).toBe(oldTs);
@@ -1368,24 +1022,14 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
         transport: async () => ({ status: 404, headers: {}, body: "Not Found" }),
         cacheDir: dir,
       });
-      const r404 = await http404.get(
-        IOC_URL,
-        { Accept: "text/plain" },
-        24 * 60 * 60 * 1000,
-        undefined,
-        { staleIfError: true },
-      );
+      const r404 = await http404.get(IOC_URL, { Accept: "text/plain" }, 24 * 60 * 60 * 1000, undefined, { staleIfError: true });
       expect(r404.stale).toBe(true);
       expect(r404.response.status).toBe(200);
       expect(r404.response.body).toBe("evil/lure\n");
 
       // ttlMs === 0 stays strict even with staleIfError: true.
-      await expect(
-        netErrHttp.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, { staleIfError: true }),
-      ).rejects.toThrow("fetch failed");
-      const rStrict404 = await http404.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, {
-        staleIfError: true,
-      });
+      await expect(netErrHttp.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, { staleIfError: true })).rejects.toThrow("fetch failed");
+      const rStrict404 = await http404.get(IOC_URL, { Accept: "text/plain" }, 0, undefined, { staleIfError: true });
       expect(rStrict404.response.status).toBe(404);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1397,11 +1041,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     try {
       const sources = [{ id: "test-ioc", url: IOC_URL, attribution: "Test IOC Feed" }];
       const warmHttp = new Http({
-        transport: async () => ({
-          status: 200,
-          headers: {},
-          body: "repository,zip_sha256\nevil/lure,abc\n",
-        }),
+        transport: async () => ({ status: 200, headers: {}, body: "repository,zip_sha256\nevil/lure,abc\n" }),
         cacheDir: dir,
       });
       const fresh = await IocStore.load(warmHttp, { sources });
@@ -1477,25 +1117,14 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     });
 
     // IOC enabled, no cache, fetch fails -> missing: ["ioc"], complete: false, verdict stays no-lure-signals (exit 0).
-    const checkerEnabled = new Checker({
-      transport: failingIocTransport,
-      cacheDir: null,
-      token: null,
-      skipRegistry: true,
-    });
+    const checkerEnabled = new Checker({ transport: failingIocTransport, cacheDir: null, token: null, skipRegistry: true });
     const resMissing = await checkerEnabled.check("acme/clean");
     expect(resMissing.verdict).toBe("no-lure-signals");
     expect(resMissing.coverage.complete).toBe(false);
     expect(resMissing.coverage.missing).toEqual(["ioc"]);
 
     // IOC explicitly disabled (ioc: null / --no-ioc / LURECHECK_NO_IOC=1) -> missing does NOT include ioc.
-    const checkerDisabled = new Checker({
-      transport: failingIocTransport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const checkerDisabled = new Checker({ transport: failingIocTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
     const resDisabled = await checkerDisabled.check("acme/clean");
     expect(resDisabled.verdict).toBe("no-lure-signals");
     expect(resDisabled.coverage.complete).toBe(true);
@@ -1575,12 +1204,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
         headers: {},
         body: "repository,zip_sha256\nevil/lure,abc\n",
       }));
-      const warmChecker = new Checker({
-        transport: warmTransport,
-        cacheDir: dir,
-        token: null,
-        skipRegistry: true,
-      });
+      const warmChecker = new Checker({ transport: warmTransport, cacheDir: dir, token: null, skipRegistry: true });
       expect((await warmChecker.check("evil/lure")).verdict).toBe("known-malicious");
 
       // Expire cache beyond 24h TTL.
@@ -1591,12 +1215,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
         headers: {},
         body: "Service Unavailable",
       }));
-      const offlineChecker = new Checker({
-        transport: outageTransport,
-        cacheDir: dir,
-        token: null,
-        skipRegistry: true,
-      });
+      const offlineChecker = new Checker({ transport: outageTransport, cacheDir: dir, token: null, skipRegistry: true });
 
       const evilRes = await offlineChecker.check("evil/lure");
       expect(evilRes.verdict).toBe("known-malicious");
@@ -1641,9 +1260,7 @@ describe("response body and README size caps", () => {
   });
 
   it("rejects an oversized body that must arrive whole instead of cutting it", async () => {
-    await expect(
-      readResponseBody(new Response('{"a":"' + "x".repeat(5000) + '"}'), 1000, true),
-    ).rejects.toThrow("exceeds 1000 bytes");
+    await expect(readResponseBody(new Response('{"a":"' + "x".repeat(5000) + '"}'), 1000, true)).rejects.toThrow("exceeds 1000 bytes");
     expect(await readResponseBody(new Response('{"a":1}'), 1000, true)).toBe('{"a":1}');
   });
 
@@ -1675,25 +1292,15 @@ describe("response body and README size caps", () => {
         return { status: 200, headers: {}, body: oversizedReadme };
       }
       if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/git/trees/"))
-        return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
       if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/users/"))
-        return {
-          status: 200,
-          headers: {},
-          body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
-        };
+      if (url.includes("/users/")) return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
       return { status: 404, headers: {}, body: "{}" };
     };
 
     const d = await collectRepo(
       { owner: "a", repo: "big" },
-      {
-        gh: new GitHubClient({ transport, cacheDir: null, token: null }),
-        ioc: null,
-        skipRegistry: true,
-      },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true },
     );
     expect(seenReadmeCap).toBe(MAX_README_BYTES);
     expect(d.missing).toEqual([]);
@@ -1726,11 +1333,7 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
       await new Promise((r) => setTimeout(r, 15));
       expect(transportCalls).toBe(1);
 
-      release({
-        status: 200,
-        headers: { etag: '"v1"' },
-        body: '{"full_name":"thedotmack/claude-mem"}',
-      });
+      release({ status: 200, headers: { etag: '"v1"' }, body: '{"full_name":"thedotmack/claude-mem"}' });
       const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
 
       expect(transportCalls).toBe(1);
@@ -1776,11 +1379,9 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
             }),
           };
         }
-        if (url.endsWith("/repos/thedotmack/claude-mem/readme"))
-          return { status: 200, headers: {}, body: "# claude-mem" };
+        if (url.endsWith("/repos/thedotmack/claude-mem/readme")) return { status: 200, headers: {}, body: "# claude-mem" };
         if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-        if (url.includes("/git/trees/"))
-          return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
         if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
         if (url.endsWith("/users/thedotmack")) {
           return {
@@ -1846,11 +1447,7 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
 
       // Warm memory hits stay isolated by auth state.
       const anonWarm = await http.get(url, { Accept: "application/json" }, 60_000);
-      const authWarm = await http.get(
-        url,
-        { Accept: "application/json", Authorization: "Bearer secret" },
-        60_000,
-      );
+      const authWarm = await http.get(url, { Accept: "application/json", Authorization: "Bearer secret" }, 60_000);
       expect(calls).toBe(2);
       expect(anonWarm.response.body).toBe('{"scope":"anon"}');
       expect(authWarm.response.body).toBe('{"scope":"authed"}');
@@ -1920,9 +1517,7 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     // Joining with an already-aborted signal rejects immediately without aborting upstream.
     const acPre = new AbortController();
     acPre.abort();
-    await expect(
-      http.get(url, { Accept: "application/json" }, 60_000, acPre.signal),
-    ).rejects.toThrow();
+    await expect(http.get(url, { Accept: "application/json" }, 60_000, acPre.signal)).rejects.toThrow();
     expect(upstreamAborted).toBe(0);
 
     ac1.abort();
@@ -1969,12 +1564,7 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     };
 
     // Entry-count LRU bound = 2.
-    const httpEntries = new Http({
-      transport,
-      cacheDir: null,
-      memoryCacheMaxEntries: 2,
-      memoryCacheMaxBytes: 1024 * 1024,
-    });
+    const httpEntries = new Http({ transport, cacheDir: null, memoryCacheMaxEntries: 2, memoryCacheMaxBytes: 1024 * 1024 });
     await httpEntries.get("https://example.com/a", {}, 60_000);
     await httpEntries.get("https://example.com/b", {}, 60_000);
     // Touch /a so /b becomes least-recently-used.
@@ -1985,20 +1575,11 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     await httpEntries.get("https://example.com/c", {}, 60_000);
     await httpEntries.get("https://example.com/a", {}, 60_000);
     await httpEntries.get("https://example.com/c", {}, 60_000);
-    expect(fetched).toEqual([
-      "https://example.com/a",
-      "https://example.com/b",
-      "https://example.com/c",
-    ]);
+    expect(fetched).toEqual(["https://example.com/a", "https://example.com/b", "https://example.com/c"]);
 
     // /b was evicted so it must hit transport again.
     await httpEntries.get("https://example.com/b", {}, 60_000);
-    expect(fetched).toEqual([
-      "https://example.com/a",
-      "https://example.com/b",
-      "https://example.com/c",
-      "https://example.com/b",
-    ]);
+    expect(fetched).toEqual(["https://example.com/a", "https://example.com/b", "https://example.com/c", "https://example.com/b"]);
 
     // Byte-size LRU bound: each entry is ~130 bytes (100-byte body + URL), cap at 200 bytes -> holds at most 1 entry.
     const byteFetched: string[] = [];
@@ -2009,23 +1590,14 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
       }
       return { status: 200, headers: {}, body: "a".repeat(100) };
     };
-    const httpBytes = new Http({
-      transport: byteTransport,
-      cacheDir: null,
-      memoryCacheMaxEntries: 10,
-      memoryCacheMaxBytes: 200,
-    });
+    const httpBytes = new Http({ transport: byteTransport, cacheDir: null, memoryCacheMaxEntries: 10, memoryCacheMaxBytes: 200 });
     await httpBytes.get("https://example.com/1", {}, 60_000);
     await httpBytes.get("https://example.com/1", {}, 60_000); // memory hit
     expect(byteFetched).toEqual(["https://example.com/1"]);
 
     await httpBytes.get("https://example.com/2", {}, 60_000); // evicts /1 due to byte cap
     await httpBytes.get("https://example.com/1", {}, 60_000); // evicted -> misses memory
-    expect(byteFetched).toEqual([
-      "https://example.com/1",
-      "https://example.com/2",
-      "https://example.com/1",
-    ]);
+    expect(byteFetched).toEqual(["https://example.com/1", "https://example.com/2", "https://example.com/1"]);
 
     // Entry exceeding memoryCacheMaxBytes is never stored in memory cache.
     await httpBytes.get("https://example.com/huge", {}, 60_000);

@@ -13,7 +13,7 @@ import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanReport, ScanScope } from "./types.js";
+import type { Lang, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.5";
@@ -35,16 +35,7 @@ interface Flags {
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 
 function parseFlags(args: string[]): Flags {
-  const f: Flags = {
-    json: false,
-    lang: null,
-    langError: null,
-    noIoc: false,
-    scope: null,
-    help: false,
-    unknown: [],
-    positional: [],
-  };
+  const f: Flags = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -105,13 +96,7 @@ async function cmdCheck(flags: Flags): Promise<number> {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      cliLangError(
-        "check",
-        flags.langError.kind === "missing" ? null : flags.langError.value,
-        lang,
-      ),
-    );
+    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
@@ -123,23 +108,16 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({
-    ...checkerOptionsFromEnv(),
-    ...(flags.noIoc ? { ioc: null } : {}),
-  });
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
 
   if (flags.json || !process.stdout.isTTY) {
-    process.stdout.write(
-      `${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`,
-    );
+    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);
   } else {
     const color = !process.env.NO_COLOR;
     process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}\n`);
   }
-  const worst = results.reduce((w, r) =>
-    VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w,
-  );
+  const worst = results.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w));
   return EXIT_CODES[worst.verdict];
 }
 
@@ -152,9 +130,7 @@ async function cmdScan(flags: Flags): Promise<number> {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang),
-    );
+    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
@@ -170,11 +146,8 @@ async function cmdScan(flags: Flags): Promise<number> {
     scope = flags.scope as ScanScope;
   }
 
-  const checker = new Checker({
-    ...checkerOptionsFromEnv(),
-    ...(flags.noIoc ? { ioc: null } : {}),
-  });
-  let report: ScanReport;
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  let report;
   try {
     report = await scanLocalConfigs(checker, {
       paths: flags.positional.length > 0 ? flags.positional : undefined,
@@ -231,9 +204,7 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
   }
   const store = await IocStore.load(http);
   const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(
-    `IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`,
-  );
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
 }

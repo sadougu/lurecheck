@@ -77,9 +77,7 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
     const msg = typeof e.message === "string" ? e.message : "";
     const code = typeof e.code === "string" ? e.code : "";
     const causeCode =
-      e.cause &&
-      typeof e.cause === "object" &&
-      typeof (e.cause as { code?: unknown }).code === "string"
+      e.cause && typeof e.cause === "object" && typeof (e.cause as { code?: unknown }).code === "string"
         ? (e.cause as { code: string }).code
         : "";
 
@@ -107,15 +105,7 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
   return { reason: "network" };
 }
 
-const KEPT_HEADERS = [
-  "etag",
-  "x-ratelimit-remaining",
-  "x-ratelimit-reset",
-  "x-ratelimit-resource",
-  "retry-after",
-  "content-type",
-  "link",
-];
+const KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
 
 function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -136,11 +126,7 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
  * Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached.
  * With `whole`, a body over the cap throws: half a JSON document must not be parsed or cached.
  */
-export async function readResponseBody(
-  res: Response,
-  maxBytes = DEFAULT_MAX_BODY_BYTES,
-  whole = false,
-): Promise<string> {
+export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false): Promise<string> {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {});
     return "";
@@ -189,11 +175,7 @@ export async function readResponseBody(
 }
 
 export const fetchTransport: Transport = async (url, headers, signal, opts) => {
-  const res = await fetch(url, {
-    headers,
-    signal: combinedSignal(10_000, signal),
-    redirect: "follow",
-  });
+  const res = await fetch(url, { headers, signal: combinedSignal(10_000, signal), redirect: "follow" });
   const out: Record<string, string> = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
@@ -358,9 +340,7 @@ export class Http {
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
-    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS
-      ? Number(process.env.LURECHECK_MAX_STALE_MS)
-      : Number.NaN;
+    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs =
       opts.maxStaleMs !== undefined
         ? opts.maxStaleMs
@@ -393,16 +373,10 @@ export class Http {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       try {
         const entry = JSON.parse(await readFile(file, "utf8")) as CacheEntry;
-        return {
-          response: { status: entry.status, headers: entry.headers, body: entry.body },
-          fromNetwork: false,
-        };
+        return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-          return {
-            response: { status: 599, headers: {}, body: `no fixture for ${url}` },
-            fromNetwork: false,
-          };
+          return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
         }
         throw err;
       }
@@ -411,20 +385,13 @@ export class Http {
     const cacheKey = cacheKeyFor(url, accept, authed);
     // LURECHECK_CACHE_TTL_MS lets an evaluation re-score cached responses without touching the network.
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
-    const envTtl = process.env.LURECHECK_CACHE_TTL_MS
-      ? Number(process.env.LURECHECK_CACHE_TTL_MS)
-      : Number.NaN;
+    const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
 
     const memCached = this.memoryCache.get(cacheKey);
     if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
-      return {
-        response: memCached,
-        fromNetwork: false,
-        stale: false,
-        fetchedAt: memCached.fetchedAt,
-      };
+      return { response: memCached, fromNetwork: false, stale: false, fetchedAt: memCached.fetchedAt };
     }
 
     // Coalesce with an already-running network request for the same cache key (skip for forced ttlMs === 0).
@@ -437,8 +404,7 @@ export class Http {
 
     // The memory copy is out of date. Another process (a hook, `update-ioc`) may have refreshed the file since.
     const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
-    const cached =
-      onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
     if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
@@ -450,8 +416,7 @@ export class Http {
       ? ttlMs > 0 &&
         cached !== null &&
         cached.status === 200 &&
-        (opts.maxStaleMs === undefined ||
-          (opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs))
+        (opts.maxStaleMs === undefined || (opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs))
       : ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
 
     if (opts?.beforeNetwork) {
@@ -485,16 +450,7 @@ export class Http {
         waiters: 0,
         settled: false,
       };
-      entry.promise = this.fetchAndCache(
-        url,
-        accept,
-        cacheKey,
-        reqHeaders,
-        cached,
-        staleEligible,
-        controller.signal,
-        opts,
-      ).finally(() => {
+      entry.promise = this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, controller.signal, opts).finally(() => {
         entry.settled = true;
         if (this.inFlight.get(cacheKey) === entry) {
           this.inFlight.delete(cacheKey);
@@ -509,16 +465,7 @@ export class Http {
       return this.awaitInFlight(cacheKey, entry, signal, true);
     }
 
-    return this.fetchAndCache(
-      url,
-      accept,
-      cacheKey,
-      reqHeaders,
-      cached,
-      staleEligible,
-      signal,
-      opts,
-    );
+    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts);
   }
 
   private awaitInFlight(
@@ -600,34 +547,20 @@ export class Http {
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
 
-    if (
-      staleEligible &&
-      cached &&
-      (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))
-    ) {
+    if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
 
     const fetchedAt = Date.now();
-    const entry: CacheEntry = {
-      url,
-      accept,
-      status: res.status,
-      headers: res.headers,
-      body: res.body,
-      fetchedAt,
-    };
+    const entry: CacheEntry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) {
       this.memoryCache.set(cacheKey, entry);
       await this.writeCache(cacheKey, entry);
     }
     if (this.recordDir) {
       await mkdir(this.recordDir, { recursive: true });
-      await writeFile(
-        join(this.recordDir, fixtureName(url, accept)),
-        JSON.stringify(entry, null, 1),
-      );
+      await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }

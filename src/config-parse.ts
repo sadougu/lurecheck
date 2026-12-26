@@ -47,16 +47,7 @@ export function parseJsonConfig(content: string): unknown {
 
 type TomlTable = { [key: string]: unknown };
 
-const TOML_ESCAPES: Record<string, string> = {
-  b: "\b",
-  t: "\t",
-  n: "\n",
-  f: "\f",
-  r: "\r",
-  e: "\x1b",
-  '"': '"',
-  "\\": "\\",
-};
+const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
 const TOML_MAX_DEPTH = 50;
 
 /** Reads TOML tables, dotted keys, strings, arrays and inline tables. Numbers, dates and booleans stay raw text. */
@@ -74,10 +65,8 @@ class TomlReader {
         this.expect("]]");
         const parent = this.descend(root, path.slice(0, -1));
         const name = path[path.length - 1]!;
-        if (!Array.isArray(parent[name])) parent[name] = [];
-        const list = parent[name] as unknown[];
-        table = Object.create(null);
-        list.push(table);
+        const list = (Array.isArray(parent[name]) ? parent[name] : (parent[name] = [])) as unknown[];
+        list.push((table = Object.create(null)));
       } else if (this.take("[")) {
         const path = this.key();
         this.expect("]");
@@ -210,9 +199,7 @@ class TomlReader {
     const known = TOML_ESCAPES[c];
     if (known !== undefined) return known;
     if (c === "u" || c === "U") {
-      const len = c === "u" ? 4 : 8;
-      const hex = this.s.slice(this.i, this.i + len);
-      this.i += len;
+      const hex = this.s.slice(this.i, (this.i += c === "u" ? 4 : 8));
       const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
       if (code > 0x10ffff) this.fail();
       return String.fromCodePoint(code);

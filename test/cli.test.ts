@@ -62,14 +62,7 @@ describe("cli", () => {
       return true;
     });
 
-    const targets = [
-      "org/repo-1",
-      "org/repo-2",
-      "org/repo-3",
-      "org/repo-4",
-      "org/repo-5",
-      "org/repo-6",
-    ];
+    const targets = ["org/repo-1", "org/repo-2", "org/repo-3", "org/repo-4", "org/repo-5", "org/repo-6"];
     const delays = new Map<string, number>([
       ["org/repo-1", 70],
       ["org/repo-2", 20],
@@ -234,9 +227,7 @@ describe("cli", () => {
     process.env.LURECHECK_CACHE_DIR = cacheDir;
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
     try {
       const code = await main(["update-ioc"]);
       expect(code).toBe(1);

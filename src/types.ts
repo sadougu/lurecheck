@@ -19,7 +19,13 @@ export interface Evidence {
 }
 
 export type Verdict =
-  "known-malicious" | "high" | "review" | "no-lure-signals" | "incomplete" | "not-found" | "error";
+  | "known-malicious"
+  | "high"
+  | "review"
+  | "no-lure-signals"
+  | "incomplete"
+  | "not-found"
+  | "error";
 
 export interface RepoRef {
   owner: string;

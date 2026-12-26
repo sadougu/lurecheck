@@ -9,8 +9,7 @@ describe("parseJsonConfig", () => {
   });
 
   it("still rejects broken JSON", () => {
-    for (const bad of ["", "{", '{"a" 1}', "[1,,2]", '{"a":1}}', "/* open"])
-      expect(() => parseJsonConfig(bad), bad).toThrow(ConfigSyntaxError);
+    for (const bad of ["", "{", '{"a" 1}', "[1,,2]", '{"a":1}}', "/* open"]) expect(() => parseJsonConfig(bad), bad).toThrow(ConfigSyntaxError);
   });
 });
 
@@ -40,30 +39,14 @@ y = "z"
     ).toEqual({
       a: { b: { "c d": 'x\té"' } },
       n: "1_000",
-      t: {
-        lit: "C:\\dir",
-        multi: "one two",
-        raw: "it's # fine",
-        arr: ["]", ["}"], { k: "v" }],
-        sub: { x: "true" },
-      },
+      t: { lit: "C:\\dir", multi: "one two", raw: "it's # fine", arr: ["]", ["}"], { k: "v" }], sub: { x: "true" } },
       list: [{ i: "1" }, { i: "2", in: { y: "z" } }],
     });
   });
 
   it("rejects broken TOML with a line number and does not overflow on deep nesting", () => {
     expect(() => parseTomlConfig('a = "x"\nb = "open\n')).toThrow("line 2");
-    for (const bad of [
-      "a",
-      "a =",
-      "[a",
-      "a = [1",
-      "a = {b = 1",
-      'a = "x" y',
-      "= 1",
-      'a = "\\q"',
-      "a = 1\na.b = 2",
-    ]) {
+    for (const bad of ["a", "a =", "[a", "a = [1", "a = {b = 1", 'a = "x" y', "= 1", 'a = "\\q"', "a = 1\na.b = 2"]) {
       expect(() => parseTomlConfig(bad), bad).toThrow(ConfigSyntaxError);
     }
     expect(() => parseTomlConfig(`a = ${"[".repeat(100_000)}`)).toThrow(ConfigSyntaxError);

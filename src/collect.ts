@@ -62,10 +62,7 @@ export function parseStarHistory(weeks: Json[]): DailyStars[] {
     const start = Number(w.week);
     const days: number[] = Array.isArray(w.days) ? w.days : [];
     days.forEach((count, i) => {
-      out.push({
-        date: new Date((start + i * 86400) * 1000).toISOString().slice(0, 10),
-        count: Number(count) || 0,
-      });
+      out.push({ date: new Date((start + i * 86400) * 1000).toISOString().slice(0, 10), count: Number(count) || 0 });
     });
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));
@@ -93,17 +90,12 @@ export function parseReleases(list: Json[]): ReleaseInfo[] {
 export function parseTree(j: Json): TreeInfo {
   return {
     truncated: Boolean(j.truncated),
-    files: (j.tree ?? [])
-      .filter((t: Json) => t.type === "blob")
-      .map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
+    files: (j.tree ?? []).filter((t: Json) => t.type === "blob").map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
   };
 }
 
 function isBot(login: string): boolean {
-  return (
-    /\[bot\]$/i.test(login) ||
-    ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase())
-  );
+  return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
 }
 
 /** A blocked (403) or taken-down (451) candidate cannot be compared: treat it as absent so the remaining probes still run. */
@@ -111,11 +103,7 @@ async function nullIfBlocked<T>(probe: Promise<T | null>): Promise<T | null> {
   try {
     return await probe;
   } catch (err) {
-    if (
-      err instanceof HttpStatusError &&
-      (err.reason === "forbidden" || err.reason === "legal-unavailable")
-    )
-      return null;
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable")) return null;
     throw err;
   }
 }
@@ -137,19 +125,11 @@ export async function findImpersonation(
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
-  const foreign = commits?.find(
-    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin),
-  );
+  const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
   if (foreign?.authorLogin) {
     const orig = await nullIfBlocked(gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`));
-    if (
-      orig &&
-      String(orig.full_name).toLowerCase() !== self &&
-      (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)
-    ) {
-      const commit = await nullIfBlocked(
-        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"),
-      );
+    if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
+      const commit = await nullIfBlocked(gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"));
       if (commit) {
         return {
           original: orig.full_name,
@@ -175,10 +155,7 @@ export async function findImpersonation(
       // Organization-owned originals have human commit authors, so step 1 misses them; verify the foreign commit SHA here.
       if (foreign) {
         try {
-          const commit = await gh.get(
-            `/repos/${hit.full_name}/commits/${foreign.sha}`,
-            "application/vnd.github.sha",
-          );
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
           if (commit) {
             return {
               original: hit.full_name,
@@ -278,8 +255,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       reason: classified.reason,
       ...(classified.status !== undefined ? { status: classified.status } : {}),
     });
-    if (err instanceof RateLimitError || classified.reason === "rate-limit")
-      data.rateLimited = true;
+    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
   };
 
   let metaJson: Json | null;
@@ -299,13 +275,10 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   data.meta = meta;
   const canonicalRef: RepoRef = { owner: meta.owner, repo: meta.name };
   const base = `/repos/${meta.fullName}`;
-  const ownerPath =
-    meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+  const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
 
   const createdMs = Date.parse(meta.createdAt);
-  const ageDays = Number.isFinite(createdMs)
-    ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000
-    : Number.NaN;
+  const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000 : Number.NaN;
   // starBurst only fires when total stars >= 100 and the 30-week history covers repo creation (<= 203 days).
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
   const needsMcpRegistry =
@@ -326,8 +299,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
-      const raw =
-        (await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES)) ?? "";
+      const raw = (await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES)) ?? "";
       data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
@@ -371,12 +343,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     ...(needsMcpRegistry
       ? [
           runTask("mcpRegistry", async () => {
-            data.mcpRegistry = await lookupMcpRegistry(
-              gh.http,
-              canonicalRef,
-              gh.signal,
-              recordExtraStale,
-            );
+            data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
           }),
         ]
       : []),

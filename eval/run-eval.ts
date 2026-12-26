@@ -57,11 +57,7 @@ async function sample(): Promise<void> {
   // --exclude <samples.json>: keep a held-out set disjoint from a sample the rules were tuned on.
   const excludeFile = arg("exclude");
   const excluded = new Set<string>(
-    excludeFile
-      ? (JSON.parse(readFileSync(excludeFile, "utf8")) as { samples: Sample[] }).samples.map((s) =>
-          s.target.toLowerCase(),
-        )
-      : [],
+    excludeFile ? (JSON.parse(readFileSync(excludeFile, "utf8")) as { samples: Sample[] }).samples.map((s) => s.target.toLowerCase()) : [],
   );
   const seed = Number(arg("seed", "42"));
   const out = arg("out", "eval/samples.json")!;
@@ -72,23 +68,16 @@ async function sample(): Promise<void> {
   ];
   mkdirSync("eval", { recursive: true });
   writeFileSync(out, JSON.stringify({ nLures, seed, samples }, null, 1));
-  console.log(
-    `wrote ${out}: ${samples.length} candidates (${nLures} live lures wanted, ${legit.length} legit, ${excluded.size} excluded)`,
-  );
+  console.log(`wrote ${out}: ${samples.length} candidates (${nLures} live lures wanted, ${legit.length} legit, ${excluded.size} excluded)`);
 }
 
 async function run(): Promise<void> {
   if (!discoverToken() && !process.argv.includes("--allow-unauth")) {
-    console.error(
-      "The eval needs a GitHub token (GITHUB_TOKEN or `gh auth login`); 60 requests/hour is not enough.",
-    );
+    console.error("The eval needs a GitHub token (GITHUB_TOKEN or `gh auth login`); 60 requests/hour is not enough.");
     process.exit(1);
   }
   const file = arg("samples", "eval/samples.json")!;
-  const { nLures, samples } = JSON.parse(readFileSync(file, "utf8")) as {
-    nLures: number;
-    samples: Sample[];
-  };
+  const { nLures, samples } = JSON.parse(readFileSync(file, "utf8")) as { nLures: number; samples: Sample[] };
   const checker = new Checker({ ioc: null, budget: 20, waitOnSearchLimit: true });
   const rows: { sample: Sample; result: CheckResult }[] = [];
   mkdirSync("eval/results", { recursive: true });
@@ -101,29 +90,19 @@ async function run(): Promise<void> {
   let lures = 0;
   let turn = 0;
   while ((lures < nLures && lureQ.length) || legitQ.length) {
-    const takeLure =
-      lures < nLures && lureQ.length > 0 && (turn++ % 2 === 0 || legitQ.length === 0);
+    const takeLure = lures < nLures && lureQ.length > 0 && (turn++ % 2 === 0 || legitQ.length === 0);
     const s = takeLure ? lureQ.shift()! : legitQ.shift();
     if (!s) break;
     // Wait for the hourly reset rather than recording checks starved of quota.
     const resetAt = checker.gh.coreResetAt;
-    if (
-      checker.gh.remaining !== null &&
-      checker.gh.remaining < 40 &&
-      resetAt &&
-      resetAt - Date.now() < 65 * 60_000
-    ) {
-      process.stderr.write(
-        `waiting for GitHub quota reset at ${new Date(resetAt).toLocaleTimeString()}\n`,
-      );
+    if (checker.gh.remaining !== null && checker.gh.remaining < 40 && resetAt && resetAt - Date.now() < 65 * 60_000) {
+      process.stderr.write(`waiting for GitHub quota reset at ${new Date(resetAt).toLocaleTimeString()}\n`);
       await new Promise((r) => setTimeout(r, Math.max(0, resetAt - Date.now()) + 5000));
       checker.gh.resetLimits();
     }
     const result = await checker.check(s.target);
     if (checker.gh.rateLimited) {
-      process.stderr.write(
-        `stopping: GitHub quota exhausted (remaining ${checker.gh.remaining})\n`,
-      );
+      process.stderr.write(`stopping: GitHub quota exhausted (remaining ${checker.gh.remaining})\n`);
       break;
     }
     if (result.verdict === "not-found") continue;
@@ -135,8 +114,7 @@ async function run(): Promise<void> {
     );
   }
   const pick = (label: Sample["label"]) => rows.filter((r) => r.sample.label === label);
-  const rate = (xs: typeof rows, f: (r: CheckResult) => boolean) =>
-    xs.length ? (100 * xs.filter((x) => f(x.result)).length) / xs.length : 0;
+  const rate = (xs: typeof rows, f: (r: CheckResult) => boolean) => (xs.length ? (100 * xs.filter((x) => f(x.result)).length) / xs.length : 0);
   const L = pick("lure");
   const G = pick("legit");
   const flagged = (r: CheckResult) => r.verdict === "high" || r.verdict === "review";
@@ -145,9 +123,7 @@ async function run(): Promise<void> {
   console.log(`recall, high or review:   ${rate(L, flagged).toFixed(1)}%`);
   console.log(`false positives, high:    ${rate(G, (r) => r.verdict === "high").toFixed(1)}%`);
   console.log(`false positives, review+: ${rate(G, flagged).toFixed(1)}%`);
-  console.log(
-    `incomplete:               ${rate(rows, (r) => r.verdict === "incomplete").toFixed(1)}%`,
-  );
+  console.log(`incomplete:               ${rate(rows, (r) => r.verdict === "incomplete").toFixed(1)}%`);
   const ruleCounts = new Map<string, { lure: number; legit: number }>();
   for (const { sample: s, result } of rows) {
     for (const e of [...result.evidence, ...result.trust]) {
@@ -157,13 +133,9 @@ async function run(): Promise<void> {
     }
   }
   console.log("\nrule hits (lure / legit):");
-  for (const [id, c] of [...ruleCounts].sort((a, b) => b[1].lure - a[1].lure))
-    console.log(`  ${id.padEnd(30)} ${c.lure} / ${c.legit}`);
+  for (const [id, c] of [...ruleCounts].sort((a, b) => b[1].lure - a[1].lure)) console.log(`  ${id.padEnd(30)} ${c.lure} / ${c.legit}`);
   mkdirSync("eval/results", { recursive: true });
-  writeFileSync(
-    `eval/results/${new Date().toISOString().slice(0, 10)}.json`,
-    JSON.stringify(rows, null, 1),
-  );
+  writeFileSync(`eval/results/${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(rows, null, 1));
 }
 
 const cmd = process.argv[2];

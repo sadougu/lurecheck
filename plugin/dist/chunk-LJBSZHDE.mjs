@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-NEC754WM.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -25,16 +25,10 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-WRGGXYCL.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/scan.ts
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync
-} from "fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, extname, join, resolve } from "path";
 
@@ -81,16 +75,7 @@ function parseJsonConfig(content) {
     }
   }
 }
-var TOML_ESCAPES = {
-  b: "\b",
-  t: "	",
-  n: "\n",
-  f: "\f",
-  r: "\r",
-  e: "\x1B",
-  '"': '"',
-  "\\": "\\"
-};
+var TOML_ESCAPES = { b: "\b", t: "	", n: "\n", f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
 var TOML_MAX_DEPTH = 50;
 var TomlReader = class {
   constructor(s) {
@@ -107,10 +92,8 @@ var TomlReader = class {
         this.expect("]]");
         const parent = this.descend(root, path.slice(0, -1));
         const name = path[path.length - 1];
-        if (!Array.isArray(parent[name])) parent[name] = [];
-        const list = parent[name];
-        table = /* @__PURE__ */ Object.create(null);
-        list.push(table);
+        const list = Array.isArray(parent[name]) ? parent[name] : parent[name] = [];
+        list.push(table = /* @__PURE__ */ Object.create(null));
       } else if (this.take("[")) {
         const path = this.key();
         this.expect("]");
@@ -231,9 +214,7 @@ var TomlReader = class {
     const known = TOML_ESCAPES[c];
     if (known !== void 0) return known;
     if (c === "u" || c === "U") {
-      const len = c === "u" ? 4 : 8;
-      const hex = this.s.slice(this.i, this.i + len);
-      this.i += len;
+      const hex = this.s.slice(this.i, this.i += c === "u" ? 4 : 8);
       const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
       if (code > 1114111) this.fail();
       return String.fromCodePoint(code);
@@ -268,30 +249,18 @@ function userCandidates(home, platform, env) {
     { path: join(home, ".claude", "mcp.json"), agent: "Claude Code", kind: "mcp-config" },
     { path: join(home, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
     // Claude Desktop
-    {
-      path: join(cfgBase, "Claude", "claude_desktop_config.json"),
-      agent: "Claude Desktop",
-      kind: "mcp-config"
-    },
+    { path: join(cfgBase, "Claude", "claude_desktop_config.json"), agent: "Claude Desktop", kind: "mcp-config" },
     // Cursor
     { path: join(home, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
     { path: join(home, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
     // VS Code (Stable & Insiders)
     { path: join(cfgBase, "Code", "User", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    {
-      path: join(cfgBase, "Code - Insiders", "User", "mcp.json"),
-      agent: "VS Code Insiders",
-      kind: "mcp-config"
-    },
+    { path: join(cfgBase, "Code - Insiders", "User", "mcp.json"), agent: "VS Code Insiders", kind: "mcp-config" },
     // Codex
     { path: join(codexHome, "config.toml"), agent: "Codex", kind: "mcp-config" },
     { path: join(codexHome, "skills"), agent: "Codex", kind: "skills-root" },
     // Windsurf
-    {
-      path: join(home, ".codeium", "windsurf", "mcp_config.json"),
-      agent: "Windsurf",
-      kind: "mcp-config"
-    },
+    { path: join(home, ".codeium", "windsurf", "mcp_config.json"), agent: "Windsurf", kind: "mcp-config" },
     { path: join(home, ".codeium", "windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
     // Gemini CLI
     { path: join(home, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
@@ -438,8 +407,7 @@ function inferAgentFromPath(filePath) {
   if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
   if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
   if (lower.includes("/.cursor/")) return "Cursor";
-  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/"))
-    return "VS Code";
+  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/")) return "VS Code";
   if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
   if (lower.includes("windsurf")) return "Windsurf";
   if (lower.includes("/.gemini/")) return "Gemini CLI";
@@ -529,28 +497,15 @@ function collectServerMap(map, source, out, namePrefix = "") {
     const spec = pickSafeServerSpec(raw);
     const fullName = sanitizeInlineText(namePrefix ? `${namePrefix}:${name}` : name);
     if (!spec) {
-      out.push({
-        source,
-        kind: "mcp-server",
-        name: fullName,
-        targets: [],
-        skipReason: "local-only"
-      });
+      out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
     }
     const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    out.push({
-      source,
-      kind: "mcp-server",
-      name: fullName,
-      targets,
-      ...skipReason ? { skipReason } : {}
-    });
+    out.push({ source, kind: "mcp-server", name: fullName, targets, ...skipReason ? { skipReason } : {} });
   }
 }
 function parseMcpConfig(parsed, source) {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new ScanPathError("expected an object at the top level");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
   const root = parsed;
   const items = [];
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
@@ -564,8 +519,7 @@ function parseMcpConfig(parsed, source) {
     for (const [projPath, projVal] of Object.entries(root.projects)) {
       if (projVal && typeof projVal === "object" && !Array.isArray(projVal)) {
         const projServers = projVal.mcpServers;
-        if (projServers)
-          collectServerMap(projServers, source, items, basename(projPath) || projPath);
+        if (projServers) collectServerMap(projServers, source, items, basename(projPath) || projPath);
       }
     }
   }
@@ -819,16 +773,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 var VERSION = "0.1.5";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
-  const f = {
-    json: false,
-    lang: null,
-    langError: null,
-    noIoc: false,
-    scope: null,
-    help: false,
-    unknown: [],
-    positional: []
-  };
+  const f = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -888,13 +833,7 @@ async function cmdCheck(flags) {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      cliLangError(
-        "check",
-        flags.langError.kind === "missing" ? null : flags.langError.value,
-        lang
-      )
-    );
+    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
@@ -906,24 +845,17 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({
-    ...checkerOptionsFromEnv(),
-    ...flags.noIoc ? { ioc: null } : {}
-  });
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
-    process.stdout.write(
-      `${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
-`
-    );
+    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
+`);
   } else {
     const color = !process.env.NO_COLOR;
     process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
 `);
   }
-  const worst = results.reduce(
-    (w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w
-  );
+  const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
   return EXIT_CODES[worst.verdict];
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
@@ -934,9 +866,7 @@ async function cmdScan(flags) {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang)
-    );
+    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
@@ -951,10 +881,7 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
-  const checker = new Checker({
-    ...checkerOptionsFromEnv(),
-    ...flags.noIoc ? { ioc: null } : {}
-  });
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
   let report;
   try {
     report = await scanLocalConfigs(checker, {
@@ -1011,9 +938,7 @@ async function cmdUpdateIoc(args) {
   }
   const store = await IocStore.load(http);
   const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(
-    `IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`
-  );
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -1027,11 +952,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-N25W2MAH.mjs");
+      const { runHook } = await import("./hook-EOYQ6VJ5.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-J3S63QNM.mjs");
+      const { runMcpServer } = await import("./mcp-USCENR54.mjs");
       await runMcpServer();
       return -1;
     }

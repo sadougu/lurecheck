@@ -21,10 +21,7 @@ function ageCacheFiles(cacheDir: string, ageMs: number): number {
 }
 
 function makeRepoTransport(overrides?: {
-  onUrl?: (
-    url: string,
-    headers: Record<string, string>,
-  ) => HttpResponse | Promise<HttpResponse> | null;
+  onUrl?: (url: string, headers: Record<string, string>) => HttpResponse | Promise<HttpResponse> | null;
 }) {
   let networkCalls = 0;
   const transport: Transport = async (url, headers): Promise<HttpResponse> => {
@@ -60,8 +57,7 @@ function makeRepoTransport(overrides?: {
     }
     if (url.includes("/readme")) return { status: 200, headers: {}, body: "# demo" };
     if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-    if (url.includes("/git/trees/"))
-      return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+    if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
     if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
     if (url.includes("/users/acme")) {
       return {
@@ -70,8 +66,7 @@ function makeRepoTransport(overrides?: {
         body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}',
       };
     }
-    if (url.includes("/search/repositories"))
-      return { status: 200, headers: {}, body: '{"items":[]}' };
+    if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
     return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
   };
   return {
@@ -93,12 +88,7 @@ describe("formatResult diagnostics and bilingual hints", () => {
     score: 0,
     evidence: [],
     trust: [],
-    coverage: {
-      complete: false,
-      missing: ["meta"],
-      reason: "rate-limit",
-      resetAt: "2026-12-25T21:00:00.000Z",
-    },
+    coverage: { complete: false, missing: ["meta"], reason: "rate-limit", resetAt: "2026-12-25T21:00:00.000Z" },
     failureReason: "rate-limit",
     resetAt: "2026-12-25T21:00:00.000Z",
     apiCalls: 1,
@@ -271,13 +261,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-e2e-"));
     try {
       const mock = makeRepoTransport();
-      const checker = new Checker({
-        transport: mock.transport,
-        cacheDir: dir,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-      });
+      const checker = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
       const first = await checker.check("acme/demo");
       expect(first.verdict).toBe("no-lure-signals");
       expect(first.apiCalls).toBeGreaterThan(0);
@@ -297,13 +281,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         }
         throw new Error(`Unexpected network call for ${url}`);
       };
-      const limitedChecker = new Checker({
-        transport: limitTransport,
-        cacheDir: dir,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-      });
+      const limitedChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
       const limited = await limitedChecker.check("other/limit");
       expect(limited.verdict).toBe("incomplete");
       expect(limited.failureReason).toBe("rate-limit");
@@ -317,14 +295,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       expect(cachedUnderLimit.stale).toBeUndefined();
 
       // And with budget: 0: zero network calls!
-      const zeroBudgetChecker = new Checker({
-        transport: limitTransport,
-        cacheDir: dir,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-        budget: 0,
-      });
+      const zeroBudgetChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true, budget: 0 });
       const cachedZeroBudget = await zeroBudgetChecker.check("acme/demo");
       expect(cachedZeroBudget.verdict).toBe("no-lure-signals");
       expect(cachedZeroBudget.apiCalls).toBe(0);
@@ -339,10 +310,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         name: "403 rate-limit",
         transport: async () => ({
           status: 403,
-          headers: {
-            "x-ratelimit-remaining": "0",
-            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800),
-          },
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) },
           body: '{"message":"API rate limit exceeded"}',
         }),
       },
@@ -370,25 +338,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-"));
       try {
         const mock = makeRepoTransport();
-        const warm = new Checker({
-          transport: mock.transport,
-          cacheDir: dir,
-          token: null,
-          ioc: null,
-          skipRegistry: true,
-        });
+        const warm = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
         expect((await warm.check("acme/demo")).verdict).toBe("no-lure-signals");
 
         // Age cache to 2 hours (expired past 15m TTL, within 24h maxStaleMs).
         ageCacheFiles(dir, 2 * 60 * 60 * 1000);
 
-        const checker = new Checker({
-          transport: sc.transport,
-          cacheDir: dir,
-          token: null,
-          ioc: null,
-          skipRegistry: true,
-        });
+        const checker = new Checker({ transport: sc.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
         const r = await checker.check("acme/demo");
         // Expired data cannot clear a repository.
         expect(r.verdict, sc.name).toBe("incomplete");
@@ -411,20 +367,9 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       throw new TypeError("fetch failed");
     };
     const zip = "https://raw.githubusercontent.com/acme/demo/main/app.zip";
-    const cases: {
-      readme?: string;
-      missing?: boolean;
-      warm: string;
-      stale: string;
-      hook: RegExp;
-    }[] = [
+    const cases: { readme?: string; missing?: boolean; warm: string; stale: string; hook: RegExp }[] = [
       { warm: "no-lure-signals", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
-      {
-        missing: true,
-        warm: "not-found",
-        stale: "incomplete",
-        hook: /Could not fully check acme\/demo/,
-      },
+      { missing: true, warm: "not-found", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
       { readme: `${zip} ${zip}`, warm: "high", stale: "high", hook: /"permissionDecision":"deny"/ },
     ];
     for (const c of cases) {
@@ -433,26 +378,15 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         const mock = makeRepoTransport({
           onUrl: (url) => {
             if (c.missing) return { status: 404, headers: {}, body: "{}" };
-            return c.readme && url.includes("/readme")
-              ? { status: 200, headers: {}, body: c.readme }
-              : null;
+            return c.readme && url.includes("/readme") ? { status: 200, headers: {}, body: c.readme } : null;
           },
         });
         const opts = { cacheDir: dir, token: null, ioc: null, skipRegistry: true };
-        const input = {
-          tool_name: "Bash",
-          tool_input: { command: "git clone https://github.com/acme/demo" },
-        };
-        const warm = await runHookOnInput(input, {
-          checker: new Checker({ ...opts, transport: mock.transport }),
-          lang: "en",
-        });
+        const input = { tool_name: "Bash", tool_input: { command: "git clone https://github.com/acme/demo" } };
+        const warm = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: mock.transport }), lang: "en" });
         expect(warm.results[0]?.verdict).toBe(c.warm);
         ageCacheFiles(dir, 20 * 60 * 60 * 1000);
-        const stale = await runHookOnInput(input, {
-          checker: new Checker({ ...opts, transport: down }),
-          lang: "en",
-        });
+        const stale = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: down }), lang: "en" });
         expect(stale.results[0]).toMatchObject({ verdict: c.stale, stale: true });
         expect(stale.stdout).toMatch(c.hook);
       } finally {
@@ -471,13 +405,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         return null;
       },
     });
-    const checker = new Checker({
-      transport: mock.transport,
-      cacheDir: null,
-      token: secretToken,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const checker = new Checker({ transport: mock.transport, cacheDir: null, token: secretToken, ioc: null, skipRegistry: true });
     const r = await checker.check("acme/demo");
     expect(r.verdict).toBe("no-lure-signals");
     expect(r.tokenInvalid).toBe(true);
@@ -501,18 +429,9 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       const transport: Transport = async () => ({
         status,
         headers: {},
-        body:
-          status === 403
-            ? '{"message":"Resource not accessible"}'
-            : '{"message":"Repository access blocked"}',
+        body: status === 403 ? '{"message":"Resource not accessible"}' : '{"message":"Repository access blocked"}',
       });
-      const checker = new Checker({
-        transport,
-        cacheDir: null,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-      });
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
       const r = await checker.check("acme/restricted");
       expect(r.verdict).toBe("incomplete");
       expect(r.failureReason).toBe(expectedReason);
@@ -531,32 +450,16 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
   });
 
   it("includes private-repo hint on unauthenticated 404 and omits it when authenticated", async () => {
-    const transport: Transport = async () => ({
-      status: 404,
-      headers: {},
-      body: '{"message":"Not Found"}',
-    });
+    const transport: Transport = async () => ({ status: 404, headers: {}, body: '{"message":"Not Found"}' });
 
-    const anonChecker = new Checker({
-      transport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const anonChecker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
     const rAnon = await anonChecker.check("acme/private-repo");
     expect(rAnon.verdict).toBe("not-found");
     expect(rAnon.unauthenticated).toBe(true);
     expect(formatResult(rAnon, "en")).toContain("private repositories");
     expect(formatResult(rAnon, "en")).not.toContain("Coverage: complete");
 
-    const authChecker = new Checker({
-      transport,
-      cacheDir: null,
-      token: "valid_tok",
-      ioc: null,
-      skipRegistry: true,
-    });
+    const authChecker = new Checker({ transport, cacheDir: null, token: "valid_tok", ioc: null, skipRegistry: true });
     const rAuth = await authChecker.check("acme/missing-repo");
     expect(rAuth.verdict).toBe("not-found");
     expect(rAuth.unauthenticated).toBeUndefined();
@@ -567,13 +470,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const failTransport: Transport = async () => {
       throw new TypeError("fetch failed");
     };
-    const failChecker = new Checker({
-      transport: failTransport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const failChecker = new Checker({ transport: failTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
     const rFail = await failChecker.check("npm:demo-pkg");
     expect(rFail.verdict).toBe("error");
     expect(rFail.failureReason).toBe("network");
@@ -590,8 +487,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     try {
       const repoMock = makeRepoTransport({
         onUrl: (url) => {
-          if (url === "https://registry.npmjs.org/demo/latest")
-            return { status: 404, headers: {}, body: "{}" };
+          if (url === "https://registry.npmjs.org/demo/latest") return { status: 404, headers: {}, body: "{}" };
           if (url === "https://registry.npmjs.org/demo") {
             return {
               status: 200,
@@ -605,25 +501,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
           return null;
         },
       });
-      const warm = new Checker({
-        transport: repoMock.transport,
-        cacheDir: dir,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-      });
+      const warm = new Checker({ transport: repoMock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
       expect((await warm.check("npm:demo")).verdict).toBe("no-lure-signals");
 
       // Age cache to 7 hours (expired past npm 6h TTL and GitHub 15m TTL, within 24h maxStaleMs).
       ageCacheFiles(dir, 7 * 60 * 60 * 1000);
 
-      const offline = new Checker({
-        transport: failTransport,
-        cacheDir: dir,
-        token: null,
-        ioc: null,
-        skipRegistry: true,
-      });
+      const offline = new Checker({ transport: failTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
       const rStale = await offline.check("npm:demo");
       expect(rStale.verdict).toBe("incomplete");
       expect(rStale.stale).toBe(true);
@@ -644,13 +528,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
           return {
             status: 200,
             headers: {},
-            body: JSON.stringify({
-              info: {
-                name: "no-repo-py",
-                version: "0.1.0",
-                project_urls: { Homepage: "https://example.com" },
-              },
-            }),
+            body: JSON.stringify({ info: { name: "no-repo-py", version: "0.1.0", project_urls: { Homepage: "https://example.com" } } }),
           };
         }
         if (url === "https://pypi.org/pypi/demo/json") {
@@ -670,13 +548,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       },
     });
 
-    const checker = new Checker({
-      transport: mock.transport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const checker = new Checker({ transport: mock.transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
 
     const notFound = await checker.check("pypi:missing-py");
     expect(notFound.verdict).toBe("not-found");
@@ -698,13 +570,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const failTransport: Transport = async () => {
       throw new TypeError("fetch failed");
     };
-    const failChecker = new Checker({
-      transport: failTransport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const failChecker = new Checker({ transport: failTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
     const err = await failChecker.check("pypi:demo");
     expect(err.verdict).toBe("error");
     expect(err.pypiPackage).toBe("demo");
@@ -733,10 +599,7 @@ describe("score breakdown and localized presentation layer", () => {
           ruleId: "ARCHIVE_DOWNLOAD_LINK",
           severity: "signal",
           weight: 20,
-          title: {
-            en: "README links straight to an archive or executable",
-            zh: "README 直接链接到压缩包或可执行文件",
-          },
+          title: { en: "README links straight to an archive or executable", zh: "README 直接链接到压缩包或可执行文件" },
           detail: { en: "Linked file: app.zip.", zh: "链接的文件：app.zip。" },
         },
         {
@@ -744,10 +607,7 @@ describe("score breakdown and localized presentation layer", () => {
           severity: "signal",
           weight: 8,
           title: { en: "Issues are turned off", zh: "Issues 被关闭了" },
-          detail: {
-            en: "Nobody can report a problem on this repository.",
-            zh: "别人没法在这个仓库里报告问题。",
-          },
+          detail: { en: "Nobody can report a problem on this repository.", zh: "别人没法在这个仓库里报告问题。" },
         },
       ],
       trust: [
@@ -756,10 +616,7 @@ describe("score breakdown and localized presentation layer", () => {
           severity: "trust",
           weight: -10,
           title: { en: "People fork, watch and file issues", zh: "有人 fork、关注并提交 issue" },
-          detail: {
-            en: "10 forks, 5 watchers, 2 open issues/PRs.",
-            zh: "10 个 fork、5 个关注者、2 个未关闭的 issue/PR。",
-          },
+          detail: { en: "10 forks, 5 watchers, 2 open issues/PRs.", zh: "10 个 fork、5 个关注者、2 个未关闭的 issue/PR。" },
         },
       ],
       coverage: { complete: true, missing: [] },
@@ -788,63 +645,23 @@ describe("score breakdown and localized presentation layer", () => {
   });
 
   it("never calls a result low risk, and says when trust signals are what keeps it below the threshold", () => {
-    const evidence = (weight: number, severity: "signal" | "trust" = "signal") => ({
-      ruleId: "R",
-      severity,
-      weight,
-      title: { en: "t", zh: "t" },
-      detail: { en: "d", zh: "d" },
-    });
+    const evidence = (weight: number, severity: "signal" | "trust" = "signal") => ({ ruleId: "R", severity, weight, title: { en: "t", zh: "t" }, detail: { en: "d", zh: "d" } });
     const banner = (over: Partial<CheckResult>, lang: "en" | "zh" = "en") => {
-      const r: CheckResult = {
-        target: "a/b",
-        repo: "a/b",
-        verdict: "no-lure-signals",
-        score: 0,
-        evidence: [],
-        trust: [],
-        coverage: { complete: true, missing: [] },
-        apiCalls: 1,
-        checkedAt: "",
-        ...over,
-      };
+      const r: CheckResult = { target: "a/b", repo: "a/b", verdict: "no-lure-signals", score: 0, evidence: [], trust: [], coverage: { complete: true, missing: [] }, apiCalls: 1, checkedAt: "", ...over };
       expect(oneLineReason(r, lang)).toContain(verdictLabel(r, lang));
       return formatResult(r, lang).split("\n")[1]!;
     };
-    const offset = {
-      score: 15,
-      evidence: [evidence(25), evidence(30)],
-      trust: [evidence(-40, "trust")],
-    };
+    const offset = { score: 15, evidence: [evidence(25), evidence(30)], trust: [evidence(-40, "trust")] };
     expect(banner(offset)).toContain("risk signals offset by trust signals");
     expect(banner(offset, "zh")).toContain("有风险信号，但被信任信号抵消");
     expect(banner({ score: 20, evidence: [evidence(20)] })).toContain("weak signals only");
     expect(banner({})).toContain("NO LURE SIGNALS FOUND");
-    for (const lang of ["en", "zh"] as const)
-      expect(banner(offset, lang) + banner({ evidence: [evidence(5)] }, lang)).not.toMatch(
-        /low risk|safe|低风险|安全/i,
-      );
+    for (const lang of ["en", "zh"] as const) expect(banner(offset, lang) + banner({ evidence: [evidence(5)] }, lang)).not.toMatch(/low risk|safe|低风险|安全/i);
   });
 
   it("says when the score is capped", () => {
-    const signal = (weight: number) => ({
-      ruleId: "R",
-      severity: "signal" as const,
-      weight,
-      title: { en: "t", zh: "t" },
-      detail: { en: "d", zh: "d" },
-    });
-    const r = (weights: number[]): CheckResult => ({
-      target: "a/b",
-      repo: "a/b",
-      verdict: "high",
-      score: 99,
-      evidence: weights.map(signal),
-      trust: [],
-      coverage: { complete: true, missing: [] },
-      apiCalls: 1,
-      checkedAt: "",
-    });
+    const signal = (weight: number) => ({ ruleId: "R", severity: "signal" as const, weight, title: { en: "t", zh: "t" }, detail: { en: "d", zh: "d" } });
+    const r = (weights: number[]): CheckResult => ({ target: "a/b", repo: "a/b", verdict: "high", score: 99, evidence: weights.map(signal), trust: [], coverage: { complete: true, missing: [] }, apiCalls: 1, checkedAt: "" });
     expect(formatResult(r([80, 70]), "en")).toContain("+150 risk, 0 trust, capped at 99");
     expect(formatResult(r([80, 70]), "zh")).toContain("风险 +150，信任 0，最高计 99");
     expect(formatResult(r([60]), "en")).not.toContain("capped");
@@ -870,10 +687,7 @@ describe("score breakdown and localized presentation layer", () => {
           ruleId: "NPM_REPOSITORY_MISMATCH",
           severity: "signal",
           weight: 40,
-          title: {
-            en: 'npm package "spoof-pkg" has no provenance and verified-org/real-repo does not mention it',
-            zh: 'npm 包 "spoof-pkg" 没有来源证明，且 verified-org/real-repo 未提及该包',
-          },
+          title: { en: 'npm package "spoof-pkg" has no provenance and verified-org/real-repo does not mention it', zh: 'npm 包 "spoof-pkg" 没有来源证明，且 verified-org/real-repo 未提及该包' },
           detail: { en: "Unverified link.", zh: "链接未验证。" },
         },
       ],
@@ -882,10 +696,7 @@ describe("score breakdown and localized presentation layer", () => {
           ruleId: "VERIFIED_ORGANIZATION",
           severity: "trust",
           weight: -40,
-          title: {
-            en: "Published by a GitHub organization with a verified domain",
-            zh: "由已验证域名的 GitHub 组织发布",
-          },
+          title: { en: "Published by a GitHub organization with a verified domain", zh: "由已验证域名的 GitHub 组织发布" },
           detail: { en: "verified-org.", zh: "verified-org。" },
         },
       ],
@@ -896,9 +707,7 @@ describe("score breakdown and localized presentation layer", () => {
 
     const en = formatResult(r, "en");
     expect(en).toContain("0 trust (-40 ignored)");
-    expect(en).toContain(
-      "– Published by a GitHub organization with a verified domain  [-40 ignored]",
-    );
+    expect(en).toContain("– Published by a GitHub organization with a verified domain  [-40 ignored]");
     expect(en).not.toContain("✓ Published by a GitHub organization");
     expect(en).toContain("these trust signals do not count");
 
@@ -955,18 +764,7 @@ describe("score breakdown and localized presentation layer", () => {
     expect(zh).toContain("npm 仓库");
     expect(zh).toContain("关联的 GitHub 仓库");
     expect(zh).toContain("超时未完成的检查");
-    for (const rawKey of [
-      "meta",
-      "commits",
-      "tree",
-      "releases",
-      "starHistory",
-      "owner",
-      "impersonation",
-      "mcpRegistry",
-      "repository",
-      "timeout",
-    ]) {
+    for (const rawKey of ["meta", "commits", "tree", "releases", "starHistory", "owner", "impersonation", "mcpRegistry", "repository", "timeout"]) {
       expect(zh).not.toContain(rawKey);
     }
   });
@@ -982,13 +780,7 @@ describe("score breakdown and localized presentation layer", () => {
       }
       return { status: 404, headers: {}, body: "{}" };
     };
-    const checker = new Checker({
-      transport: noRepoTransport,
-      cacheDir: null,
-      token: null,
-      ioc: null,
-      skipRegistry: true,
-    });
+    const checker = new Checker({ transport: noRepoTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
 
     const noRepo = await checker.check("npm:no-repo-pkg");
     expect(noRepo.verdict).toBe("incomplete");

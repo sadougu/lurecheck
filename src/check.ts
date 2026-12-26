@@ -12,7 +12,7 @@ import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
+import type { CheckResult, RepoData, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -79,8 +79,7 @@ export class Checker {
     if (this.fixedIoc) return this.iocPromise!;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
-    const stale =
-      this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
       this.iocNeedsRetry = false;
@@ -112,25 +111,10 @@ export class Checker {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = {
-      target: raw,
-      evidence: [],
-      trust: [],
-      score: 0,
-      scoreBreakdown: emptyScoreBreakdown(),
-      apiCalls: 0,
-      checkedAt,
-    };
+    const base = { target: raw, evidence: [], trust: [], score: 0, scoreBreakdown: emptyScoreBreakdown(), apiCalls: 0, checkedAt };
     if (!target) {
       const errLoc = localizedInvalidTargetError(raw);
-      return {
-        ...base,
-        repo: null,
-        verdict: "error",
-        coverage: { complete: false, missing: [] },
-        error: errLoc.en,
-        errorLocalized: errLoc,
-      };
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: errLoc.en, errorLocalized: errLoc };
     }
 
     const iocPromise = this.ioc(opts.signal);
@@ -138,13 +122,12 @@ export class Checker {
     let npmInfo: RepoData["npm"];
     let pypiInfo: RepoData["pypi"];
     let registryStaleFetchedAt: number | null = null;
-    let ref: RepoRef;
+    let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo =
-          (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
+        npmInfo = (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
+          registryStaleFetchedAt = ts;
+        })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("npm", target.name, reason, status);
@@ -164,10 +147,7 @@ export class Checker {
           errorLocalized: errLoc,
         };
       }
-      const npmStaleIso =
-        registryStaleFetchedAt !== null
-          ? new Date(registryStaleFetchedAt).toISOString()
-          : undefined;
+      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
         const errLoc = localizedPackageNotFound("npm");
         return {
@@ -205,10 +185,9 @@ export class Checker {
       ref = npmInfo.repository;
     } else if (target.kind === "pypi") {
       try {
-        pypiInfo =
-          (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
+        pypiInfo = (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
+          registryStaleFetchedAt = ts;
+        })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("PyPI", target.name, reason, status);
@@ -228,10 +207,7 @@ export class Checker {
           errorLocalized: errLoc,
         };
       }
-      const pypiStaleIso =
-        registryStaleFetchedAt !== null
-          ? new Date(registryStaleFetchedAt).toISOString()
-          : undefined;
+      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
       if (!pypiInfo) {
         const errLoc = localizedPackageNotFound("PyPI");
         return {
@@ -283,9 +259,7 @@ export class Checker {
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
-      const oldest = Number.isFinite(existing)
-        ? Math.min(existing, registryStaleFetchedAt)
-        : registryStaleFetchedAt;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 

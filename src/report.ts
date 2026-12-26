@@ -1,15 +1,6 @@
 import { formatCollectorName, localizeCheckError, parseLang } from "./i18n.js";
 import { deriveScoreBreakdown } from "./score.js";
-import type {
-  CheckResult,
-  Evidence,
-  FailureReason,
-  Lang,
-  ScanReport,
-  ScoreBreakdown,
-  SkipReason,
-  Verdict,
-} from "./types.js";
+import type { CheckResult, Evidence, FailureReason, Lang, ScanReport, ScoreBreakdown, SkipReason, Verdict } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
 export { parseLang };
@@ -36,38 +27,23 @@ export const VERDICT_LABEL: Record<Verdict, { en: string; zh: string }> = {
  * claiming that nothing was found, and does not call the repository safe: trust signals can outweigh real findings.
  */
 const BELOW_THRESHOLD_LABEL = {
-  weak: {
-    en: "BELOW REVIEW THRESHOLD — weak signals only, listed below",
-    zh: "未达到核实标准 —— 只有较弱的信号，见下文",
-  },
+  weak: { en: "BELOW REVIEW THRESHOLD — weak signals only, listed below", zh: "未达到核实标准 —— 只有较弱的信号，见下文" },
   offset: {
     en: "BELOW REVIEW THRESHOLD — risk signals offset by trust signals, both listed below",
     zh: "未达到核实标准 —— 有风险信号，但被信任信号抵消，见下文",
   },
 };
 
-export function verdictLabel(
-  r: Pick<CheckResult, "verdict" | "evidence" | "trust">,
-  lang: Lang,
-): string {
-  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0)
-    return VERDICT_LABEL[r.verdict][lang];
+export function verdictLabel(r: Pick<CheckResult, "verdict" | "evidence" | "trust">, lang: Lang): string {
+  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
   const { riskTotal, thresholds } = deriveScoreBreakdown(r);
   return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
 
-const COLORS = {
-  red: "\x1b[31m",
-  yellow: "\x1b[33m",
-  green: "\x1b[32m",
-  dim: "\x1b[2m",
-  bold: "\x1b[1m",
-  reset: "\x1b[0m",
-};
+const COLORS = { red: "\x1b[31m", yellow: "\x1b[33m", green: "\x1b[32m", dim: "\x1b[2m", bold: "\x1b[1m", reset: "\x1b[0m" };
 
 function painter(enabled: boolean) {
-  return (color: keyof typeof COLORS, s: string) =>
-    enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
+  return (color: keyof typeof COLORS, s: string) => (enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s);
 }
 
 function verdictColor(r: Pick<CheckResult, "verdict" | "evidence">): keyof typeof COLORS {
@@ -91,12 +67,7 @@ function formatWeightTag(e: Evidence, lang: Lang, ignored = false): string {
   return `[+${e.weight}]`;
 }
 
-function evidenceLine(
-  e: Evidence,
-  lang: Lang,
-  paint: ReturnType<typeof painter>,
-  ignored = false,
-): string[] {
+function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>, ignored = false): string[] {
   const weightTag = paint("dim", formatWeightTag(e, lang, ignored));
   const title = sanitizeInlineText(e.title[lang], 240);
   const detail = sanitizeInlineText(e.detail[lang], 600);
@@ -104,12 +75,7 @@ function evidenceLine(
     const mark = paint("dim", "–");
     return [`  ${mark} ${paint("dim", title)}  ${weightTag}`, paint("dim", `    ${detail}`)];
   }
-  const mark =
-    e.severity === "critical"
-      ? paint("red", "✖")
-      : e.severity === "trust"
-        ? paint("green", "✓")
-        : paint("yellow", "!");
+  const mark = e.severity === "critical" ? paint("red", "✖") : e.severity === "trust" ? paint("green", "✓") : paint("yellow", "!");
   return [`  ${mark} ${title}  ${weightTag}`, paint("dim", `    ${detail}`)];
 }
 
@@ -126,9 +92,7 @@ function formatScoreBreakdownLine(b: ScoreBreakdown, lang: Lang): string {
     const trust = b.trustIgnoredReason ? `0（已忽略 ${b.trustOffset}）` : `${b.appliedTrustOffset}`;
     return `评分：风险 +${b.riskTotal}，信任 ${trust}${capped ? "，最高计 99" : ""} · 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`;
   }
-  const trust = b.trustIgnoredReason
-    ? `0 trust (${b.trustOffset} ignored)`
-    : `${b.appliedTrustOffset} trust`;
+  const trust = b.trustIgnoredReason ? `0 trust (${b.trustOffset} ignored)` : `${b.appliedTrustOffset} trust`;
   return `Score: +${b.riskTotal} risk, ${trust}${capped ? ", capped at 99" : ""} · thresholds: review ≥ ${review}, high ≥ ${high}`;
 }
 
@@ -147,12 +111,7 @@ export function oneLineReason(r: CheckResult, lang: Lang): string {
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
 
-function failureHint(
-  reason: FailureReason,
-  lang: Lang,
-  resetAt?: string,
-  tokenInvalidAlreadyShown = false,
-): string | null {
+function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenInvalidAlreadyShown = false): string | null {
   switch (reason) {
     case "rate-limit":
       if (resetAt) {
@@ -202,14 +161,11 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   const pkg = r.npmPackage ?? r.pypiPackage;
   const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = cleanPkg
-    ? `${cleanPkg} → ${repo ?? noRepoLabel}`
-    : (repo ?? sanitizeInlineText(r.target));
+  const subject = cleanPkg ? `${cleanPkg} → ${repo ?? noRepoLabel}` : (repo ?? sanitizeInlineText(r.target));
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
-  const hideScore =
-    r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
   const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
   if (!hideScore) {
@@ -236,31 +192,18 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   if (r.evidence.length || r.trust.length) lines.push("");
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const missingNames = r.coverage.missing.map((k) =>
-      sanitizeInlineText(formatCollectorName(k, lang), 80),
-    );
+    const missingNames = r.coverage.missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
     const cov = r.coverage.complete
-      ? lang === "zh"
-        ? "数据完整"
-        : "complete"
-      : lang === "zh"
-        ? `缺少：${missingNames.join("、")}`
-        : `missing: ${missingNames.join(", ")}`;
+      ? lang === "zh" ? "数据完整" : "complete"
+      : lang === "zh" ? `缺少：${missingNames.join("、")}` : `missing: ${missingNames.join(", ")}`;
     lines.push(
-      paint(
-        "dim",
-        lang === "zh"
-          ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次`
-          : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`,
-      ),
+      paint("dim", lang === "zh" ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次` : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`),
     );
   }
 
   const isStale = Boolean(r.stale || r.coverage.stale);
   if (isStale) {
-    const ts = r.coverage.staleFetchedAt
-      ? sanitizeInlineText(r.coverage.staleFetchedAt, 80)
-      : undefined;
+    const ts = r.coverage.staleFetchedAt ? sanitizeInlineText(r.coverage.staleFetchedAt, 80) : undefined;
     const staleMsg = ts
       ? lang === "zh"
         ? `实时请求失败，本次结果来自过期缓存（抓取于 ${ts}），信号可能已过期。`
@@ -306,9 +249,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     );
   }
 
-  const reason =
-    r.failureReason ??
-    (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
+  const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
   const rawResetAt = r.resetAt ?? r.coverage.resetAt;
   const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
   if (reason) {
@@ -345,9 +286,7 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
     case "local-only":
       return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh"
-        ? "容器镜像或暂不支持的启动方式（未检查）"
-        : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "容器镜像或暂不支持的启动方式（未检查）" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
     case "no-targets":
@@ -360,7 +299,9 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const lines: string[] = [];
 
   const scopeText =
-    report.scope === "explicit" ? (lang === "zh" ? "指定路径" : "explicit paths") : report.scope;
+    report.scope === "explicit"
+      ? lang === "zh" ? "指定路径" : "explicit paths"
+      : report.scope;
   lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
 
   for (const u of report.unreadable) {
@@ -410,23 +351,18 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   for (const src of report.sources) {
     if (src.entries.length === 0 && src.skipped.length === 0) continue;
     lines.push("");
-    lines.push(
-      `${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`,
-    );
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
 
     for (const entry of src.entries) {
       const r = entry.result;
-      const hideScore =
-        r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+      const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
       const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
       const scorePart = hideScore
         ? ""
         : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
       const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
-      lines.push(
-        `  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`,
-      );
+      lines.push(`  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`);
 
       for (const e of r.evidence.slice(0, 3)) {
         const mark = e.severity === "critical" ? paint("red", "✖") : paint("yellow", "!");
@@ -440,12 +376,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
 
     for (const sk of src.skipped) {
       const kindTag = sk.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
-      lines.push(
-        paint(
-          "dim",
-          `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`,
-        ),
-      );
+      lines.push(paint("dim", `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`));
     }
   }
 
@@ -453,9 +384,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const rateLimitedEntry = report.results.find(
     (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit",
   );
-  const tokenInvalid = report.results.some(
-    (e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid,
-  );
+  const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
   const warnings: string[] = [];
 
   if (tokenInvalid) {

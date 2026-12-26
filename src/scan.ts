@@ -1,12 +1,4 @@
-import {
-  type Dirent,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  type Stats,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
@@ -74,11 +66,7 @@ function appConfigBase(home: string, platform: NodeJS.Platform, env: NodeJS.Proc
   return env.XDG_CONFIG_HOME || join(home, ".config");
 }
 
-function userCandidates(
-  home: string,
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-): CandidatePath[] {
+function userCandidates(home: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): CandidatePath[] {
   const cfgBase = appConfigBase(home, platform, env);
   const codexHome = env.CODEX_HOME || join(home, ".codex");
   return [
@@ -87,30 +75,18 @@ function userCandidates(
     { path: join(home, ".claude", "mcp.json"), agent: "Claude Code", kind: "mcp-config" },
     { path: join(home, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
     // Claude Desktop
-    {
-      path: join(cfgBase, "Claude", "claude_desktop_config.json"),
-      agent: "Claude Desktop",
-      kind: "mcp-config",
-    },
+    { path: join(cfgBase, "Claude", "claude_desktop_config.json"), agent: "Claude Desktop", kind: "mcp-config" },
     // Cursor
     { path: join(home, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
     { path: join(home, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
     // VS Code (Stable & Insiders)
     { path: join(cfgBase, "Code", "User", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    {
-      path: join(cfgBase, "Code - Insiders", "User", "mcp.json"),
-      agent: "VS Code Insiders",
-      kind: "mcp-config",
-    },
+    { path: join(cfgBase, "Code - Insiders", "User", "mcp.json"), agent: "VS Code Insiders", kind: "mcp-config" },
     // Codex
     { path: join(codexHome, "config.toml"), agent: "Codex", kind: "mcp-config" },
     { path: join(codexHome, "skills"), agent: "Codex", kind: "skills-root" },
     // Windsurf
-    {
-      path: join(home, ".codeium", "windsurf", "mcp_config.json"),
-      agent: "Windsurf",
-      kind: "mcp-config",
-    },
+    { path: join(home, ".codeium", "windsurf", "mcp_config.json"), agent: "Windsurf", kind: "mcp-config" },
     { path: join(home, ".codeium", "windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
     // Gemini CLI
     { path: join(home, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
@@ -158,15 +134,10 @@ function isSkillDirectory(dir: string): boolean {
   return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
 }
 
-function collectSkillDirsFromRoot(
-  rootDir: string,
-  agent: string,
-  seen: Set<string>,
-  out: DiscoveredSource[],
-): void {
+function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<string>, out: DiscoveredSource[]): void {
   const st = safeStat(rootDir);
   if (!st?.isDirectory()) return;
-  let entries: Dirent[];
+  let entries;
   try {
     entries = readdirSync(rootDir, { withFileTypes: true });
   } catch {
@@ -217,10 +188,7 @@ export function discoverLocalSources(opts: DiscoverOptions = {}): DiscoveredSour
 }
 
 /** Resolves explicit user-supplied file or directory paths. Throws ScanPathError if any path is missing/unreadable. */
-export function resolveExplicitSources(
-  paths: string[],
-  cwd: string = process.cwd(),
-): DiscoveredSource[] {
+export function resolveExplicitSources(paths: string[], cwd: string = process.cwd()): DiscoveredSource[] {
   const seen = new Set<string>();
   const out: DiscoveredSource[] = [];
 
@@ -233,7 +201,7 @@ export function resolveExplicitSources(
 
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
-    let st: Stats;
+    let st;
     try {
       st = statSync(full);
     } catch {
@@ -290,12 +258,7 @@ function inferAgentFromPath(filePath: string): string {
   if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
   if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
   if (lower.includes("/.cursor/")) return "Cursor";
-  if (
-    lower.includes("/.vscode/") ||
-    lower.includes("/code/user/") ||
-    lower.includes("/code - insiders/user/")
-  )
-    return "VS Code";
+  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/")) return "VS Code";
   if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
   if (lower.includes("windsurf")) return "Windsurf";
   if (lower.includes("/.gemini/")) return "Gemini CLI";
@@ -379,17 +342,12 @@ function usesUnsupportedLauncher(argv: string[]): boolean {
   const words = argv.flatMap((a) => a.split(/\s+/)).filter(Boolean);
   return words.slice(0, 4).some((w, i) => {
     const name = (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
-    const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name)
-      ? UNSUPPORTED_LAUNCHERS[name]
-      : undefined;
+    const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name) ? UNSUPPORTED_LAUNCHERS[name] : undefined;
     return fetches !== undefined && words.slice(i + 1).some((arg) => fetches.test(arg));
   });
 }
 
-function extractTargetsFromServerSpec(spec: SafeServerSpec): {
-  targets: Target[];
-  skipReason?: SkipReason;
-} {
+function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]; skipReason?: SkipReason } {
   const found: Target[] = [];
   if (spec.command) {
     const argv = [spec.command, ...(spec.args ?? [])];
@@ -420,29 +378,16 @@ function collectServerMap(
     const spec = pickSafeServerSpec(raw);
     const fullName = sanitizeInlineText(namePrefix ? `${namePrefix}:${name}` : name);
     if (!spec) {
-      out.push({
-        source,
-        kind: "mcp-server",
-        name: fullName,
-        targets: [],
-        skipReason: "local-only",
-      });
+      out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
     }
     const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    out.push({
-      source,
-      kind: "mcp-server",
-      name: fullName,
-      targets,
-      ...(skipReason ? { skipReason } : {}),
-    });
+    out.push({ source, kind: "mcp-server", name: fullName, targets, ...(skipReason ? { skipReason } : {}) });
   }
 }
 
 function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedItem[] {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new ScanPathError("expected an object at the top level");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
 
   const root = parsed as Record<string, unknown>;
   const items: ExtractedItem[] = [];
@@ -459,8 +404,7 @@ function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedIte
     for (const [projPath, projVal] of Object.entries(root.projects as Record<string, unknown>)) {
       if (projVal && typeof projVal === "object" && !Array.isArray(projVal)) {
         const projServers = (projVal as Record<string, unknown>).mcpServers;
-        if (projServers)
-          collectServerMap(projServers, source, items, basename(projPath) || projPath);
+        if (projServers) collectServerMap(projServers, source, items, basename(projPath) || projPath);
       }
     }
   }
@@ -567,10 +511,7 @@ export function parseSkillMarkdown(content: string): { name?: string; targets: T
   const fenceRe = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
   for (const m of body.matchAll(fenceRe)) {
     const lang = (m[1] ?? "").trim().toLowerCase();
-    if (
-      lang &&
-      !["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"].includes(lang)
-    ) {
+    if (lang && !["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"].includes(lang)) {
       continue;
     }
     const block = m[2] ?? "";
@@ -650,10 +591,7 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
  * Discovers (or resolves explicit) local MCP configs and skill directories,
  * deduplicates extracted GitHub/npm targets, and audits them concurrently using `checker`.
  */
-export async function scanLocalConfigs(
-  checker: Checker,
-  opts: ScanOptions = {},
-): Promise<ScanReport> {
+export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
   const sources = explicit
     ? resolveExplicitSources(opts.paths!, opts.cwd)

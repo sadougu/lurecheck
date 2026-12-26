@@ -1,12 +1,4 @@
-import {
-  githubRefFromString,
-  githubShortRefFromString,
-  normalizePypiName,
-  parseTarget,
-  PYPI_NAME_RE,
-  refFromMatch,
-  refKey,
-} from "./target.js";
+import { githubRefFromString, githubShortRefFromString, normalizePypiName, parseTarget, PYPI_NAME_RE, refFromMatch, refKey } from "./target.js";
 import type { Target } from "./types.js";
 
 /**
@@ -14,68 +6,13 @@ import type { Target } from "./types.js";
  * Exact names only: typosquats of these are still checked.
  */
 export const COMMON_NPM = new Set([
-  "typescript",
-  "tsc",
-  "tsx",
-  "ts-node",
-  "vite",
-  "vitest",
-  "jest",
-  "eslint",
-  "prettier",
-  "biome",
-  "@biomejs/biome",
-  "create-vite",
-  "create-next-app",
-  "create-react-app",
-  "create-t3-app",
-  "next",
-  "nuxi",
-  "astro",
-  "nodemon",
-  "serve",
-  "http-server",
-  "npm-check-updates",
-  "playwright",
-  "@playwright/test",
-  "wrangler",
-  "vercel",
-  "netlify-cli",
-  "turbo",
-  "nx",
-  "prisma",
-  "drizzle-kit",
-  "shadcn",
-  "shadcn-ui",
-  "@anthropic-ai/claude-code",
-  "@openai/codex",
-  "@google/gemini-cli",
-  "@modelcontextprotocol/inspector",
-  "pnpm",
-  "yarn",
-  "npm",
-  "corepack",
-  "rimraf",
-  "concurrently",
-  "cross-env",
-  "tailwindcss",
-  "@tailwindcss/cli",
-  "esbuild",
-  "tsup",
-  "rollup",
-  "webpack",
-  "webpack-cli",
-  "storybook",
-  "lerna",
-  "changeset",
-  "@changesets/cli",
-  "semantic-release",
-  "husky",
-  "lint-staged",
-  "degit",
-  "giget",
-  "skills",
-  "lurecheck",
+  "typescript", "tsc", "tsx", "ts-node", "vite", "vitest", "jest", "eslint", "prettier", "biome", "@biomejs/biome",
+  "create-vite", "create-next-app", "create-react-app", "create-t3-app", "next", "nuxi", "astro", "nodemon", "serve",
+  "http-server", "npm-check-updates", "playwright", "@playwright/test", "wrangler", "vercel", "netlify-cli", "turbo",
+  "nx", "prisma", "drizzle-kit", "shadcn", "shadcn-ui", "@anthropic-ai/claude-code", "@openai/codex", "@google/gemini-cli",
+  "@modelcontextprotocol/inspector", "pnpm", "yarn", "npm", "corepack", "rimraf", "concurrently", "cross-env", "tailwindcss",
+  "@tailwindcss/cli", "esbuild", "tsup", "rollup", "webpack", "webpack-cli", "storybook", "lerna", "changeset", "@changesets/cli",
+  "semantic-release", "husky", "lint-staged", "degit", "giget", "skills", "lurecheck",
 ]);
 
 /**
@@ -83,120 +20,26 @@ export const COMMON_NPM = new Set([
  * Exact PEP 503 normalized names only: typosquats of these are still checked.
  */
 export const COMMON_PYPI = new Set([
-  "pytest",
-  "ruff",
-  "black",
-  "mypy",
-  "flake8",
-  "pylint",
-  "isort",
-  "pyright",
-  "basedpyright",
-  "bandit",
-  "pre-commit",
-  "tox",
-  "nox",
-  "coverage",
-  "pip",
-  "setuptools",
-  "wheel",
-  "build",
-  "twine",
-  "virtualenv",
-  "pipenv",
-  "poetry",
-  "pdm",
-  "hatch",
-  "flit",
-  "uv",
-  "pipx",
-  "ipython",
-  "jupyter",
-  "jupyterlab",
-  "notebook",
-  "httpie",
-  "cookiecutter",
-  "mkdocs",
-  "sphinx",
-  "ansible",
-  "awscli",
-  "alembic",
-  "uvicorn",
-  "gunicorn",
-  "celery",
-  "flask",
-  "django",
-  "fastapi",
-  "requests",
-  "httpx",
-  "numpy",
-  "pandas",
-  "scipy",
-  "pydantic",
-  "rich",
-  "click",
-  "typer",
-  "pyyaml",
-  "cryptography",
-  "boto3",
-  "sqlalchemy",
-  "psycopg2",
-  "psycopg2-binary",
-  "redis",
+  "pytest", "ruff", "black", "mypy", "flake8", "pylint", "isort", "pyright", "basedpyright",
+  "bandit", "pre-commit", "tox", "nox", "coverage", "pip", "setuptools", "wheel", "build",
+  "twine", "virtualenv", "pipenv", "poetry", "pdm", "hatch", "flit", "uv", "pipx",
+  "ipython", "jupyter", "jupyterlab", "notebook", "httpie", "cookiecutter", "mkdocs", "sphinx",
+  "ansible", "awscli", "alembic", "uvicorn", "gunicorn", "celery", "flask", "django", "fastapi",
+  "requests", "httpx", "numpy", "pandas", "scipy", "pydantic", "rich", "click", "typer",
+  "pyyaml", "cryptography", "boto3", "sqlalchemy", "psycopg2", "psycopg2-binary", "redis",
 ]);
 
 const INSTALL_VERBS = new Set([
-  "git",
-  "gh",
-  "curl",
-  "wget",
-  "iwr",
-  "irm",
-  "invoke-webrequest",
-  "invoke-restmethod",
-  "pip",
-  "pipx",
-  "uv",
-  "uvx",
-  "npx",
-  "npm",
-  "pnpm",
-  "pnpx",
-  "yarn",
-  "bun",
-  "bunx",
-  "deno",
-  "go",
-  "cargo",
-  "claude",
-  "codex",
-  "gemini",
-  "brew",
-  "degit",
-  "giget",
-  "aria2c",
-  "powershell",
-  "pwsh",
+  "git", "gh", "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "pip", "pipx", "uv", "uvx",
+  "npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "go", "cargo", "claude", "codex", "gemini", "brew", "degit",
+  "giget", "aria2c", "powershell", "pwsh",
 ]);
 
-const WRAPPERS = new Set([
-  "sudo",
-  "env",
-  "time",
-  "nohup",
-  "command",
-  "exec",
-  "nice",
-  "doas",
-  "timeout",
-  "stdbuf",
-  "caffeinate",
-]);
+const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
 const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 /** PowerShell options that take a value, in the abbreviations it accepts (`-ep`, `-exec`, `-w`, `-WindowStyle`…). */
-const PS_VALUE_FLAG =
-  /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
+const PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
@@ -208,26 +51,12 @@ const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
 };
 
 const RUNNER_VALUE_FLAGS = new Set([
-  "--registry",
-  "--cache",
-  "--prefix",
-  "--userconfig",
-  "--workspace",
-  "-w",
-  "-C",
-  "--cwd",
-  "--dir",
-  "--config",
-  "--node-options",
-  "--shell",
-  "--location",
-  "--filter",
-  "-F",
+  "--registry", "--cache", "--prefix", "--userconfig", "--workspace", "-w", "-C", "--cwd", "--dir", "--config",
+  "--node-options", "--shell", "--location", "--filter", "-F",
 ]);
 
 const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
-const phrases = (group: string, subs: string): string[] =>
-  [...words(subs)].map((w) => `${group} ${w}`);
+const phrases = (group: string, subs: string): string[] => [...words(subs)].map((w) => `${group} ${w}`);
 
 /**
  * Subcommands that never fetch or install code, so a GitHub URL in their arguments is only text.
@@ -242,13 +71,8 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
     "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree",
   ),
   gh: new Set([
-    ...words(
-      "issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key",
-    ),
-    ...phrases(
-      "pr",
-      "create comment edit view list review close merge diff ready reopen status checks lock unlock",
-    ),
+    ...words("issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"),
+    ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
     ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
     ...phrases("release", "create view list edit delete upload delete-asset"),
     ...phrases("run", "view list watch rerun cancel delete"),
@@ -259,17 +83,10 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
-  uv: new Set([
-    ...words("tree version cache help self"),
-    ...phrases("pip", "list show freeze check tree uninstall"),
-  ]),
+  uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
-  cargo: words(
-    "test publish build run check clippy doc fmt bench login search info tree update clean version help",
-  ),
-  brew: words(
-    "info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help",
-  ),
+  cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
+  brew: words("info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"),
   deno: words("fmt lint doc info task help"),
 };
 
@@ -283,9 +100,7 @@ const GLOBAL_VALUE_FLAGS: Record<string, Set<string>> = {
 
 /** AI CLIs take a free-text prompt; only these subcommands install something. */
 const AGENT_CLIS = new Set(["claude", "codex", "gemini"]);
-const AGENT_INSTALL_SUBCOMMANDS = words(
-  "mcp plugin plugins extension extensions skill skills marketplace",
-);
+const AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
 
 /** Download-tool flags whose value is request data, never something that is fetched. */
 const CURL_DATA_FLAGS = words(
@@ -377,11 +192,7 @@ export function tokenize(command: string): string[][] {
         i++;
         continue;
       }
-      while (
-        i + 1 < command.length &&
-        (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")
-      )
-        i++;
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")) i++;
       while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "\t")) i++;
       let rq: "'" | '"' | null = null;
       while (i + 1 < command.length) {
@@ -451,31 +262,25 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
   }
   const name = stripVersion(spec).toLowerCase();
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (
-    opts.skipCommon &&
-    (COMMON_NPM.has(name) ||
-      name.startsWith("@modelcontextprotocol/server-") ||
-      name.startsWith("@types/"))
-  )
-    return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) return;
   out.push({ kind: "npm", name, raw: spec });
 }
 
 const PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links " +
-    "--prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries " +
-    "--timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting " +
-    "--global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer " +
-    "--directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution " +
-    "--prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy " +
-    "--progress-bar --root-user-action --env-file",
+  "--prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries " +
+  "--timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting " +
+  "--global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer " +
+  "--directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution " +
+  "--prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy " +
+  "--progress-bar --root-user-action --env-file",
 );
 
 const UV_TOOL_VALUE_FLAGS = words(
   "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links " +
-    "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
-    "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
-    "-C --config-setting --env-file --bin-dir --tool-dir",
+  "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
+  "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
+  "-C --config-setting --env-file --bin-dir --tool-dir",
 );
 
 const PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
@@ -512,10 +317,7 @@ function pypiTarget(spec: string, out: Target[], opts: { skipCommon: boolean }):
 
 function splitWithSpecs(val: string): string[] {
   // Split comma-separated `--with a,b` without breaking version ranges like `pkg>=1.0,<2.0`.
-  return val
-    .split(/,(?![<>=!~])/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
 }
 
 function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
@@ -567,12 +369,7 @@ function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: bo
   }
 }
 
-function extractPipx(
-  subcmd: "run" | "install",
-  args: string[],
-  out: Target[],
-  opts: { skipCommon: boolean },
-): void {
+function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: { skipCommon: boolean }): void {
   let hasSpec = false;
   let editable = false;
   const names: string[] = [];
@@ -670,10 +467,7 @@ function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_F
   return out;
 }
 
-function findFirstPositional(
-  args: string[],
-  valueFlags: Set<string> = RUNNER_VALUE_FLAGS,
-): { value: string; index: number } | null {
+function findFirstPositional(args: string[], valueFlags: Set<string> = RUNNER_VALUE_FLAGS): { value: string; index: number } | null {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
@@ -758,12 +552,7 @@ function pythonModule(args: string[]): string[] | null {
   return null;
 }
 
-function analyzeScript(
-  script: string,
-  out: Target[],
-  opts: { skipCommon: boolean },
-  depth = 0,
-): void {
+function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, depth);
@@ -774,12 +563,7 @@ function analyzeScript(
   });
 }
 
-function analyzeSegment(
-  tokens: string[],
-  out: Target[],
-  opts: { skipCommon: boolean },
-  depth = 0,
-): void {
+function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
   const t = stripWrappers(tokens);
   if (!t.length) return;
   const verb = basename(t[0]!);
@@ -796,8 +580,7 @@ function analyzeSegment(
   // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
   if (verb === "cmd" && depth < 3) {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1])
-      analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
     return;
   }
 
@@ -944,8 +727,7 @@ function analyzeSegment(
       ? args
       : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx"
         ? args.slice(firstPos.index + 1)
-        : (verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")) ||
-            (verb === "bun" && firstPos?.value === "x")
+        : (verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")) || (verb === "bun" && firstPos?.value === "x")
           ? args.slice(firstPos.index + 1)
           : null;
   if (runner) {
@@ -965,11 +747,7 @@ function analyzeSegment(
   }
 
   const installSubs = new Set(["install", "i", "add", "a", "isntall", "global"]);
-  if (
-    (verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") &&
-    sub[0] &&
-    installSubs.has(sub[0])
-  ) {
+  if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
     const locIdx = flagArgs.indexOf("--location");
@@ -990,16 +768,7 @@ function analyzeSegment(
   }
 
   if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
-    const mcpFlags = new Set([
-      "-s",
-      "--scope",
-      "-t",
-      "--transport",
-      "-e",
-      "--env",
-      "-H",
-      "--header",
-    ]);
+    const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
     const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
@@ -1010,14 +779,9 @@ function analyzeSegment(
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
         const start = nameIdx !== -1 ? nameIdx + 1 : 2;
         const cmdIdx = args.findIndex(
-          (a, idx) =>
-            idx >= start &&
-            (INSTALL_VERBS.has(basename(a)) ||
-              WRAPPERS.has(basename(a)) ||
-              SHELLS.has(basename(a))),
+          (a, idx) => idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
         );
-        if (cmdIdx !== -1)
-          analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -1026,9 +790,7 @@ function analyzeSegment(
         try {
           const parsed = JSON.parse(a) as { command?: unknown; args?: unknown };
           if (typeof parsed.command === "string") {
-            const cmdArgs = Array.isArray(parsed.args)
-              ? parsed.args.filter((x): x is string => typeof x === "string")
-              : [];
+            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x): x is string => typeof x === "string") : [];
             analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
           }
         } catch {
@@ -1083,10 +845,7 @@ export function extractTargetsDetailed(command: string, opts: ExtractOptions = {
 }
 
 /** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
-export function extractTargetsFromArgvDetailed(
-  argv: string[],
-  opts: ExtractOptions = {},
-): ExtractResult {
+export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
   return dedupeTargetsDetailed(out, opts.limit ?? 5);

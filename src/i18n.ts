@@ -85,11 +85,7 @@ export const RUN_ANYWAY_LABELS: Record<string, Localized> = {
   },
 };
 
-export function formatPatternList(
-  ids: string[],
-  labels: Record<string, Localized>,
-  lang: Lang,
-): string {
+export function formatPatternList(ids: string[], labels: Record<string, Localized>, lang: Lang): string {
   const sep = lang === "zh" ? "、" : ", ";
   return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
 }
@@ -105,12 +101,7 @@ export function localizedInvalidTargetError(raw: string): Localized {
   };
 }
 
-export function localizedLookupError(
-  ecosystem: Ecosystem,
-  name: string,
-  reason: FailureReason,
-  status?: number,
-): Localized {
+export function localizedLookupError(ecosystem: Ecosystem, name: string, reason: FailureReason, status?: number): Localized {
   switch (reason) {
     case "timeout":
       return {
@@ -147,10 +138,7 @@ export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
 }
 
 /** The error of a result in the reader's language. */
-export function localizeCheckError(
-  r: Pick<CheckResult, "error" | "errorLocalized">,
-  lang: Lang,
-): string | undefined {
+export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
   return r.errorLocalized?.[lang] ?? r.error;
 }
 
