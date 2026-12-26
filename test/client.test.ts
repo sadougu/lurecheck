@@ -1,11 +1,26 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const childProcessMock = vi.hoisted(() => ({
+  execFile: vi.fn(),
+  execFileSync: vi.fn(),
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: childProcessMock.execFile,
+    execFileSync: childProcessMock.execFileSync,
+  };
+});
+
 import { Checker } from "../src/check.js";
 import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { GitHubClient, resourceFor } from "../src/github/client.js";
+import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
 import {
   BudgetError,
   Http,
@@ -114,6 +129,217 @@ describe("GitHubClient rate-limit pools", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("GitHubClient lazy async token discovery", () => {
+  const ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "LURECHECK_NO_GH"] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    childProcessMock.execFile.mockReset();
+    childProcessMock.execFileSync.mockReset();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it("does not spawn gh on construction when opts.token and env tokens are unset", () => {
+    const { transport } = fakeTransport();
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(gh.token).toBeNull();
+    expect(gh.hasActiveToken).toBe(false);
+  });
+
+  it("shares a single async gh lookup across concurrent forCheck views and caches the result", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+      finishGh = cb;
+      return {} as never;
+    });
+
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    const a = gh.forCheck();
+    const b = gh.forCheck();
+
+    const pA = a.json("/repos/a/1");
+    const pB = b.json("/repos/b/2");
+
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.execFile).toHaveBeenCalledWith(
+      "gh",
+      ["auth", "token"],
+      expect.objectContaining({ timeout: 1500 }),
+      expect.any(Function),
+    );
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+
+    finishGh(null, "gho_discovered\n", "");
+    expect(await pA).toEqual({ ok: true });
+    expect(await pB).toEqual({ ok: true });
+    expect(authHeaders).toEqual(["Bearer gho_discovered", "Bearer gho_discovered"]);
+    expect(gh.token).toBe("gho_discovered");
+    expect(a.token).toBe("gho_discovered");
+    expect(b.token).toBe("gho_discovered");
+    expect(gh.hasActiveToken).toBe(true);
+
+    // Subsequent requests reuse the cached token without spawning gh again.
+    expect(await a.json("/repos/a/3")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches null once after gh errors, timeouts, or empty output", async () => {
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    // Error / timeout case
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      const err = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
+      cb(err, "", "");
+      return {} as never;
+    });
+
+    const ghErr = new GitHubClient({ transport, cacheDir: null });
+    expect(await ghErr.json("/repos/a/1")).toEqual({ ok: true });
+    expect(await ghErr.json("/repos/a/2")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(ghErr.token).toBeNull();
+    expect(ghErr.hasActiveToken).toBe(false);
+    expect(authHeaders).toEqual([undefined, undefined]);
+
+    // Empty output case
+    childProcessMock.execFile.mockReset();
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      cb(null, "   \n", "");
+      return {} as never;
+    });
+
+    const ghEmpty = new GitHubClient({ transport, cacheDir: null });
+    expect(await ghEmpty.json("/repos/b/1")).toEqual({ ok: true });
+    expect(await ghEmpty.json("/repos/b/2")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(ghEmpty.token).toBeNull();
+  });
+
+  it("resolves explicit opts.token, env tokens, and LURECHECK_NO_GH synchronously without spawning gh", async () => {
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const ghExplicit = new GitHubClient({ transport, cacheDir: null, token: "explicit_tok" });
+    expect(ghExplicit.token).toBe("explicit_tok");
+    expect(ghExplicit.hasActiveToken).toBe(true);
+    await ghExplicit.json("/repos/a/1");
+
+    const ghNull = new GitHubClient({ transport, cacheDir: null, token: null });
+    expect(ghNull.token).toBeNull();
+    await ghNull.json("/repos/a/2");
+
+    process.env.GITHUB_TOKEN = "env_tok";
+    const ghEnv = new GitHubClient({ transport, cacheDir: null });
+    expect(ghEnv.token).toBe("env_tok");
+    await ghEnv.json("/repos/a/3");
+    delete process.env.GITHUB_TOKEN;
+
+    process.env.LURECHECK_NO_GH = "1";
+    const ghNoGh = new GitHubClient({ transport, cacheDir: null });
+    expect(ghNoGh.token).toBeNull();
+    await ghNoGh.json("/repos/a/4");
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    expect(authHeaders).toEqual(["Bearer explicit_tok", undefined, "Bearer env_tok", undefined]);
+  });
+
+  it("does not trigger a second gh lookup after 401 invalidation", async () => {
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, stdout: string, stderr: string) => void) => {
+      cb(null, "gho_revoked\n", "");
+      return {} as never;
+    });
+
+    const seenAuth: boolean[] = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      const authed = Boolean(headers.Authorization);
+      seenAuth.push(authed);
+      if (authed) {
+        return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+      }
+      return { status: 200, headers: {}, body: '{"full_name":"a/b"}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    expect(await gh.json("/repos/a/b")).toEqual({ full_name: "a/b" });
+    expect(gh.tokenInvalid).toBe(true);
+    expect(gh.hasActiveToken).toBe(false);
+    expect(await gh.json("/repos/c/d")).toEqual({ full_name: "a/b" });
+    expect(seenAuth).toEqual([true, false, false]);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not abort or poison the shared gh lookup when one forCheck view is aborted", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    let passedOpts: Record<string, unknown> | undefined;
+    childProcessMock.execFile.mockImplementation((_cmd: string, _args: string[], opts: Record<string, unknown>, cb: typeof finishGh) => {
+      passedOpts = opts;
+      finishGh = cb;
+      return {} as never;
+    });
+
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers, signal): Promise<HttpResponse> => {
+      if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    const ac = new AbortController();
+    const viewA = gh.forCheck(14, ac.signal);
+    const viewB = gh.forCheck();
+
+    const pA = viewA.json("/repos/a/1");
+    const pB = viewB.json("/repos/b/2");
+
+    ac.abort(new Error("viewA canceled"));
+    expect(passedOpts?.signal).toBeUndefined();
+
+    finishGh(null, "gho_shared\n", "");
+
+    await expect(pA).rejects.toThrow("viewA canceled");
+    expect(await pB).toEqual({ ok: true });
+    expect(authHeaders).toEqual(["Bearer gho_shared"]);
+    expect(gh.token).toBe("gho_shared");
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps exported discoverToken working synchronously for external callers", () => {
+    childProcessMock.execFileSync.mockReturnValue(Buffer.from("gho_sync\n"));
+    expect(discoverToken({})).toBe("gho_sync");
+    expect(discoverToken({ GITHUB_TOKEN: "env_sync" })).toBe("env_sync");
+    expect(discoverToken({ LURECHECK_NO_GH: "1" })).toBeNull();
+    expect(childProcessMock.execFileSync).toHaveBeenCalledTimes(1);
   });
 });
 
