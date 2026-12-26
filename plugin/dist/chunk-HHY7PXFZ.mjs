@@ -678,6 +678,7 @@ var IOC_SOURCES = [
   }
 ];
 var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
+var LOCAL_SOURCE = "local";
 var IocStore = class _IocStore {
   entries = /* @__PURE__ */ new Map();
   loaded = [];
@@ -724,9 +725,9 @@ var IocStore = class _IocStore {
     if (local) {
       try {
         store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
-        store.loaded.push("local");
+        store.loaded.push(LOCAL_SOURCE);
       } catch {
-        store.failed.push("local");
+        store.failed.push(LOCAL_SOURCE);
       }
     }
     return store;
@@ -741,6 +742,14 @@ var IocStore = class _IocStore {
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
+  }
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic() {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry() {
+    return this.missingPublic || this.stale.length > 0;
   }
   get size() {
     return this.entries.size;
@@ -1058,13 +1067,11 @@ async function collectRepo(ref, deps) {
       }
     }
     if (iocDisabled) return;
-    const hasFresh = Boolean(store && store.loaded.length > 0);
-    const hasStale = Boolean(store && store.stale.length > 0);
-    if (!hasFresh && !hasStale) {
+    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
       data.missing.push("ioc");
-    } else if (hasStale) {
+    } else if (store.stale.length > 0) {
       data.iocStale = true;
-      if (store?.staleFetchedAt) {
+      if (store.staleFetchedAt) {
         data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
       }
     }
@@ -2131,9 +2138,11 @@ var Checker = class {
   gh;
   iocPromise;
   iocLoadedAt = 0;
-  iocFailedOnly = false;
+  iocNeedsRetry = false;
   fixedIoc;
   iocDisabled;
+  /** Shared loads outlive any single caller; only `dispose` cancels them. */
+  iocAbort = new AbortController();
   opts;
   constructor(opts = {}) {
     this.opts = opts;
@@ -2146,23 +2155,25 @@ var Checker = class {
     if (this.fixedIoc) return this.iocPromise;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
-    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocFailedOnly && age > IOC_RETRY_MS);
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
-      this.iocFailedOnly = false;
-      const internalController = new AbortController();
-      this.iocPromise = IocStore.load(this.gh.http, { signal: internalController.signal }).then((store) => {
-        const hasAny = store.loaded.length > 0 || store.stale.length > 0;
-        this.iocFailedOnly = !hasAny && store.failed.length > 0;
-        if (this.iocFailedOnly) this.iocLoadedAt = Date.now();
+      this.iocNeedsRetry = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
         return store;
       }).catch(() => {
-        this.iocFailedOnly = true;
+        this.iocNeedsRetry = true;
         this.iocLoadedAt = Date.now();
         return null;
       });
     }
     return raceWithSignal(this.iocPromise, signal);
+  }
+  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  dispose() {
+    this.iocAbort.abort();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();

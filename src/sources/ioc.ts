@@ -22,6 +22,7 @@ export const IOC_SOURCES: IocSource[] = [
 ];
 
 const IOC_TTL_MS = 24 * 60 * 60 * 1000;
+const LOCAL_SOURCE = "local";
 
 export class IocStore {
   private readonly entries = new Map<string, string>();
@@ -74,9 +75,9 @@ export class IocStore {
     if (local) {
       try {
         store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
-        store.loaded.push("local");
+        store.loaded.push(LOCAL_SOURCE);
       } catch {
-        store.failed.push("local");
+        store.failed.push(LOCAL_SOURCE);
       }
     }
     return store;
@@ -92,6 +93,16 @@ export class IocStore {
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
+  }
+
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic(): boolean {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry(): boolean {
+    return this.missingPublic || this.stale.length > 0;
   }
 
   get size(): number {

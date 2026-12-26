@@ -3,7 +3,7 @@ import {
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-WVELYQDN.mjs";
+} from "./chunk-HHY7PXFZ.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([

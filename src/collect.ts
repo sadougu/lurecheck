@@ -207,13 +207,12 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       }
     }
     if (iocDisabled) return;
-    const hasFresh = Boolean(store && store.loaded.length > 0);
-    const hasStale = Boolean(store && store.stale.length > 0);
-    if (!hasFresh && !hasStale) {
+    // A local list does not stand in for a public one that failed to load.
+    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
       data.missing.push("ioc");
-    } else if (hasStale) {
+    } else if (store.stale.length > 0) {
       data.iocStale = true;
-      if (store?.staleFetchedAt) {
+      if (store.staleFetchedAt) {
         data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
       }
     }

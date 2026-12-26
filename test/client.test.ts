@@ -838,7 +838,7 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     }
   });
 
-  it("decouples Checker.ioc from caller aborts so caller B still receives the loaded IocStore and iocFailedOnly stays false", async () => {
+  it("decouples Checker.ioc from caller aborts so caller B still receives the loaded IocStore and iocNeedsRetry stays false", async () => {
     let iocCalls = 0;
     let resolveIoc!: (res: HttpResponse) => void;
     const transport: Transport = (url) => {
@@ -870,11 +870,11 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     expect(storeB!.loaded).toEqual(["island-agentbaiting-2026-07"]);
     expect(storeB!.lookup({ owner: "evil", repo: "lure" })).toBeTruthy();
 
-    // Subsequent caller reuses the loaded store without retrying; iocFailedOnly stayed false.
+    // Subsequent caller reuses the loaded store without retrying; iocNeedsRetry stayed false.
     const storeC = await checker.ioc();
     expect(storeC).toBe(storeB);
     expect(iocCalls).toBe(1);
-    expect((checker as unknown as { iocFailedOnly: boolean }).iocFailedOnly).toBe(false);
+    expect((checker as unknown as { iocNeedsRetry: boolean }).iocNeedsRetry).toBe(false);
   });
 
   it("records ioc in coverage.missing when IOC load fails without cache, and omits it when IOC is disabled", async () => {
@@ -895,6 +895,71 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
     expect(resDisabled.verdict).toBe("no-lure-signals");
     expect(resDisabled.coverage.complete).toBe(true);
     expect(resDisabled.coverage.missing).toEqual([]);
+  });
+
+  it("reports a missing public list even when a local list loaded", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-local-"));
+    const localFile = join(dir, "local.txt");
+    writeFileSync(localFile, "mine/blocked\n");
+    vi.stubEnv("LURECHECK_IOC_FILE", localFile);
+    try {
+      const transport = cleanRepoTransport(async () => {
+        throw new TypeError("fetch failed");
+      });
+      const checker = new Checker({ transport, cacheDir: null, token: null, skipRegistry: true });
+      expect((await checker.ioc())!.lookup({ owner: "mine", repo: "blocked" })).toBeTruthy();
+      expect((await checker.check("acme/clean")).coverage.missing).toEqual(["ioc"]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries a stale list after a minute instead of keeping it for a day", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-retry-"));
+    let online = true;
+    let calls = 0;
+    const transport = cleanRepoTransport(async () => {
+      calls++;
+      if (!online) throw new TypeError("fetch failed");
+      return { status: 200, headers: {}, body: "repository\nevil/lure\n" };
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await new Checker({ transport, cacheDir: dir, token: null }).ioc();
+      vi.setSystemTime(Date.now() + 36 * 60 * 60 * 1000);
+      online = false;
+      const checker = new Checker({ transport, cacheDir: dir, token: null });
+      expect((await checker.ioc())!.stale).toHaveLength(1);
+
+      online = true;
+      await checker.ioc();
+      expect(calls).toBe(2);
+      vi.setSystemTime(Date.now() + 61 * 1000);
+      const store = (await checker.ioc())!;
+      expect(calls).toBe(3);
+      expect(store.stale).toEqual([]);
+      expect(store.loaded).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("dispose cancels a list download still in flight", async () => {
+    let aborted = false;
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise((_resolve, reject) => {
+        signal!.addEventListener("abort", () => {
+          aborted = true;
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    const checker = new Checker({ transport, cacheDir: null, token: null });
+    const pending = checker.ioc();
+    checker.dispose();
+    await pending;
+    expect(aborted).toBe(true);
   });
 
   it("matches known-malicious repos from expired IOC cache on 503 while keeping clean repos at no-lure-signals with iocStale", async () => {

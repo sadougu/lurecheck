@@ -67,9 +67,11 @@ export class Checker {
   readonly gh: GitHubClient;
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
-  private iocFailedOnly = false;
+  private iocNeedsRetry = false;
   private readonly fixedIoc: boolean;
   private readonly iocDisabled: boolean;
+  /** Shared loads outlive any single caller; only `dispose` cancels them. */
+  private readonly iocAbort = new AbortController();
   private readonly opts: CheckerOptions;
 
   constructor(opts: CheckerOptions = {}) {
@@ -84,25 +86,28 @@ export class Checker {
     if (this.fixedIoc) return this.iocPromise!;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
-    const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocFailedOnly && age > IOC_RETRY_MS));
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
-      this.iocFailedOnly = false;
-      const internalController = new AbortController();
-      this.iocPromise = IocStore.load(this.gh.http, { signal: internalController.signal })
+      this.iocNeedsRetry = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
         .then((store) => {
-          const hasAny = store.loaded.length > 0 || store.stale.length > 0;
-          this.iocFailedOnly = !hasAny && store.failed.length > 0;
-          if (this.iocFailedOnly) this.iocLoadedAt = Date.now();
+          this.iocNeedsRetry = store.needsRetry;
+          if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
           return store;
         })
         .catch(() => {
-          this.iocFailedOnly = true;
+          this.iocNeedsRetry = true;
           this.iocLoadedAt = Date.now();
           return null;
         });
     }
     return raceWithSignal(this.iocPromise, signal);
+  }
+
+  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  dispose(): void {
+    this.iocAbort.abort();
   }
 
   private now(): Date {

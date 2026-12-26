@@ -266,6 +266,8 @@ export async function runHookOnInput(
   if (!results) {
     // Suppress late rejections from aborted background checks so Node never emits unhandledRejection.
     run.catch(() => {});
+    // The hook process ends here; a slow list download must not keep it alive. A caller's checker is left alone.
+    if (!opts.checker) checker.dispose();
     const timedOut: CheckResult[] = targets.map((t) => ({
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
