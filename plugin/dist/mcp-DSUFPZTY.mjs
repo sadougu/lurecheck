@@ -2,12 +2,12 @@
 import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-2N625XUS.mjs";
+} from "./chunk-AICYDWGI.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-3OWNYGLS.mjs";
+} from "./chunk-RUCUC7WI.mjs";
 import {
   Checker,
   VERDICT_RANK,

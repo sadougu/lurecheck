@@ -108,6 +108,7 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
 ]);
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 var WRAPPER_VALUE_FLAGS = {
   sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
   env: /* @__PURE__ */ new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
@@ -185,6 +186,11 @@ function tokenize(command) {
       } else {
         push();
       }
+      if (c === "<" && command.slice(i, i + 3) === "<<<") {
+        cur.push("<<<");
+        i += 2;
+        continue;
+      }
       if (c === "<" && command[i + 1] === "<") {
         i++;
         continue;
@@ -221,12 +227,14 @@ function basename(p) {
   return (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
 }
 function stripVersion(spec) {
-  if (spec.startsWith("@")) {
-    const at2 = spec.indexOf("@", 1);
-    return at2 === -1 ? spec : spec.slice(0, at2);
+  const aliasMatch = /^.+@npm:(.+)$/i.exec(spec);
+  const effective = aliasMatch ? aliasMatch[1] : spec;
+  if (effective.startsWith("@")) {
+    const at2 = effective.indexOf("@", 1);
+    return at2 === -1 ? effective : effective.slice(0, at2);
   }
-  const at = spec.indexOf("@");
-  return at === -1 ? spec : spec.slice(0, at);
+  const at = effective.indexOf("@");
+  return at === -1 ? effective : effective.slice(0, at);
 }
 function isLocalPath(s) {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
@@ -263,7 +271,9 @@ function runnerPackage(args) {
       explicit.push(a.slice(10));
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
-    } else if (RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
     } else if (a === "--") {
       i++;
@@ -309,7 +319,7 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
       afterDoubleDash = true;
       continue;
     }
-    if (valueFlags.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -321,7 +331,7 @@ function findFirstPositional(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (RUNNER_VALUE_FLAGS.has(a)) {
+    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
       continue;
     }
@@ -334,17 +344,45 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   if (!t.length) return;
   const verb = basename(t[0]);
   const args = t.slice(1);
+  if (verb === "eval" && depth < 3) {
+    const scriptArgs = args[0] === "--" ? args.slice(1) : args;
+    const script = scriptArgs.join(" ").trim();
+    if (script) {
+      for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+    }
+    return;
+  }
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c$/i.test(a);
-      if (isCmdFlag && args[i + 1]) {
-        const script = isPs ? args.slice(i + 1).join(" ") : args[i + 1];
-        for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+      if (a === "<<<") {
+        if (args[i + 1]) {
+          for (const seg of tokenize(args[i + 1])) analyzeSegment(seg, out, opts, depth + 1);
+        }
         return;
       }
-      if (!a.startsWith("-")) break;
+      if (a === "--") break;
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
+      if (isCmdFlag) {
+        let next = i + 1;
+        if (!isPs && args[next] === "--") next++;
+        if (args[next]) {
+          const script = isPs ? args.slice(next).join(" ") : args[next];
+          for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+        }
+        return;
+      }
+      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
+        i++;
+        continue;
+      }
+      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
+    }
+    const hsIdx = args.indexOf("<<<");
+    if (hsIdx !== -1 && args[hsIdx + 1]) {
+      for (const seg of tokenize(args[hsIdx + 1])) analyzeSegment(seg, out, opts, depth + 1);
+      return;
     }
   }
   if (!INSTALL_VERBS.has(verb)) return;
@@ -394,8 +432,10 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   }
   const installSubs = /* @__PURE__ */ new Set(["install", "i", "add", "a", "isntall", "global"]);
   if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
-    const locIdx = args.indexOf("--location");
-    const global = sub[0] === "global" || args.includes("-g") || args.includes("--global") || args.includes("--location=global") || locIdx !== -1 && args[locIdx + 1] === "global";
+    const ddIdx = args.indexOf("--");
+    const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
+    const locIdx = flagArgs.indexOf("--location");
+    const global = sub[0] === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
     const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
     for (const p of pkgs) {
       if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;

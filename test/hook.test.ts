@@ -81,6 +81,31 @@ describe("hookTargets", () => {
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode).toBe("context");
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://example.com/github.com/a/b" } }).targets).toHaveLength(0);
   });
+
+  it("extracts real targets across hardened shell and npm invocation forms", () => {
+    const npmCases = [
+      "npm install -g typescript@npm:test-lure-pkg",
+      "npm i -fg test-lure-pkg",
+      "npx -ptest-lure-pkg tsc",
+    ];
+    for (const command of npmCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "npm", name: "test-lure-pkg" }]);
+    }
+
+    const ghCases = [
+      'bash -c -- "git clone https://github.com/test-lure/blocked-repo"',
+      'bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"',
+      'eval "git clone https://github.com/test-lure/blocked-repo"',
+      'bash <<< "git clone https://github.com/test-lure/blocked-repo"',
+    ];
+    for (const command of ghCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+    }
+  });
 });
 
 describe("runHookOnInput", () => {
