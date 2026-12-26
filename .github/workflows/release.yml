@@ -61,7 +61,9 @@ jobs:
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
         with:
-          name: npm-tarball-${{ github.run_id }}-${{ github.run_attempt }}
+          # Same name on every attempt, so re-running only a failed publish still finds it.
+          name: npm-tarball
+          overwrite: true
           path: ${{ steps.pack.outputs.tarball }}
           if-no-files-found: error
           retention-days: 1
@@ -81,7 +83,7 @@ jobs:
       - name: Download tarball artifact
         uses: actions/download-artifact@v4
         with:
-          name: npm-tarball-${{ github.run_id }}-${{ github.run_attempt }}
+          name: npm-tarball
           path: dist-tarball
 
       - name: Publish to npm with provenance
@@ -92,7 +94,8 @@ jobs:
           if [ -n "$NODE_AUTH_TOKEN" ]; then
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' >> ~/.npmrc
           fi
-          npm publish "dist-tarball/${TARBALL}" --provenance --access public --ignore-scripts
+          # Without the leading ./ npm reads this as the GitHub repository dist-tarball/<file>.
+          npm publish "./dist-tarball/${TARBALL}" --provenance --access public --ignore-scripts
 
   github-release:
     needs: publish-npm
