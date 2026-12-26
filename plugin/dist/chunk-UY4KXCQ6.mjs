@@ -525,11 +525,9 @@ function evidenceLine(e, lang, paint) {
   const mark = e.severity === "critical" ? paint("red", "\u2716") : e.severity === "trust" ? paint("green", "\u2713") : paint("yellow", "!");
   return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
 }
-function oneLineReason(r, lang) {
-  const top = r.evidence.slice(0, 3).map((e) => e.title[lang]);
-  const label = VERDICT_LABEL[r.verdict][lang];
-  const subject = r.repo ?? r.target;
-  return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
+function resultSubject(r) {
+  if (r.npmPackage) return r.repo ? `${r.npmPackage} \u2192 ${r.repo}` : r.npmPackage;
+  return r.repo ?? r.target;
 }
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
@@ -575,6 +573,6 @@ export {
   extractTargetsFromArgv,
   detectLang,
   VERDICT_LABEL,
-  oneLineReason,
+  resultSubject,
   formatResult
 };
