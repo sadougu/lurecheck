@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-36NVMUPB.mjs";
+} from "./chunk-T62ADRR6.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -25,7 +25,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-VFE2ET7S.mjs";
+} from "./chunk-HN4AOXI3.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -75,7 +75,16 @@ function parseJsonConfig(content) {
     }
   }
 }
-var TOML_ESCAPES = { b: "\b", t: "	", n: "\n", f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
+var TOML_ESCAPES = {
+  b: "\b",
+  t: "	",
+  n: "\n",
+  f: "\f",
+  r: "\r",
+  e: "\x1B",
+  '"': '"',
+  "\\": "\\"
+};
 var TOML_MAX_DEPTH = 50;
 var TomlReader = class {
   constructor(s) {
@@ -92,8 +101,9 @@ var TomlReader = class {
         this.expect("]]");
         const parent = this.descend(root, path.slice(0, -1));
         const name = path[path.length - 1];
-        const list = Array.isArray(parent[name]) ? parent[name] : parent[name] = [];
-        list.push(table = /* @__PURE__ */ Object.create(null));
+        if (!Array.isArray(parent[name])) parent[name] = [];
+        table = /* @__PURE__ */ Object.create(null);
+        parent[name].push(table);
       } else if (this.take("[")) {
         const path = this.key();
         this.expect("]");
@@ -214,7 +224,9 @@ var TomlReader = class {
     const known = TOML_ESCAPES[c];
     if (known !== void 0) return known;
     if (c === "u" || c === "U") {
-      const hex = this.s.slice(this.i, this.i += c === "u" ? 4 : 8);
+      const start = this.i;
+      this.i += c === "u" ? 4 : 8;
+      const hex = this.s.slice(start, this.i);
       const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
       if (code > 1114111) this.fail();
       return String.fromCodePoint(code);
@@ -407,7 +419,8 @@ function inferAgentFromPath(filePath) {
   if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
   if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
   if (lower.includes("/.cursor/")) return "Cursor";
-  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/")) return "VS Code";
+  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/"))
+    return "VS Code";
   if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
   if (lower.includes("windsurf")) return "Windsurf";
   if (lower.includes("/.gemini/")) return "Gemini CLI";
@@ -505,7 +518,8 @@ function collectServerMap(map, source, out, namePrefix = "") {
   }
 }
 function parseMcpConfig(parsed, source) {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new ScanPathError("expected an object at the top level");
   const root = parsed;
   const items = [];
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
@@ -773,7 +787,16 @@ async function scanLocalConfigs(checker, opts = {}) {
 var VERSION = "0.1.5";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
-  const f = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
+  const f = {
+    json: false,
+    lang: null,
+    langError: null,
+    noIoc: false,
+    scope: null,
+    help: false,
+    unknown: [],
+    positional: []
+  };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -952,11 +975,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-EOYQ6VJ5.mjs");
+      const { runHook } = await import("./hook-VN2VHHIK.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-USCENR54.mjs");
+      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
       await runMcpServer();
       return -1;
     }

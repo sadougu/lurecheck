@@ -10,10 +10,10 @@ import {
 } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport } from "./report.js";
-import { scanLocalConfigs, ScanPathError } from "./scan.js";
+import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanScope } from "./types.js";
+import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.5";
@@ -35,7 +35,16 @@ interface Flags {
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 
 function parseFlags(args: string[]): Flags {
-  const f: Flags = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
+  const f: Flags = {
+    json: false,
+    lang: null,
+    langError: null,
+    noIoc: false,
+    scope: null,
+    help: false,
+    unknown: [],
+    positional: [],
+  };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -147,7 +156,7 @@ async function cmdScan(flags: Flags): Promise<number> {
   }
 
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  let report;
+  let report: ScanReport;
   try {
     report = await scanLocalConfigs(checker, {
       paths: flags.positional.length > 0 ? flags.positional : undefined,

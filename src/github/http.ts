@@ -105,7 +105,15 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
   return { reason: "network" };
 }
 
-const KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
+const KEPT_HEADERS = [
+  "etag",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "x-ratelimit-resource",
+  "retry-after",
+  "content-type",
+  "link",
+];
 
 function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -126,7 +134,11 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
  * Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached.
  * With `whole`, a body over the cap throws: half a JSON document must not be parsed or cached.
  */
-export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false): Promise<string> {
+export async function readResponseBody(
+  res: Response,
+  maxBytes = DEFAULT_MAX_BODY_BYTES,
+  whole = false,
+): Promise<string> {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {});
     return "";
@@ -450,7 +462,16 @@ export class Http {
         waiters: 0,
         settled: false,
       };
-      entry.promise = this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, controller.signal, opts).finally(() => {
+      entry.promise = this.fetchAndCache(
+        url,
+        accept,
+        cacheKey,
+        reqHeaders,
+        cached,
+        staleEligible,
+        controller.signal,
+        opts,
+      ).finally(() => {
         entry.settled = true;
         if (this.inFlight.get(cacheKey) === entry) {
           this.inFlight.delete(cacheKey);

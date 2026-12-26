@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
@@ -137,7 +137,7 @@ function isSkillDirectory(dir: string): boolean {
 function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<string>, out: DiscoveredSource[]): void {
   const st = safeStat(rootDir);
   if (!st?.isDirectory()) return;
-  let entries;
+  let entries: Dirent[];
   try {
     entries = readdirSync(rootDir, { withFileTypes: true });
   } catch {
@@ -201,7 +201,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
 
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
-    let st;
+    let st: Stats;
     try {
       st = statSync(full);
     } catch {
@@ -258,7 +258,8 @@ function inferAgentFromPath(filePath: string): string {
   if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
   if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
   if (lower.includes("/.cursor/")) return "Cursor";
-  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/")) return "VS Code";
+  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/"))
+    return "VS Code";
   if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
   if (lower.includes("windsurf")) return "Windsurf";
   if (lower.includes("/.gemini/")) return "Gemini CLI";
@@ -367,12 +368,7 @@ function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]
   return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
 }
 
-function collectServerMap(
-  map: unknown,
-  source: DiscoveredSource,
-  out: ExtractedItem[],
-  namePrefix = "",
-): void {
+function collectServerMap(map: unknown, source: DiscoveredSource, out: ExtractedItem[], namePrefix = ""): void {
   if (!map || typeof map !== "object" || Array.isArray(map)) return;
   for (const [name, raw] of Object.entries(map as Record<string, unknown>)) {
     const spec = pickSafeServerSpec(raw);
@@ -387,7 +383,8 @@ function collectServerMap(
 }
 
 function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedItem[] {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new ScanPathError("expected an object at the top level");
 
   const root = parsed as Record<string, unknown>;
   const items: ExtractedItem[] = [];
@@ -593,9 +590,7 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
  */
 export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit
-    ? resolveExplicitSources(opts.paths!, opts.cwd)
-    : discoverLocalSources(opts);
+  const sources = explicit ? resolveExplicitSources(opts.paths!, opts.cwd) : discoverLocalSources(opts);
 
   const itemsBySource = new Map<string, { source: DiscoveredSource; items: ExtractedItem[] }>();
   const uniqueTargets = new Map<string, Target>();

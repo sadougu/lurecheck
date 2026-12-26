@@ -11,7 +11,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-VFE2ET7S.mjs";
+} from "./chunk-HN4AOXI3.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -173,7 +173,19 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "powershell",
   "pwsh"
 ]);
-var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
+var WRAPPERS = /* @__PURE__ */ new Set([
+  "sudo",
+  "env",
+  "time",
+  "nohup",
+  "command",
+  "exec",
+  "nice",
+  "doas",
+  "timeout",
+  "stdbuf",
+  "caffeinate"
+]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
 var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
@@ -212,7 +224,9 @@ var NON_FETCH_SUBCOMMANDS = {
     "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree"
   ),
   gh: /* @__PURE__ */ new Set([
-    ...words("issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"),
+    ...words(
+      "issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"
+    ),
     ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
     ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
     ...phrases("release", "create view list edit delete upload delete-asset"),
@@ -317,7 +331,8 @@ function tokenize(command) {
         i++;
         continue;
       }
-      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")) i++;
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&"))
+        i++;
       while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "	")) i++;
       let rq = null;
       while (i + 1 < command.length) {
@@ -380,7 +395,8 @@ function packageTarget(spec, out, opts) {
   }
   const name = stripVersion(spec).toLowerCase();
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+    return;
   out.push({ kind: "npm", name, raw: spec });
 }
 var PIP_VALUE_FLAGS = words(
@@ -887,7 +903,10 @@ var VERDICT_LABEL = {
   error: { en: "ERROR", zh: "\u51FA\u9519" }
 };
 var BELOW_THRESHOLD_LABEL = {
-  weak: { en: "BELOW REVIEW THRESHOLD \u2014 weak signals only, listed below", zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u53EA\u6709\u8F83\u5F31\u7684\u4FE1\u53F7\uFF0C\u89C1\u4E0B\u6587" },
+  weak: {
+    en: "BELOW REVIEW THRESHOLD \u2014 weak signals only, listed below",
+    zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u53EA\u6709\u8F83\u5F31\u7684\u4FE1\u53F7\uFF0C\u89C1\u4E0B\u6587"
+  },
   offset: {
     en: "BELOW REVIEW THRESHOLD \u2014 risk signals offset by trust signals, both listed below",
     zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u6709\u98CE\u9669\u4FE1\u53F7\uFF0C\u4F46\u88AB\u4FE1\u4EFB\u4FE1\u53F7\u62B5\u6D88\uFF0C\u89C1\u4E0B\u6587"
@@ -898,7 +917,14 @@ function verdictLabel(r, lang) {
   const { riskTotal, thresholds } = deriveScoreBreakdown(r);
   return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
-var COLORS = { red: "\x1B[31m", yellow: "\x1B[33m", green: "\x1B[32m", dim: "\x1B[2m", bold: "\x1B[1m", reset: "\x1B[0m" };
+var COLORS = {
+  red: "\x1B[31m",
+  yellow: "\x1B[33m",
+  green: "\x1B[32m",
+  dim: "\x1B[2m",
+  bold: "\x1B[1m",
+  reset: "\x1B[0m"
+};
 function painter(enabled) {
   return (color, s) => enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
 }
@@ -1011,7 +1037,10 @@ function formatResult(r, lang, color = false) {
     const missingNames = r.coverage.missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
     const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missingNames.join("\u3001")}` : `missing: ${missingNames.join(", ")}`;
     lines.push(
-      paint("dim", lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`)
+      paint(
+        "dim",
+        lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`
+      )
     );
   }
   const isStale = Boolean(r.stale || r.coverage.stale);
@@ -1127,7 +1156,9 @@ function formatScanReport(report, lang, color = false) {
       const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
       const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
-      lines.push(`  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`);
+      lines.push(
+        `  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`
+      );
       for (const e of r.evidence.slice(0, 3)) {
         const mark = e.severity === "critical" ? paint("red", "\u2716") : paint("yellow", "!");
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);

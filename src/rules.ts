@@ -6,10 +6,10 @@ import {
   LURE_EXT,
   maxSameUrlCount,
   obfuscatedInstallHits,
-  readmeStats,
-  runAnywayHits,
   type ReadmeLink,
   type ReadmeStats,
+  readmeStats,
+  runAnywayHits,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
@@ -45,18 +45,25 @@ function ev(
   return { ruleId, severity, weight, title, detail, data };
 }
 
-const short = (urls: string[], n = 3) => urls.slice(0, n).map((u) => sanitizeInlineText(u)).join(", ");
+const short = (urls: string[], n = 3) =>
+  urls
+    .slice(0, n)
+    .map((u) => sanitizeInlineText(u))
+    .join(", ");
 
 // ---------------------------------------------------------------- helpers
 
-const MANIFESTS = /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml|setup\.py|setup\.cfg|requirements\.txt|Cargo\.toml|go\.mod|server\.json|plugin\.json|marketplace\.json|deno\.json|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|.*\.csproj|Package\.swift|CMakeLists\.txt|Makefile)$/i;
-const IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
+const MANIFESTS =
+  /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml|setup\.py|setup\.cfg|requirements\.txt|Cargo\.toml|go\.mod|server\.json|plugin\.json|marketplace\.json|deno\.json|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|.*\.csproj|Package\.swift|CMakeLists\.txt|Makefile)$/i;
+const IGNORED_TREE_DIRS =
+  /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
 
 function treeArchives(ctx: RuleContext): { path: string; size: number }[] {
   if (ctx._treeArchives !== undefined) return ctx._treeArchives;
-  return (ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
+  ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path),
-  ));
+  );
+  return ctx._treeArchives;
 }
 
 function hasManifest(ctx: RuleContext): boolean {
@@ -64,14 +71,20 @@ function hasManifest(ctx: RuleContext): boolean {
 }
 
 function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
-  if (ctx._ciBuiltReleases !== undefined) return ctx._ciBuiltReleases;
+  if (ctx._ciBuiltReleases === undefined) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
+  return ctx._ciBuiltReleases;
+}
+
+function computeCiBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return (ctx._ciBuiltReleases = { ci: false, checksums: false });
+  if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some((a) =>
-    /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name),
+    /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
+      a.name,
+    ),
   );
-  return (ctx._ciBuiltReleases = { ci, checksums });
+  return { ci, checksums };
 }
 
 /** Owner commits made after the copied history, or simply the owner's commits. */
@@ -84,17 +97,27 @@ const README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 
 /** Verified organization, or an account at least 3 years old with 100+ followers. */
 function isEstablished(ctx: RuleContext): boolean {
-  if (ctx._isEstablished !== undefined) return ctx._isEstablished;
+  if (ctx._isEstablished === undefined) ctx._isEstablished = computeEstablished(ctx);
+  return ctx._isEstablished;
+}
+
+function computeEstablished(ctx: RuleContext): boolean {
   const o = ctx.data.owner;
-  if (!o) return (ctx._isEstablished = false);
-  if (o.type === "Organization" && o.isVerified) return (ctx._isEstablished = true);
-  if (!o.createdAt || o.followers === null) return (ctx._isEstablished = false);
-  return (ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100);
+  if (!o) return false;
+  if (o.type === "Organization" && o.isVerified) return true;
+  if (!o.createdAt || o.followers === null) return false;
+  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 
 /** Real community activity: forks proportional to stars, watchers, and open issues/PRs. */
 function hasOrganicEngagement(meta: RepoMeta): boolean {
-  return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
+  return (
+    meta.stars >= 20 &&
+    meta.forks / meta.stars >= 0.02 &&
+    (meta.watchers ?? 0) >= 3 &&
+    meta.hasIssues &&
+    meta.openIssues >= 1
+  );
 }
 
 /**
@@ -120,8 +143,8 @@ function isSelfBlobTextScript(l: ReadmeLink): boolean {
 }
 
 function cachedRunAnywayHits(ctx: RuleContext): string[] {
-  if (ctx._runAnywayHits !== undefined) return ctx._runAnywayHits;
-  return (ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? ""));
+  if (ctx._runAnywayHits === undefined) ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  return ctx._runAnywayHits;
 }
 
 /**
@@ -136,13 +159,21 @@ function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return (ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
-    if (l.location === "other-github" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (
+      l.location === "other-github" &&
+      l.linkOwner !== undefined &&
+      selfOwners.includes(l.linkOwner) &&
+      established &&
+      /\/releases\/(latest\/)?download\//i.test(l.url)
+    )
+      return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
-  }));
+  });
+  return ctx._suspiciousArchiveLinks;
 }
 
 // ---------------------------------------------------------------- critical
@@ -180,13 +211,10 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
 
   const funnelShare = links.length >= 2 && share >= 0.5;
   const repeatedUrl =
-    links.length >= 2 &&
-    (maxSameNonRelease >= 3 || (maxSameSuspicious >= 3 && !(strongTrust && share < 0.25)));
+    links.length >= 2 && (maxSameNonRelease >= 3 || (maxSameSuspicious >= 3 && !(strongTrust && share < 0.25)));
   const hardCoaching = coaching.some((c) => !MILD_BINARY_FAQ_COACHING.has(c));
   const inTreeWithCoaching =
-    inTreeLinks.length >= 1 &&
-    coaching.length >= 1 &&
-    !(strongTrust && share < 0.25 && !hardCoaching);
+    inTreeLinks.length >= 1 && coaching.length >= 1 && !(strongTrust && share < 0.25 && !hardCoaching);
 
   const decisive = funnelShare || repeatedUrl || inTreeWithCoaching;
   if (!decisive) return null;
@@ -203,13 +231,19 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
       en: `${links.length} of ${ctx.readme.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
       zh: `README 的 ${ctx.readme.clickable.length} 个链接里有 ${links.length} 个指向${urls.length === 1 ? "同一个文件" : "压缩包/可执行文件"}（${short(urls)}）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。`,
     },
-    { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching },
+    {
+      archiveLinks: links.length,
+      clickableLinks: ctx.readme.clickable.length,
+      share: Number(share.toFixed(2)),
+      urls,
+      coaching,
+    },
   );
 }
 
 const readmeArchiveLure: Rule = (ctx) => {
-  if (ctx._readmeArchiveLure !== undefined) return ctx._readmeArchiveLure;
-  return (ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx));
+  if (ctx._readmeArchiveLure === undefined) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  return ctx._readmeArchiveLure;
 };
 
 const obfuscatedInstall: Rule = (ctx) => {
@@ -233,7 +267,7 @@ const obfuscatedInstall: Rule = (ctx) => {
 
 const clonedHistory: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "copied-history") return null;
+  if (imp?.method !== "copied-history") return null;
   const owned = ownerCommits(ctx);
   const readmeOnly = owned.length > 0 && owned.every((c) => README_ONLY_MSG.test(c.message.trim()));
   const original = imp.original.toLowerCase();
@@ -250,13 +284,21 @@ const clonedHistory: Rule = (ctx) => {
     decisive ? "critical" : "signal",
     decisive ? 100 : 20,
     decisive
-      ? { en: `Copy of ${origDisplay} re-published under another account`, zh: `${origDisplay} 的复制品，被换了个账号重新发布` }
+      ? {
+          en: `Copy of ${origDisplay} re-published under another account`,
+          zh: `${origDisplay} 的复制品，被换了个账号重新发布`,
+        }
       : { en: `History copied from ${origDisplay}`, zh: `提交历史复制自 ${origDisplay}` },
     {
       en: `Commit ${shaDisplay} also exists in ${origDisplay} (${imp.originalStars.toLocaleString("en")} stars), but this repo is not a GitHub fork.${readmeOnly ? ` Every commit by ${ownerDisplay} only edits the README.` : ""}${lure ? " It also ships or links an archive." : ""} Use the original instead.`,
       zh: `提交 ${shaDisplay} 同样存在于 ${origDisplay}（${imp.originalStars.toLocaleString("en")} 星），但本仓库并不是 GitHub fork。${readmeOnly ? `${ownerDisplay} 的所有提交都只改了 README。` : ""}${lure ? "它还附带或链接了压缩包。" : ""}请改用原仓库。`,
     },
-    { original: imp.original, originalStars: imp.originalStars, copiedSha: imp.copiedSha, readmeOnlyOwnerCommits: readmeOnly },
+    {
+      original: imp.original,
+      originalStars: imp.originalStars,
+      copiedSha: imp.copiedSha,
+      readmeOnlyOwnerCommits: readmeOnly,
+    },
   );
 };
 
@@ -273,7 +315,16 @@ const archiveCta: Rule = (ctx) => {
     "signal",
     20,
     { en: "README links straight to an archive or executable", zh: "README 直接链接到压缩包或可执行文件" },
-    { en: `Linked file: ${short(links.map((l) => l.url), 2)}.`, zh: `链接的文件：${short(links.map((l) => l.url), 2)}。` },
+    {
+      en: `Linked file: ${short(
+        links.map((l) => l.url),
+        2,
+      )}.`,
+      zh: `链接的文件：${short(
+        links.map((l) => l.url),
+        2,
+      )}。`,
+    },
     { urls: links.map((l) => l.url) },
   );
 };
@@ -311,7 +362,10 @@ const redirectsToOtherRepo: Rule = (ctx) => {
     "README_REDIRECTS_TO_OTHER_REPO",
     "signal",
     weight,
-    { en: `README sends you to another repository (${repoDisplay}) to download`, zh: `README 把你引到另一个仓库（${repoDisplay}）去下载` },
+    {
+      en: `README sends you to another repository (${repoDisplay}) to download`,
+      zh: `README 把你引到另一个仓库（${repoDisplay}）去下载`,
+    },
     {
       en: `${top.count} of ${ctx.readme.clickable.length} links go to ${repoDisplay}${top.releaseLinks ? `, ${top.releaseLinks} of them to its releases or files` : ""}. Lures keep the payload in a second repo so this one looks clean.`,
       zh: `${ctx.readme.clickable.length} 个链接里有 ${top.count} 个指向 ${repoDisplay}${top.releaseLinks ? `，其中 ${top.releaseLinks} 个指向它的 Releases 或文件` : ""}。诱饵会把载荷放在另一个仓库，让这个仓库看起来干净。`,
@@ -405,8 +459,10 @@ const popularityWithoutEngagement: Rule = ({ meta }) => {
   );
 };
 
-const STRONG_PIRACY = /\b(crack(ed|s)?|keygen|activator|kms[- ]?pico|serial[- ]?keys?|license[- ]?keys?[- ]free|pre[- ]?activated|full[- ]version[- ]free|free[- ]download|warez|nulled|patch(ed)?[- ]crack)\b/i;
-const WEAK_PIRACY = /\b(installer|setup|desktop[- ](edition|installer|setup)|pre[- ]?configured|portable)\b.*\b20(2[5-9])\b|\b(pro|premier|premium|ultimate|studio|suite)\s*20(2[5-9])\b/i;
+const STRONG_PIRACY =
+  /\b(crack(ed|s)?|keygen|activator|kms[- ]?pico|serial[- ]?keys?|license[- ]?keys?[- ]free|pre[- ]?activated|full[- ]version[- ]free|free[- ]download|warez|nulled|patch(ed)?[- ]crack)\b/i;
+const WEAK_PIRACY =
+  /\b(installer|setup|desktop[- ](edition|installer|setup)|pre[- ]?configured|portable)\b.*\b20(2[5-9])\b|\b(pro|premier|premium|ultimate|studio|suite)\s*20(2[5-9])\b/i;
 
 const piracyTerms: Rule = ({ meta }) => {
   const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
@@ -418,7 +474,10 @@ const piracyTerms: Rule = ({ meta }) => {
     "PIRACY_BAIT",
     "signal",
     strong ? 35 : 15,
-    { en: "Name, description or topics advertise cracked or free paid software", zh: "名称、描述或话题标签在宣传破解版或免费的付费软件" },
+    {
+      en: "Name, description or topics advertise cracked or free paid software",
+      zh: "名称、描述或话题标签在宣传破解版或免费的付费软件",
+    },
     {
       en: `Matched "${matched}". Fake installers for paid software are the most common GitHub malware lure.`,
       zh: `命中"${matched}"。付费软件的"免费安装包"是 GitHub 上最常见的恶意诱饵。`,
@@ -605,7 +664,10 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
 const pagesRedirect: Rule = (ctx) => {
   const owner = ctx.meta.owner.toLowerCase();
   const hit = ctx.readme?.clickable.find(
-    (l) => l.kind === "pages" && l.url.toLowerCase().includes(`${owner}.github.io`) && /download|get it|install|setup|下载/.test(l.context),
+    (l) =>
+      l.kind === "pages" &&
+      l.url.toLowerCase().includes(`${owner}.github.io`) &&
+      /download|get it|install|setup|下载/.test(l.context),
   );
   if (!hit) return null;
   const urlDisplay = sanitizeInlineText(hit.url);
@@ -678,14 +740,17 @@ const lookalikeOwner: Rule = (ctx) => {
 
 const sameNameAsPopular: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "same-name") return null;
+  if (imp?.method !== "same-name") return null;
   if (imp.ownerDistance !== undefined && imp.ownerDistance >= 1 && imp.ownerDistance <= 2) return null;
   const origDisplay = sanitizeInlineText(imp.original);
   return ev(
     "SAME_NAME_AS_POPULAR",
     "signal",
     5,
-    { en: `A much more popular repository has the same name: ${origDisplay}`, zh: `有一个热门得多的同名仓库：${origDisplay}` },
+    {
+      en: `A much more popular repository has the same name: ${origDisplay}`,
+      zh: `有一个热门得多的同名仓库：${origDisplay}`,
+    },
     {
       en: `${origDisplay} has ${imp.originalStars.toLocaleString("en")} stars. If you were looking for that project, this is not it.`,
       zh: `${origDisplay} 有 ${imp.originalStars.toLocaleString("en")} 星。如果你要找的是那个项目，这个不是。`,
@@ -729,7 +794,10 @@ const throwawayOwner: Rule = (ctx) => {
     "signal",
     5,
     { en: "Owner has no followers and almost no repositories", zh: "作者没有关注者，几乎没有别的仓库" },
-    { en: `${o.followers} followers, ${o.publicRepos} public repos.`, zh: `${o.followers} 个关注者，${o.publicRepos} 个公开仓库。` },
+    {
+      en: `${o.followers} followers, ${o.publicRepos} public repos.`,
+      zh: `${o.followers} 个关注者，${o.publicRepos} 个公开仓库。`,
+    },
   );
 };
 
@@ -774,8 +842,14 @@ const mcpRegistry: Rule = ({ data }) => {
     domain ? -25 : -5,
     { en: "Listed in the official MCP Registry", zh: "已登记在官方 MCP Registry" },
     domain
-      ? { en: `As ${displayName}, a namespace that requires proving control of the domain.`, zh: `登记名为 ${displayName}，这个命名空间需要证明对域名的控制权。` }
-      : { en: `As ${displayName}. This only proves control of the GitHub account.`, zh: `登记名为 ${displayName}，只能证明控制了该 GitHub 账号。` },
+      ? {
+          en: `As ${displayName}, a namespace that requires proving control of the domain.`,
+          zh: `登记名为 ${displayName}，这个命名空间需要证明对域名的控制权。`,
+        }
+      : {
+          en: `As ${displayName}. This only proves control of the GitHub account.`,
+          zh: `登记名为 ${displayName}，只能证明控制了该 GitHub 账号。`,
+        },
     { names: reg.names },
   );
 };
@@ -805,7 +879,10 @@ const establishedOwner: Rule = (ctx) => {
     "trust",
     -15,
     { en: "Owner is an established account", zh: "作者是长期活跃的账号" },
-    { en: `${Math.floor(years)} years old, ${o.followers.toLocaleString("en")} followers.`, zh: `注册 ${Math.floor(years)} 年，${o.followers.toLocaleString("en")} 个关注者。` },
+    {
+      en: `${Math.floor(years)} years old, ${o.followers.toLocaleString("en")} followers.`,
+      zh: `注册 ${Math.floor(years)} 年，${o.followers.toLocaleString("en")} 个关注者。`,
+    },
   );
 };
 
@@ -816,7 +893,10 @@ const organicEngagement: Rule = ({ meta }) => {
     "trust",
     -10,
     { en: "People fork, watch and file issues", zh: "有人 fork、关注并提交 issue" },
-    { en: `${meta.forks} forks, ${meta.watchers} watchers, ${meta.openIssues} open issues/PRs.`, zh: `${meta.forks} 个 fork、${meta.watchers} 个关注者、${meta.openIssues} 个未关闭的 issue/PR。` },
+    {
+      en: `${meta.forks} forks, ${meta.watchers} watchers, ${meta.openIssues} open issues/PRs.`,
+      zh: `${meta.forks} 个 fork、${meta.watchers} 个关注者、${meta.openIssues} 个未关闭的 issue/PR。`,
+    },
   );
 };
 

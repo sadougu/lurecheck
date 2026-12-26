@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-LJBSZHDE.mjs";
+} from "./chunk-GA4X374E.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-36NVMUPB.mjs";
+} from "./chunk-T62ADRR6.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-VFE2ET7S.mjs";
+} from "./chunk-HN4AOXI3.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36750,9 +36750,18 @@ var rankCandidatesOutputShape = {
 var scanReportOutputShape = {
   scope: external_exports.string(),
   scannedAt: external_exports.string(),
-  summary: external_exports.looseObject({ sources: external_exports.number(), targets: external_exports.number(), skipped: external_exports.number(), worstVerdict: verdictSchema.nullable() }),
-  results: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), ...checkResultShape })),
-  skipped: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })),
+  summary: external_exports.looseObject({
+    sources: external_exports.number(),
+    targets: external_exports.number(),
+    skipped: external_exports.number(),
+    worstVerdict: verdictSchema.nullable()
+  }),
+  results: external_exports.array(
+    external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), ...checkResultShape })
+  ),
+  skipped: external_exports.array(
+    external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })
+  ),
   unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
 };
 var MAX_COMMAND_TARGETS = 5;
@@ -36972,7 +36981,8 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
           structuredContent: serializeScanReport(report, activeLang)
         };
       } catch (err) {
-        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
+        if (err instanceof ScanPathError)
+          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
         throw err;
       }
     }

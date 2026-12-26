@@ -98,7 +98,15 @@ function classifyError(err) {
   }
   return { reason: "network" };
 }
-var KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
+var KEPT_HEADERS = [
+  "etag",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "x-ratelimit-resource",
+  "retry-after",
+  "content-type",
+  "link"
+];
 function combinedSignal(timeoutMs, signal) {
   const timeout = AbortSignal.timeout(timeoutMs);
   if (!signal) return timeout;
@@ -329,7 +337,16 @@ var Http = class {
         waiters: 0,
         settled: false
       };
-      entry.promise = this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, controller.signal, opts).finally(() => {
+      entry.promise = this.fetchAndCache(
+        url,
+        accept,
+        cacheKey,
+        reqHeaders,
+        cached,
+        staleEligible,
+        controller.signal,
+        opts
+      ).finally(() => {
         entry.settled = true;
         if (this.inFlight.get(cacheKey) === entry) {
           this.inFlight.delete(cacheKey);
@@ -460,18 +477,9 @@ var PROXIED_URL = /https?:\/\/(?:www\.|codeload\.)?github\.com[.:/].*|https?:\/\
 var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
 var GITHUB_PAGE_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com"]);
 var GITHUB_ALL_HOSTS = /* @__PURE__ */ new Set([...GITHUB_PAGE_HOSTS, "raw.githubusercontent.com", "codeload.github.com"]);
-var GITHUB_BARE_URL = new RegExp(
-  String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`,
-  "i"
-);
-var CODELOAD_BARE_URL = new RegExp(
-  String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`,
-  "i"
-);
-var RAW_BARE_URL = new RegExp(
-  String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`,
-  "i"
-);
+var GITHUB_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`, "i");
+var CODELOAD_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
+var RAW_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
 var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com\.?:/*(${OWNER})/+(${REPO})`, "i");
 var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "orgs",
@@ -578,7 +586,7 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -665,7 +673,10 @@ function safeDecodeURIComponent(value) {
     return value;
   }
 }
-var STRUCTURED_ESCAPE_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+var STRUCTURED_ESCAPE_RE = (
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g
+);
 var SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
 var INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
 var LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
@@ -1141,102 +1152,6 @@ function cliLangError(command, value, lang) {
   return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
 }
 
-// src/sources/ioc.ts
-import { readFileSync } from "fs";
-var IOC_SOURCES = [
-  {
-    id: "island-agentbaiting-2026-07",
-    url: "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
-    attribution: "Island Security Research, AgentBaiting / FakeGit (July 2026)"
-  }
-];
-var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
-var LOCAL_SOURCE = "local";
-var IocStore = class _IocStore {
-  entries = /* @__PURE__ */ new Map();
-  loaded = [];
-  stale = [];
-  failed = [];
-  staleFetchedAt = null;
-  /** Builds a store from known `owner/repo` strings (tests, local lists). */
-  static fromList(list, sourceId = "local") {
-    const store = new _IocStore();
-    store.addLines(list.join("\n"), sourceId);
-    store.loaded.push(sourceId);
-    return store;
-  }
-  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
-  static async load(http, opts = {}) {
-    const store = new _IocStore();
-    const sources = opts.sources ?? IOC_SOURCES;
-    await Promise.all(
-      sources.map(async (src) => {
-        try {
-          const { response, stale, fetchedAt } = await http.get(
-            src.url,
-            { Accept: "text/plain" },
-            IOC_TTL_MS,
-            opts.signal,
-            { staleIfError: true }
-          );
-          if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-          store.addLines(response.body, src.attribution);
-          if (stale) {
-            store.stale.push(src.id);
-            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
-              store.staleFetchedAt = fetchedAt;
-            }
-          } else {
-            store.loaded.push(src.id);
-          }
-        } catch {
-          store.failed.push(src.id);
-        }
-      })
-    );
-    const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
-    if (local) {
-      try {
-        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
-        store.loaded.push(LOCAL_SOURCE);
-      } catch {
-        store.failed.push(LOCAL_SOURCE);
-      }
-    }
-    return store;
-  }
-  /**
-   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
-   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
-   * leniently here: a line dropped for its format is a blocked repository let through.
-   */
-  addLines(text, source) {
-    for (const line of text.split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
-      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
-      if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
-      if (ref) this.entries.set(refKey(ref), source);
-    }
-  }
-  /** Public sources that could not be loaded, not even from an expired cache. */
-  get missingPublic() {
-    return this.failed.some((id) => id !== LOCAL_SOURCE);
-  }
-  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
-  get needsRetry() {
-    return this.missingPublic || this.stale.length > 0;
-  }
-  get size() {
-    return this.entries.size;
-  }
-  lookup(ref) {
-    const source = this.entries.get(refKey(ref));
-    return source ? { source } : null;
-  }
-};
-
 // src/score.ts
 var HIGH_THRESHOLD = 60;
 var REVIEW_THRESHOLD = 30;
@@ -1342,6 +1257,102 @@ var VERDICT_RANK = {
   "no-lure-signals": 0
 };
 
+// src/sources/ioc.ts
+import { readFileSync } from "fs";
+var IOC_SOURCES = [
+  {
+    id: "island-agentbaiting-2026-07",
+    url: "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
+    attribution: "Island Security Research, AgentBaiting / FakeGit (July 2026)"
+  }
+];
+var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
+var LOCAL_SOURCE = "local";
+var IocStore = class _IocStore {
+  entries = /* @__PURE__ */ new Map();
+  loaded = [];
+  stale = [];
+  failed = [];
+  staleFetchedAt = null;
+  /** Builds a store from known `owner/repo` strings (tests, local lists). */
+  static fromList(list, sourceId = "local") {
+    const store = new _IocStore();
+    store.addLines(list.join("\n"), sourceId);
+    store.loaded.push(sourceId);
+    return store;
+  }
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
+  static async load(http, opts = {}) {
+    const store = new _IocStore();
+    const sources = opts.sources ?? IOC_SOURCES;
+    await Promise.all(
+      sources.map(async (src) => {
+        try {
+          const { response, stale, fetchedAt } = await http.get(
+            src.url,
+            { Accept: "text/plain" },
+            IOC_TTL_MS,
+            opts.signal,
+            { staleIfError: true }
+          );
+          if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+          store.addLines(response.body, src.attribution);
+          if (stale) {
+            store.stale.push(src.id);
+            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
+              store.staleFetchedAt = fetchedAt;
+            }
+          } else {
+            store.loaded.push(src.id);
+          }
+        } catch {
+          store.failed.push(src.id);
+        }
+      })
+    );
+    const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
+    if (local) {
+      try {
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
+        store.loaded.push(LOCAL_SOURCE);
+      } catch {
+        store.failed.push(LOCAL_SOURCE);
+      }
+    }
+    return store;
+  }
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
+  addLines(text, source) {
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (!first) continue;
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      if (ref) this.entries.set(refKey(ref), source);
+    }
+  }
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic() {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry() {
+    return this.missingPublic || this.stale.length > 0;
+  }
+  get size() {
+    return this.entries.size;
+  }
+  lookup(ref) {
+    const source = this.entries.get(refKey(ref));
+    return source ? { source } : null;
+  }
+};
+
 // src/sources/registries.ts
 var MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
 var DAY = 24 * 60 * 60 * 1e3;
@@ -1385,7 +1396,12 @@ async function lookupNpm(http, name, signal, onStale) {
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
   const fetchMeta = async (suffix = "") => {
-    const { response: response2, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    const { response: response2, stale, fetchedAt } = await http.get(
+      `https://registry.npmjs.org/${path}${suffix}`,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal
+    );
     if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
     return response2;
   };
@@ -1542,7 +1558,8 @@ async function nullIfBlocked(probe) {
   try {
     return await probe;
   } catch (err) {
-    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable")) return null;
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable"))
+      return null;
     throw err;
   }
 }
@@ -1550,11 +1567,15 @@ async function findImpersonation(gh, meta, commits) {
   if (meta.fork || meta.stars >= 5e4) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
-  const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
+  const foreign = commits?.find(
+    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin)
+  );
   if (foreign?.authorLogin) {
     const orig = await nullIfBlocked(gh.json(`/repos/${foreign.authorLogin}/${meta.name}`));
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await nullIfBlocked(gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"));
+      const commit = await nullIfBlocked(
+        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha")
+      );
       if (commit) {
         return {
           original: orig.full_name,
@@ -1821,7 +1842,8 @@ function hasFilehostResource(u, host, path, opts) {
   const hasPayloadHash = u.hash.length > 2 && /^#[!F]/i.test(u.hash);
   if (opts.requirePath && !hasPath) return false;
   if (!hasPath && !hasQuery && !hasPayloadHash) return false;
-  if (opts.checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash) return false;
+  if (opts.checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash)
+    return false;
   if (!hasPayloadHash) {
     if (/(^|\.)drive\.google\.com$/i.test(host) && DRIVE_NON_RESOURCE_PATH.test(path)) return false;
     if (/(^|\.)mega\.nz$/i.test(host) && MEGA_NON_RESOURCE_PATH.test(path)) return false;
@@ -1930,7 +1952,13 @@ function extractLinks(markdown, ref, aliases = []) {
 ${context}` : context);
     found.push({
       index,
-      link: { url: cleanUrl, context, ...classified, ...otherRepo ? { otherRepo } : {}, ...codeString ? { codeString } : {} }
+      link: {
+        url: cleanUrl,
+        context,
+        ...classified,
+        ...otherRepo ? { otherRepo } : {},
+        ...codeString ? { codeString } : {}
+      }
     });
   };
   const pushRelative = ({ start, end, href }, requirePathChar = false) => {
@@ -1980,9 +2008,15 @@ function readmeStats(markdown, ref, aliases = []) {
 var RUN_ANYWAY_PATTERNS = [
   { id: "run-anyway", re: /\b(click|select|press)\s+["“]?(more info|run anyway)/i },
   { id: "smartscreen", re: /windows protected your pc|smartscreen/i },
-  { id: "disable-av", re: /\b(disable|turn off|deactivate|pause)\s+(your\s+)?(antivirus|anti-virus|windows defender|defender|real-time protection|firewall)/i },
+  {
+    id: "disable-av",
+    re: /\b(disable|turn off|deactivate|pause)\s+(your\s+)?(antivirus|anti-virus|windows defender|defender|real-time protection|firewall)/i
+  },
   { id: "av-exclusion", re: /\badd (an )?exclusion\b|\bwhitelist (it|the file|the folder)\b/i },
-  { id: "no-tech-skill", re: /\b(no|without any|do not need any|don't need any)\s+(technical|programming|coding)\s+(knowledge|skills|experience)/i },
+  {
+    id: "no-tech-skill",
+    re: /\b(no|without any|do not need any|don't need any)\s+(technical|programming|coding)\s+(knowledge|skills|experience)/i
+  },
   { id: "archive-password", re: /\b(archive|zip|rar)\s+password\b|\bpassword\s*[:：]\s*\S{3,}/i },
   { id: "double-click-exe", re: /double[- ]click\s+(the\s+)?[\w.-]*\.(exe|cmd|bat|msi|scr)\b/i }
 ];
@@ -2011,7 +2045,9 @@ function runsEncodedPowershell(markdown) {
 var OBFUSCATED_INSTALL_PATTERNS = [
   {
     id: "base64-pipe-shell",
-    test: (md) => /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(md)
+    test: (md) => /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
+      md
+    )
   },
   {
     id: "base64-herestring-shell",
@@ -2054,22 +2090,28 @@ var MANIFESTS = /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml|s
 var IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
 function treeArchives(ctx) {
   if (ctx._treeArchives !== void 0) return ctx._treeArchives;
-  return ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
+  ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path)
   );
+  return ctx._treeArchives;
 }
 function hasManifest(ctx) {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
 function ciBuiltReleases(ctx) {
-  if (ctx._ciBuiltReleases !== void 0) return ctx._ciBuiltReleases;
+  if (ctx._ciBuiltReleases === void 0) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
+  return ctx._ciBuiltReleases;
+}
+function computeCiBuiltReleases(ctx) {
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return ctx._ciBuiltReleases = { ci: false, checksums: false };
+  if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some(
-    (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name)
+    (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
+      a.name
+    )
   );
-  return ctx._ciBuiltReleases = { ci, checksums };
+  return { ci, checksums };
 }
 function ownerCommits(ctx) {
   const owner = ctx.meta.owner.toLowerCase();
@@ -2077,12 +2119,15 @@ function ownerCommits(ctx) {
 }
 var README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 function isEstablished(ctx) {
-  if (ctx._isEstablished !== void 0) return ctx._isEstablished;
+  if (ctx._isEstablished === void 0) ctx._isEstablished = computeEstablished(ctx);
+  return ctx._isEstablished;
+}
+function computeEstablished(ctx) {
   const o = ctx.data.owner;
-  if (!o) return ctx._isEstablished = false;
-  if (o.type === "Organization" && o.isVerified) return ctx._isEstablished = true;
-  if (!o.createdAt || o.followers === null) return ctx._isEstablished = false;
-  return ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
+  if (!o) return false;
+  if (o.type === "Organization" && o.isVerified) return true;
+  if (!o.createdAt || o.followers === null) return false;
+  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 function hasOrganicEngagement(meta) {
   return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
@@ -2104,8 +2149,8 @@ function isSelfBlobTextScript(l) {
   return !/^(true|1)$/i.test(raw);
 }
 function cachedRunAnywayHits(ctx) {
-  if (ctx._runAnywayHits !== void 0) return ctx._runAnywayHits;
-  return ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  if (ctx._runAnywayHits === void 0) ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  return ctx._runAnywayHits;
 }
 function suspiciousArchiveLinks(ctx) {
   if (ctx._suspiciousArchiveLinks !== void 0) return ctx._suspiciousArchiveLinks;
@@ -2113,13 +2158,15 @@ function suspiciousArchiveLinks(ctx) {
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
-    if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
+    if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url))
+      return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
+  return ctx._suspiciousArchiveLinks;
 }
 var knownMalicious = ({ data }) => {
   if (!data.ioc) return null;
@@ -2165,12 +2212,18 @@ function computeReadmeArchiveLure(ctx) {
       en: `${links.length} of ${ctx.readme.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
       zh: `README \u7684 ${ctx.readme.clickable.length} \u4E2A\u94FE\u63A5\u91CC\u6709 ${links.length} \u4E2A\u6307\u5411${urls.length === 1 ? "\u540C\u4E00\u4E2A\u6587\u4EF6" : "\u538B\u7F29\u5305/\u53EF\u6267\u884C\u6587\u4EF6"}\uFF08${short(urls)}\uFF09\u3002\u6B63\u5E38\u7684 skill\u3001MCP server \u548C\u5E93\u90FD\u4ECE\u6E90\u7801\u5B89\u88C5\uFF0C\u800C\u4E0D\u662F\u4E0B\u8F7D zip\u3002`
     },
-    { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching }
+    {
+      archiveLinks: links.length,
+      clickableLinks: ctx.readme.clickable.length,
+      share: Number(share.toFixed(2)),
+      urls,
+      coaching
+    }
   );
 }
 var readmeArchiveLure = (ctx) => {
-  if (ctx._readmeArchiveLure !== void 0) return ctx._readmeArchiveLure;
-  return ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  if (ctx._readmeArchiveLure === void 0) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  return ctx._readmeArchiveLure;
 };
 var obfuscatedInstall = (ctx) => {
   const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
@@ -2192,7 +2245,7 @@ var obfuscatedInstall = (ctx) => {
 };
 var clonedHistory = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "copied-history") return null;
+  if (imp?.method !== "copied-history") return null;
   const owned = ownerCommits(ctx);
   const readmeOnly = owned.length > 0 && owned.every((c) => README_ONLY_MSG.test(c.message.trim()));
   const original = imp.original.toLowerCase();
@@ -2208,12 +2261,20 @@ var clonedHistory = (ctx) => {
     decisive ? "CLONED_HISTORY_IMPERSONATION" : "COPIED_HISTORY",
     decisive ? "critical" : "signal",
     decisive ? 100 : 20,
-    decisive ? { en: `Copy of ${origDisplay} re-published under another account`, zh: `${origDisplay} \u7684\u590D\u5236\u54C1\uFF0C\u88AB\u6362\u4E86\u4E2A\u8D26\u53F7\u91CD\u65B0\u53D1\u5E03` } : { en: `History copied from ${origDisplay}`, zh: `\u63D0\u4EA4\u5386\u53F2\u590D\u5236\u81EA ${origDisplay}` },
+    decisive ? {
+      en: `Copy of ${origDisplay} re-published under another account`,
+      zh: `${origDisplay} \u7684\u590D\u5236\u54C1\uFF0C\u88AB\u6362\u4E86\u4E2A\u8D26\u53F7\u91CD\u65B0\u53D1\u5E03`
+    } : { en: `History copied from ${origDisplay}`, zh: `\u63D0\u4EA4\u5386\u53F2\u590D\u5236\u81EA ${origDisplay}` },
     {
       en: `Commit ${shaDisplay} also exists in ${origDisplay} (${imp.originalStars.toLocaleString("en")} stars), but this repo is not a GitHub fork.${readmeOnly ? ` Every commit by ${ownerDisplay} only edits the README.` : ""}${lure ? " It also ships or links an archive." : ""} Use the original instead.`,
       zh: `\u63D0\u4EA4 ${shaDisplay} \u540C\u6837\u5B58\u5728\u4E8E ${origDisplay}\uFF08${imp.originalStars.toLocaleString("en")} \u661F\uFF09\uFF0C\u4F46\u672C\u4ED3\u5E93\u5E76\u4E0D\u662F GitHub fork\u3002${readmeOnly ? `${ownerDisplay} \u7684\u6240\u6709\u63D0\u4EA4\u90FD\u53EA\u6539\u4E86 README\u3002` : ""}${lure ? "\u5B83\u8FD8\u9644\u5E26\u6216\u94FE\u63A5\u4E86\u538B\u7F29\u5305\u3002" : ""}\u8BF7\u6539\u7528\u539F\u4ED3\u5E93\u3002`
     },
-    { original: imp.original, originalStars: imp.originalStars, copiedSha: imp.copiedSha, readmeOnlyOwnerCommits: readmeOnly }
+    {
+      original: imp.original,
+      originalStars: imp.originalStars,
+      copiedSha: imp.copiedSha,
+      readmeOnlyOwnerCommits: readmeOnly
+    }
   );
 };
 var archiveCta = (ctx) => {
@@ -2226,7 +2287,16 @@ var archiveCta = (ctx) => {
     "signal",
     20,
     { en: "README links straight to an archive or executable", zh: "README \u76F4\u63A5\u94FE\u63A5\u5230\u538B\u7F29\u5305\u6216\u53EF\u6267\u884C\u6587\u4EF6" },
-    { en: `Linked file: ${short(links.map((l) => l.url), 2)}.`, zh: `\u94FE\u63A5\u7684\u6587\u4EF6\uFF1A${short(links.map((l) => l.url), 2)}\u3002` },
+    {
+      en: `Linked file: ${short(
+        links.map((l) => l.url),
+        2
+      )}.`,
+      zh: `\u94FE\u63A5\u7684\u6587\u4EF6\uFF1A${short(
+        links.map((l) => l.url),
+        2
+      )}\u3002`
+    },
     { urls: links.map((l) => l.url) }
   );
 };
@@ -2260,7 +2330,10 @@ var redirectsToOtherRepo = (ctx) => {
     "README_REDIRECTS_TO_OTHER_REPO",
     "signal",
     weight,
-    { en: `README sends you to another repository (${repoDisplay}) to download`, zh: `README \u628A\u4F60\u5F15\u5230\u53E6\u4E00\u4E2A\u4ED3\u5E93\uFF08${repoDisplay}\uFF09\u53BB\u4E0B\u8F7D` },
+    {
+      en: `README sends you to another repository (${repoDisplay}) to download`,
+      zh: `README \u628A\u4F60\u5F15\u5230\u53E6\u4E00\u4E2A\u4ED3\u5E93\uFF08${repoDisplay}\uFF09\u53BB\u4E0B\u8F7D`
+    },
     {
       en: `${top.count} of ${ctx.readme.clickable.length} links go to ${repoDisplay}${top.releaseLinks ? `, ${top.releaseLinks} of them to its releases or files` : ""}. Lures keep the payload in a second repo so this one looks clean.`,
       zh: `${ctx.readme.clickable.length} \u4E2A\u94FE\u63A5\u91CC\u6709 ${top.count} \u4E2A\u6307\u5411 ${repoDisplay}${top.releaseLinks ? `\uFF0C\u5176\u4E2D ${top.releaseLinks} \u4E2A\u6307\u5411\u5B83\u7684 Releases \u6216\u6587\u4EF6` : ""}\u3002\u8BF1\u9975\u4F1A\u628A\u8F7D\u8377\u653E\u5728\u53E6\u4E00\u4E2A\u4ED3\u5E93\uFF0C\u8BA9\u8FD9\u4E2A\u4ED3\u5E93\u770B\u8D77\u6765\u5E72\u51C0\u3002`
@@ -2360,7 +2433,10 @@ var piracyTerms = ({ meta }) => {
     "PIRACY_BAIT",
     "signal",
     strong ? 35 : 15,
-    { en: "Name, description or topics advertise cracked or free paid software", zh: "\u540D\u79F0\u3001\u63CF\u8FF0\u6216\u8BDD\u9898\u6807\u7B7E\u5728\u5BA3\u4F20\u7834\u89E3\u7248\u6216\u514D\u8D39\u7684\u4ED8\u8D39\u8F6F\u4EF6" },
+    {
+      en: "Name, description or topics advertise cracked or free paid software",
+      zh: "\u540D\u79F0\u3001\u63CF\u8FF0\u6216\u8BDD\u9898\u6807\u7B7E\u5728\u5BA3\u4F20\u7834\u89E3\u7248\u6216\u514D\u8D39\u7684\u4ED8\u8D39\u8F6F\u4EF6"
+    },
     {
       en: `Matched "${matched}". Fake installers for paid software are the most common GitHub malware lure.`,
       zh: `\u547D\u4E2D"${matched}"\u3002\u4ED8\u8D39\u8F6F\u4EF6\u7684"\u514D\u8D39\u5B89\u88C5\u5305"\u662F GitHub \u4E0A\u6700\u5E38\u89C1\u7684\u6076\u610F\u8BF1\u9975\u3002`
@@ -2590,14 +2666,17 @@ var lookalikeOwner = (ctx) => {
 };
 var sameNameAsPopular = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "same-name") return null;
+  if (imp?.method !== "same-name") return null;
   if (imp.ownerDistance !== void 0 && imp.ownerDistance >= 1 && imp.ownerDistance <= 2) return null;
   const origDisplay = sanitizeInlineText(imp.original);
   return ev(
     "SAME_NAME_AS_POPULAR",
     "signal",
     5,
-    { en: `A much more popular repository has the same name: ${origDisplay}`, zh: `\u6709\u4E00\u4E2A\u70ED\u95E8\u5F97\u591A\u7684\u540C\u540D\u4ED3\u5E93\uFF1A${origDisplay}` },
+    {
+      en: `A much more popular repository has the same name: ${origDisplay}`,
+      zh: `\u6709\u4E00\u4E2A\u70ED\u95E8\u5F97\u591A\u7684\u540C\u540D\u4ED3\u5E93\uFF1A${origDisplay}`
+    },
     {
       en: `${origDisplay} has ${imp.originalStars.toLocaleString("en")} stars. If you were looking for that project, this is not it.`,
       zh: `${origDisplay} \u6709 ${imp.originalStars.toLocaleString("en")} \u661F\u3002\u5982\u679C\u4F60\u8981\u627E\u7684\u662F\u90A3\u4E2A\u9879\u76EE\uFF0C\u8FD9\u4E2A\u4E0D\u662F\u3002`
@@ -2638,7 +2717,10 @@ var throwawayOwner = (ctx) => {
     "signal",
     5,
     { en: "Owner has no followers and almost no repositories", zh: "\u4F5C\u8005\u6CA1\u6709\u5173\u6CE8\u8005\uFF0C\u51E0\u4E4E\u6CA1\u6709\u522B\u7684\u4ED3\u5E93" },
-    { en: `${o.followers} followers, ${o.publicRepos} public repos.`, zh: `${o.followers} \u4E2A\u5173\u6CE8\u8005\uFF0C${o.publicRepos} \u4E2A\u516C\u5F00\u4ED3\u5E93\u3002` }
+    {
+      en: `${o.followers} followers, ${o.publicRepos} public repos.`,
+      zh: `${o.followers} \u4E2A\u5173\u6CE8\u8005\uFF0C${o.publicRepos} \u4E2A\u516C\u5F00\u4ED3\u5E93\u3002`
+    }
   );
 };
 var generatedUsername = ({ meta }) => {
@@ -2677,7 +2759,13 @@ var mcpRegistry = ({ data }) => {
     "trust",
     domain ? -25 : -5,
     { en: "Listed in the official MCP Registry", zh: "\u5DF2\u767B\u8BB0\u5728\u5B98\u65B9 MCP Registry" },
-    domain ? { en: `As ${displayName}, a namespace that requires proving control of the domain.`, zh: `\u767B\u8BB0\u540D\u4E3A ${displayName}\uFF0C\u8FD9\u4E2A\u547D\u540D\u7A7A\u95F4\u9700\u8981\u8BC1\u660E\u5BF9\u57DF\u540D\u7684\u63A7\u5236\u6743\u3002` } : { en: `As ${displayName}. This only proves control of the GitHub account.`, zh: `\u767B\u8BB0\u540D\u4E3A ${displayName}\uFF0C\u53EA\u80FD\u8BC1\u660E\u63A7\u5236\u4E86\u8BE5 GitHub \u8D26\u53F7\u3002` },
+    domain ? {
+      en: `As ${displayName}, a namespace that requires proving control of the domain.`,
+      zh: `\u767B\u8BB0\u540D\u4E3A ${displayName}\uFF0C\u8FD9\u4E2A\u547D\u540D\u7A7A\u95F4\u9700\u8981\u8BC1\u660E\u5BF9\u57DF\u540D\u7684\u63A7\u5236\u6743\u3002`
+    } : {
+      en: `As ${displayName}. This only proves control of the GitHub account.`,
+      zh: `\u767B\u8BB0\u540D\u4E3A ${displayName}\uFF0C\u53EA\u80FD\u8BC1\u660E\u63A7\u5236\u4E86\u8BE5 GitHub \u8D26\u53F7\u3002`
+    },
     { names: reg.names }
   );
 };
@@ -2705,7 +2793,10 @@ var establishedOwner = (ctx) => {
     "trust",
     -15,
     { en: "Owner is an established account", zh: "\u4F5C\u8005\u662F\u957F\u671F\u6D3B\u8DC3\u7684\u8D26\u53F7" },
-    { en: `${Math.floor(years)} years old, ${o.followers.toLocaleString("en")} followers.`, zh: `\u6CE8\u518C ${Math.floor(years)} \u5E74\uFF0C${o.followers.toLocaleString("en")} \u4E2A\u5173\u6CE8\u8005\u3002` }
+    {
+      en: `${Math.floor(years)} years old, ${o.followers.toLocaleString("en")} followers.`,
+      zh: `\u6CE8\u518C ${Math.floor(years)} \u5E74\uFF0C${o.followers.toLocaleString("en")} \u4E2A\u5173\u6CE8\u8005\u3002`
+    }
   );
 };
 var organicEngagement = ({ meta }) => {
@@ -2715,7 +2806,10 @@ var organicEngagement = ({ meta }) => {
     "trust",
     -10,
     { en: "People fork, watch and file issues", zh: "\u6709\u4EBA fork\u3001\u5173\u6CE8\u5E76\u63D0\u4EA4 issue" },
-    { en: `${meta.forks} forks, ${meta.watchers} watchers, ${meta.openIssues} open issues/PRs.`, zh: `${meta.forks} \u4E2A fork\u3001${meta.watchers} \u4E2A\u5173\u6CE8\u8005\u3001${meta.openIssues} \u4E2A\u672A\u5173\u95ED\u7684 issue/PR\u3002` }
+    {
+      en: `${meta.forks} forks, ${meta.watchers} watchers, ${meta.openIssues} open issues/PRs.`,
+      zh: `${meta.forks} \u4E2A fork\u3001${meta.watchers} \u4E2A\u5173\u6CE8\u8005\u3001${meta.openIssues} \u4E2A\u672A\u5173\u95ED\u7684 issue/PR\u3002`
+    }
   );
 };
 var npmProvenance = ({ data }) => {
@@ -2866,10 +2960,25 @@ var Checker = class {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, scoreBreakdown: emptyScoreBreakdown(), apiCalls: 0, checkedAt };
+    const base = {
+      target: raw,
+      evidence: [],
+      trust: [],
+      score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
+      apiCalls: 0,
+      checkedAt
+    };
     if (!target) {
       const errLoc = localizedInvalidTargetError(raw);
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: errLoc.en, errorLocalized: errLoc };
+      return {
+        ...base,
+        repo: null,
+        verdict: "error",
+        coverage: { complete: false, missing: [] },
+        error: errLoc.en,
+        errorLocalized: errLoc
+      };
     }
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
@@ -3065,12 +3174,12 @@ export {
   cliMissingTargetError,
   cliInvalidScopeError,
   cliLangError,
-  IOC_SOURCES,
-  IocStore,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
   EXIT_CODES,
   VERDICT_RANK,
+  IOC_SOURCES,
+  IocStore,
   checkerOptionsFromEnv,
   Checker
 };
