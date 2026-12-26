@@ -4,7 +4,7 @@ import { extractTargets } from "./parse-command.js";
 import { detectLang, formatResult } from "./report.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { CheckResult } from "./types.js";
+import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.3";
 
@@ -73,8 +73,7 @@ async function cmdCheck(flags: Flags): Promise<number> {
   }
   const lang = detectLang(flags.lang);
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  const results: CheckResult[] = [];
-  for (const t of flags.positional) results.push(await checker.check(t));
+  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
 
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);

@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
+import type { CheckResult, Verdict } from "../src/types.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
 
@@ -49,5 +51,60 @@ describe("cli", () => {
     process.env.LURECHECK_FIXTURE_DIR = join(FIX, "github_github-mcp-server");
     expect(await main(["check", "github/github-mcp-server", "--json"])).toBe(0);
     expect(JSON.parse(out).verdict).toBe("no-lure-signals");
+  });
+
+  it("checks multiple CLI targets concurrently with limit 4 while preserving positional order and worst exit code", async () => {
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+
+    const targets = ["org/repo-1", "org/repo-2", "org/repo-3", "org/repo-4", "org/repo-5", "org/repo-6"];
+    const delays = new Map<string, number>([
+      ["org/repo-1", 70],
+      ["org/repo-2", 20],
+      ["org/repo-3", 55],
+      ["org/repo-4", 15],
+      ["org/repo-5", 40],
+      ["org/repo-6", 10],
+    ]);
+    const verdicts = new Map<string, Verdict>([
+      ["org/repo-1", "no-lure-signals"],
+      ["org/repo-2", "review"],
+      ["org/repo-3", "high"],
+      ["org/repo-4", "no-lure-signals"],
+      ["org/repo-5", "not-found"],
+      ["org/repo-6", "no-lure-signals"],
+    ]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const target = typeof input === "string" ? input : input.raw;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, delays.get(target) ?? 10));
+      inFlight--;
+      const verdict = verdicts.get(target) ?? "no-lure-signals";
+      const res: CheckResult = {
+        target,
+        repo: target,
+        verdict,
+        score: verdict === "high" ? 100 : verdict === "review" ? 40 : 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-11-18T00:00:00Z",
+      };
+      return res;
+    });
+
+    const code = await main(["check", ...targets, "--json", "--no-ioc"]);
+    expect(code).toBe(3);
+    expect(maxInFlight).toBe(4);
+    const parsed = JSON.parse(out) as CheckResult[];
+    expect(parsed.map((r) => r.target)).toEqual(targets);
   });
 });

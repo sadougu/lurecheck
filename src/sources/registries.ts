@@ -72,14 +72,16 @@ export async function lookupNpm(http: Http, name: string, signal?: AbortSignal):
         parseRepoField(version.repository) ??
         parseRepoField(version.bugs) ??
         parseRepoField(version.homepage);
-      return {
-        name,
-        repository,
-        hasProvenance: extractProvenance(version),
-        latest: version.version ?? null,
-      };
-    }
-    if (response.status !== 404 && response.status !== 405) {
+      // Without a repository here, fall through: the full packument may still name one at the top level.
+      if (repository) {
+        return {
+          name,
+          repository,
+          hasProvenance: extractProvenance(version),
+          latest: version.version ?? null,
+        };
+      }
+    } else if (response.status !== 404 && response.status !== 405) {
       throw new Error(`npm registry HTTP ${response.status}`);
     }
   }

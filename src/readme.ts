@@ -1,4 +1,5 @@
 import type { RepoRef } from "./types.js";
+import { safeDecodeURIComponent } from "./util.js";
 
 export type LinkKind = "archive" | "binary" | "releases-page" | "pages" | "filehost" | "image" | "other";
 
@@ -36,14 +37,6 @@ const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:
 const REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 const REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
 
-function pathOf(u: URL): string {
-  try {
-    return decodeURIComponent(u.pathname);
-  } catch {
-    return u.pathname;
-  }
-}
-
 function hasFilehostResource(
   u: URL,
   host: string,
@@ -74,10 +67,15 @@ function repoPrefixes(ref: RepoRef, aliases: RepoRef[]): string[] {
   return out;
 }
 
-export function classifyLink(
+function repoSelfKeys(ref: RepoRef, aliases: RepoRef[]): Set<string> {
+  const keys = new Set<string>([`${ref.owner}/${ref.repo}`.toLowerCase()]);
+  for (const a of aliases) keys.add(`${a.owner}/${a.repo}`.toLowerCase());
+  return keys;
+}
+
+function classifyLinkWithPrefixes(
   rawUrl: string,
-  ref: RepoRef,
-  aliases: RepoRef[] = [],
+  selfPrefixes: string[],
 ): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
   let u: URL;
   try {
@@ -87,8 +85,7 @@ export function classifyLink(
   }
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
-  const path = pathOf(u);
-  const selfPrefixes = repoPrefixes(ref, aliases);
+  const path = safeDecodeURIComponent(u.pathname);
   const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath: string, suffix: string) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
@@ -151,11 +148,18 @@ export function classifyLink(
   return { kind: "other" };
 }
 
-function otherRepoOf(rawUrl: string, ref: RepoRef, aliases: RepoRef[] = []): string | undefined {
+export function classifyLink(
+  rawUrl: string,
+  ref: RepoRef,
+  aliases: RepoRef[] = [],
+): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
+  return classifyLinkWithPrefixes(rawUrl, repoPrefixes(ref, aliases));
+}
+
+function otherRepoOf(rawUrl: string, selfKeys: Set<string>): string | undefined {
   const m = rawUrl.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)/i);
   if (!m) return undefined;
   const key = `${m[1]}/${m[2]!.replace(/\.git$/i, "")}`.toLowerCase();
-  const selfKeys = new Set([`${ref.owner}/${ref.repo}`.toLowerCase(), ...aliases.map((a) => `${a.owner}/${a.repo}`.toLowerCase())]);
   return selfKeys.has(key) ? undefined : key;
 }
 
@@ -173,11 +177,13 @@ function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false
 
 /** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
 export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
+  const selfPrefixes = repoPrefixes(ref, aliases);
+  const selfKeys = repoSelfKeys(ref, aliases);
   const found: { index: number; link: ReadmeLink }[] = [];
   const push = (index: number, url: string, contextIndex = index) => {
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref, aliases);
-    found.push({ index, link: { url, context, ...classifyLink(url, ref, aliases), ...(otherRepo ? { otherRepo } : {}) } });
+    const otherRepo = otherRepoOf(url, selfKeys);
+    found.push({ index, link: { url, context, ...classifyLinkWithPrefixes(url, selfPrefixes), ...(otherRepo ? { otherRepo } : {}) } });
   };
 
   for (const m of markdown.matchAll(URL_RE)) {
@@ -300,19 +306,11 @@ export function obfuscatedInstallHits(markdown: string): string[] {
 
 const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
 
-function safeDecode(s: string): string {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-}
-
 /** Static shields.io / badgen.net badges that claim metrics a static image cannot know. */
 export function fakeMetricBadges(markdown: string): string[] {
   const out: string[] = [];
   for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = safeDecode(m[1] ?? "");
+    const spec = safeDecodeURIComponent(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
     if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
   }
@@ -323,8 +321,8 @@ export function fakeMetricBadges(markdown: string): string[] {
     if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const value = safeDecode(m[2] ?? "");
+    const label = safeDecodeURIComponent(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecodeURIComponent(m[2] ?? "");
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;

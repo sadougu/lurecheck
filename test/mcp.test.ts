@@ -210,6 +210,22 @@ describe("registries", () => {
     ]);
   });
 
+  it("falls back to the packument when /latest names no repository", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => ({
+      status: 200,
+      headers: {},
+      body: JSON.stringify(
+        url.endsWith("/latest")
+          ? { version: "1.0.0" }
+          : { repository: "github:acme/top-level", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": {} } },
+      ),
+    });
+    expect(await lookupNpm(new Http({ transport, cacheDir: null }), "top-level")).toMatchObject({
+      repository: { owner: "acme", repo: "top-level" },
+      latest: "1.0.0",
+    });
+  });
+
   it("matches MCP Registry entries by repository URL and classifies domain namespaces", async () => {
     const transport: Transport = async (): Promise<HttpResponse> => ({
       status: 200,

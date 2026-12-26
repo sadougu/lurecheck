@@ -18,6 +18,13 @@ describe("tokenize", () => {
       ["npm", "i", "-g", "cool-cli"],
     ]);
   });
+
+  it("preserves here-string payloads while still stripping standard file redirections", () => {
+    expect(tokenize('bash <<< "git clone https://github.com/test-lure/blocked-repo" > out.log')).toEqual([
+      ["bash", "<<<", "git clone https://github.com/test-lure/blocked-repo"],
+    ]);
+    expect(tokenize("npm i -g cool-cli < input.txt")).toEqual([["npm", "i", "-g", "cool-cli"]]);
+  });
 });
 
 const CASES: [string, string[]][] = [
@@ -34,6 +41,8 @@ const CASES: [string, string[]][] = [
   ["npx owner/repo", ["gh:owner/repo"]],
   ["npx --yes --package=@acme/tool acme", ["npm:@acme/tool"]],
   ["npx -p=evil-pkg run-me", ["npm:evil-pkg"]],
+  ["npx -ptest-lure-pkg tsc", ["npm:test-lure-pkg"]],
+  ["npx -p@acme/tool@1.0.0 run-me", ["npm:@acme/tool"]],
   ["npx -y --registry https://registry.npmjs.org evil-mcp --port 3000", ["npm:evil-mcp"]],
   ["bunx cool-cli", ["npm:cool-cli"]],
   ["pnpm dlx cool-cli init", ["npm:cool-cli"]],
@@ -44,6 +53,14 @@ const CASES: [string, string[]][] = [
   ["npx degit someone/template my-app", ["gh:someone/template"]],
   ["npx degit -f someone/template my-app", ["gh:someone/template"]],
   ["npm i -g @scope/agent-cli", ["npm:@scope/agent-cli"]],
+  ["npm install -g typescript@npm:test-lure-pkg", ["npm:test-lure-pkg"]],
+  ["npm install -g @scope/alias@npm:@scope/target@1.0.0", ["npm:@scope/target"]],
+  ["npm install -g my-alias@npm:typescript@5.0.0", []],
+  ["npm i -fg test-lure-pkg", ["npm:test-lure-pkg"]],
+  ["npm i -qg test-lure-pkg", ["npm:test-lure-pkg"]],
+  ["npm i -gD test-lure-pkg", ["npm:test-lure-pkg"]],
+  ["npm i -- -fg", []],
+  ["npm i -g cool-cli <<< \"yes\"", ["npm:cool-cli"]],
   ["npm install --global cool-cli@latest", ["npm:cool-cli"]],
   ["npm i --location=global cool-cli", ["npm:cool-cli"]],
   ["npm i -g cool-cli > install.log 2>&1", ["npm:cool-cli"]],
@@ -77,6 +94,13 @@ const CASES: [string, string[]][] = [
   ["sudo -u root git clone https://github.com/a/b", ["gh:a/b"]],
   ["timeout -s KILL 30 git clone https://github.com/a/b", ["gh:a/b"]],
   ['bash -c "git clone https://github.com/a/b && npx -y evil-mcp"', ["gh:a/b", "npm:evil-mcp"]],
+  ['bash -c -- "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['bash +o errexit -O extglob -c -- "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['eval "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['eval -- "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['bash <<< "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
+  ['cat <<< "git clone https://github.com/test-lure/blocked-repo"', []],
   ["sh -lc 'npx -y evil-mcp'", ["npm:evil-mcp"]],
   ["npx -y evil-mcp\r\n", ["npm:evil-mcp"]],
   ["git clone https://github.com/a/b # note https://github.com/c/d", ["gh:a/b"]],
@@ -103,5 +127,10 @@ describe("extractTargets (hook mode)", () => {
       "gh:a/b",
       "npm:evil-mcp",
     ]);
+  });
+
+  it("enforces recursion depth bounds on deeply nested eval and shell commands", () => {
+    const nested = `eval 'bash -c "eval \\"bash -c '\''git clone https://github.com/a/b'\''\\""'`;
+    expect(fmt(nested)).toEqual([]);
   });
 });

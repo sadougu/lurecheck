@@ -2,7 +2,7 @@ import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-GUVQW7HY.mjs";
+} from "./chunk-U4SVSTJM.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -11,8 +11,9 @@ import {
   IocStore,
   VERDICT_RANK,
   checkerOptionsFromEnv,
-  defaultCacheDir
-} from "./chunk-VDLE4EC2.mjs";
+  defaultCacheDir,
+  mapLimited
+} from "./chunk-L7GWCZCO.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.3";
@@ -70,8 +71,7 @@ async function cmdCheck(flags) {
   }
   const lang = detectLang(flags.lang);
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
-  const results = [];
-  for (const t of flags.positional) results.push(await checker.check(t));
+  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
 `);
@@ -126,11 +126,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-XNEJ36Y4.mjs");
+      const { runHook } = await import("./hook-4BUP6XJC.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-GAVHLDKA.mjs");
+      const { runMcpServer } = await import("./mcp-7XBXDJ66.mjs");
       await runMcpServer();
       return -1;
     }

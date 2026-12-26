@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { Checker } from "../src/check.js";
 import { collectRepo, findImpersonation } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
@@ -141,16 +142,12 @@ describe("findImpersonation for organization-owned originals", () => {
       openIssues: 0,
       hasIssues: false,
       topics: [],
-      language: "TypeScript",
       createdAt: "2026-11-01T00:00:00Z",
-      pushedAt: "2026-11-02T00:00:00Z",
-      homepage: null,
       defaultBranch: "main",
-      sizeKb: 100,
     };
     const commits: CommitInfo[] = [
-      { sha: "1111", authorLogin: "faker", committerLogin: "faker", authorName: "faker", date: null, message: "Update README.md" },
-      { sha: "deadbeef1234", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "feat: real commit" },
+      { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
     ];
     const imp = await findImpersonation(gh, meta, commits);
     expect(imp).toMatchObject({
@@ -198,16 +195,12 @@ describe("findImpersonation for organization-owned originals", () => {
       openIssues: 0,
       hasIssues: false,
       topics: [],
-      language: "Go",
       createdAt: "2026-11-01T00:00:00Z",
-      pushedAt: "2026-11-02T00:00:00Z",
-      homepage: null,
       defaultBranch: "main",
-      sizeKb: 100,
     };
     const commits: CommitInfo[] = [
-      { sha: "1111", authorLogin: "faker", committerLogin: "faker", authorName: "faker", date: null, message: "Update README.md" },
-      { sha: "deadbeef1234", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "feat: real commit" },
+      { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
     ];
     const imp = await findImpersonation(gh, meta, commits);
     expect(imp).toMatchObject({
@@ -216,6 +209,27 @@ describe("findImpersonation for organization-owned originals", () => {
       copiedSha: "deadbeef1234",
     });
     expect(commitAccepts).toEqual(["application/vnd.github.sha"]);
+  });
+
+  it("still finds copied history behind dozens of README bumps", async () => {
+    const bumps = Array.from({ length: 90 }, (_, i) => ({ sha: `bump${i}`, author: { login: "faker" }, commit: { message: "Update README.md" } }));
+    const copied = Array.from({ length: 50 }, (_, i) => ({ sha: `real${i}`, author: { login: "alice" }, commit: { message: "feat: real work" } }));
+    const ok = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const page = url.match(/\/repos\/faker\/cool-tool\/commits\?per_page=(\d+)$/);
+      if (page) return ok([...bumps, ...copied].slice(0, Number(page[1])));
+      if (url.endsWith("/repos/faker/cool-tool")) {
+        return ok({ full_name: "faker/cool-tool", owner: { login: "faker", type: "User" }, name: "cool-tool", stargazers_count: 3, default_branch: "main", created_at: "2026-11-01T00:00:00Z" });
+      }
+      if (url.endsWith("/repos/alice/cool-tool")) return ok({ full_name: "alice/cool-tool", owner: { login: "alice" }, stargazers_count: 9_000 });
+      if (url.endsWith("/repos/alice/cool-tool/commits/real0")) return ok("real0");
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const d = await collectRepo(
+      { owner: "faker", repo: "cool-tool" },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+    );
+    expect(d.impersonation).toMatchObject({ original: "alice/cool-tool", method: "copied-history", copiedSha: "real0" });
   });
 
   it("skips impersonation probes for giant repositories (>= 50k stars)", async () => {
@@ -236,15 +250,11 @@ describe("findImpersonation for organization-owned originals", () => {
       openIssues: 5_000,
       hasIssues: true,
       topics: [],
-      language: "TypeScript",
       createdAt: "2015-09-03T00:00:00Z",
-      pushedAt: "2026-11-02T00:00:00Z",
-      homepage: null,
       defaultBranch: "main",
-      sizeKb: 500_000,
     };
     const commits: CommitInfo[] = [
-      { sha: "deadbeef", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "fix" },
+      { sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "fix" },
     ];
     expect(await findImpersonation(gh, meta, commits)).toBeNull();
     expect(urls).toEqual([]);
@@ -339,7 +349,7 @@ describe("collectRepo API call efficiency & canonical IOC matching", () => {
       { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
     );
     expect(d.ioc).toEqual({ source: "test-feed" });
-    expect(urls).toContain("https://api.github.com/repos/canonical-org/app/commits?per_page=30");
+    expect(urls).toContain("https://api.github.com/repos/canonical-org/app/commits?per_page=100");
   });
 });
 
@@ -371,5 +381,199 @@ describe("Http disk cache", () => {
       else process.env.LURECHECK_CACHE_TTL_MS = prevTtl;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("concurrent stage overlap in Checker.check and collectRepo", () => {
+  const sleep = (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error("aborted"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new Error("aborted"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+  it("overlaps IOC loading with lookupNpm, overlaps lookupMcpRegistry with repo fetches, and starts findImpersonation right after commits settle", async () => {
+    const timeline: Record<string, { start: number; end: number }> = {};
+    const t0 = performance.now();
+    const record = async <T>(key: string, delayMs: number, signal: AbortSignal | undefined, value: T): Promise<T> => {
+      const start = performance.now() - t0;
+      await sleep(delayMs, signal);
+      const end = performance.now() - t0;
+      timeline[key] = { start, end };
+      return value;
+    };
+
+    const transport: Transport = async (url, _headers, signal): Promise<HttpResponse> => {
+      if (url.includes("registry.npmjs.org/github-mcp-server")) {
+        return record("npm", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                repository: { url: "https://github.com/github/github-mcp-server.git" },
+              },
+            },
+          }),
+        });
+      }
+      if (url.includes("raw.githubusercontent.com/island-io/")) {
+        return record("ioc", 50, signal, {
+          status: 200,
+          headers: {},
+          body: "repository,zip_sha256\n",
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server")) {
+        return record("meta", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "github/github-mcp-server",
+            owner: { login: "github", type: "Organization" },
+            name: "github-mcp-server",
+            description: "GitHub official MCP server",
+            fork: false,
+            archived: false,
+            stargazers_count: 34_000,
+            forks_count: 2_000,
+            subscribers_count: 200,
+            open_issues_count: 50,
+            has_issues: true,
+            topics: ["mcp"],
+            language: "Go",
+            created_at: "2024-01-01T00:00:00Z",
+            pushed_at: "2026-11-10T00:00:00Z",
+            default_branch: "main",
+            size: 1000,
+          }),
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server/commits?per_page=100")) {
+        return record("commits", 20, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify([
+            {
+              sha: "abc123",
+              author: { login: "alice" },
+              committer: { login: "alice" },
+              commit: { author: { name: "Alice", date: "2026-11-01T00:00:00Z" }, message: "feat: server" },
+            },
+          ]),
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server/readme")) {
+        // Deliberately slower than commits so we can verify impersonation starts before readme settles.
+        return record("readme", 110, signal, { status: 200, headers: {}, body: "# GitHub MCP Server\nRun `npx github-mcp-server`" });
+      }
+      if (url.includes("/git/trees/")) {
+        return record("tree", 50, signal, { status: 200, headers: {}, body: '{"truncated":false,"tree":[{"path":"go.mod","type":"blob","size":100}]}' });
+      }
+      if (url.includes("/releases?")) {
+        return record("releases", 50, signal, { status: 200, headers: {}, body: "[]" });
+      }
+      if (url.endsWith("/orgs/github")) {
+        return record("owner", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ login: "github", type: "Organization", created_at: "2008-05-11T00:00:00Z", followers: 10000, public_repos: 500, is_verified: true }),
+        });
+      }
+      if (url.includes("registry.modelcontextprotocol.io")) {
+        return record("mcpRegistry", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            servers: [{ server: { name: "com.github/github-mcp-server", repository: { url: "https://github.com/github/github-mcp-server" } } }],
+          }),
+        });
+      }
+      if (url.endsWith("/repos/alice/github-mcp-server")) {
+        return record("impersonation", 40, signal, { status: 404, headers: {}, body: '{"message":"Not Found"}' });
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, now: () => new Date("2026-11-18T00:00:00Z") });
+    const res = await checker.check("npm:github-mcp-server");
+
+    expect(res.verdict).toBe("no-lure-signals");
+    expect(res.coverage.complete).toBe(true);
+    expect(res.trust.map((t) => t.ruleId)).toContain("OFFICIAL_MCP_REGISTRY");
+
+    // 1. IOC loading overlaps with lookupNpm.
+    expect(timeline.ioc!.start).toBeLessThan(timeline.npm!.end);
+    // 2. MCP registry lookup overlaps with repo data fetches (starts before readme and impersonation finish).
+    expect(timeline.mcpRegistry!.start).toBeLessThan(timeline.readme!.end);
+    expect(timeline.mcpRegistry!.start).toBeLessThan(timeline.impersonation!.end);
+    // 3. findImpersonation starts right after commits settles, without waiting for slow readme.
+    expect(timeline.impersonation!.start).toBeGreaterThanOrEqual(timeline.commits!.end - 1);
+    expect(timeline.impersonation!.start).toBeLessThan(timeline.readme!.end);
+  });
+
+  it("applies async IOC promises to canonical redirects and early-return notFound/meta-error paths", async () => {
+    const delayedIoc = new Promise<IocStore>((resolve) => {
+      setTimeout(() => resolve(IocStore.fromList(["canonical-org/app", "deleted-org/lure"], "async-feed")), 25);
+    });
+
+    const notFoundTransport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: '{"message":"Not Found"}',
+    });
+    const dNotFound = await collectRepo(
+      { owner: "deleted-org", repo: "lure" },
+      { gh: new GitHubClient({ transport: notFoundTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
+    );
+    expect(dNotFound.notFound).toBe(true);
+    expect(dNotFound.ioc).toEqual({ source: "async-feed" });
+
+    const errorTransport: Transport = async (): Promise<HttpResponse> => ({
+      status: 500,
+      headers: {},
+      body: '{"message":"boom"}',
+    });
+    const dMetaErr = await collectRepo(
+      { owner: "deleted-org", repo: "lure" },
+      { gh: new GitHubClient({ transport: errorTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
+    );
+    expect(dMetaErr.missing).toContain("meta");
+    expect(dMetaErr.ioc).toEqual({ source: "async-feed" });
+  });
+
+  it("aborts overlapped IOC and repo requests cleanly without unhandled rejections", async () => {
+    let abortedCount = 0;
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise<HttpResponse>((_resolve, reject) => {
+        if (signal?.aborted) {
+          abortedCount++;
+          reject(new Error("aborted"));
+          return;
+        }
+        signal?.addEventListener("abort", () => {
+          abortedCount++;
+          reject(new Error("aborted"));
+        });
+      });
+
+    const ac = new AbortController();
+    const checker = new Checker({ transport, cacheDir: null, token: null });
+    const pending = checker.check("npm:github-mcp-server", { signal: ac.signal });
+    setTimeout(() => ac.abort(), 15);
+    const res = await pending;
+    expect(res.verdict).toBe("error");
+    expect(abortedCount).toBeGreaterThanOrEqual(2); // both npm and IOC in-flight requests aborted
   });
 });

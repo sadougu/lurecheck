@@ -1,5 +1,5 @@
 {
- "url": "https://api.github.com/repos/Stravinskyopticalglass907/papertrail/commits?per_page=30",
+ "url": "https://api.github.com/repos/Stravinskyopticalglass907/papertrail/commits?per_page=100",
  "accept": "application/vnd.github+json",
  "status": 200,
  "headers": {

@@ -73,12 +73,8 @@ export interface RepoMeta {
   openIssues: number;
   hasIssues: boolean;
   topics: string[];
-  language: string | null;
   createdAt: string;
-  pushedAt: string;
-  homepage: string | null;
   defaultBranch: string;
-  sizeKb: number;
 }
 
 export interface OwnerInfo {
@@ -89,8 +85,6 @@ export interface OwnerInfo {
   publicRepos: number | null;
   isVerified: boolean | null;
   blog: string | null;
-  name: string | null;
-  bio: string | null;
 }
 
 export interface DailyStars {
@@ -102,24 +96,17 @@ export interface DailyStars {
 export interface CommitInfo {
   sha: string;
   authorLogin: string | null;
-  committerLogin: string | null;
   authorName: string | null;
-  date: string | null;
   message: string;
 }
 
 export interface ReleaseAsset {
   name: string;
-  size: number;
   uploader: string | null;
-  downloads: number;
 }
 
 export interface ReleaseInfo {
-  tag: string;
-  author: string | null;
   draft: boolean;
-  prerelease: boolean;
   assets: ReleaseAsset[];
 }
 

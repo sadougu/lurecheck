@@ -3,14 +3,14 @@ import {
   detectLang,
   extractTargets,
   extractTargetsFromArgv,
-  oneLineReason
-} from "./chunk-GUVQW7HY.mjs";
+  resultSubject
+} from "./chunk-U4SVSTJM.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubRefFromString
-} from "./chunk-VDLE4EC2.mjs";
+} from "./chunk-L7GWCZCO.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -30,16 +30,27 @@ function hookTargets(input) {
   const opts = { skipCommon: true, limit: 3 };
   return { targets: Array.isArray(cmd) ? extractTargetsFromArgv(cmd, opts) : extractTargets(cmd, opts), mode: "gate" };
 }
-function reasonText(results, lang) {
+function inspectTarget(r) {
+  return r.npmPackage ? `npm:${r.npmPackage}` : r.repo ?? r.target;
+}
+function isPluginEnv(env = process.env) {
+  return Boolean(env.CLAUDE_PLUGIN_ROOT?.trim());
+}
+function reasonText(results, lang, opts = {}) {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
+    const header = `${resultSubject(r)}: ${VERDICT_LABEL[r.verdict][lang]}`;
     const details = r.evidence.slice(0, 3).map((e) => `- ${e.title[lang]}: ${e.detail[lang]}`);
-    return [oneLineReason(r, lang), ...details].join("\n");
+    return [header, ...details].join("\n");
   });
-  const tail = lang === "zh" ? `\u8BE6\u60C5\uFF1Alurecheck check ${bad.map((r) => r.repo ?? r.target).join(" ")}` : `Details: lurecheck check ${bad.map((r) => r.repo ?? r.target).join(" ")}`;
+  const targets = bad.map(inspectTarget).join(" ");
+  const tail = opts.plugin ? lang === "zh" ? `\u8BE6\u60C5\uFF1A\u4F7F\u7528 check_repo MCP \u5DE5\u5177\u6216\u8FD0\u884C npx lurecheck check ${targets}` : `Details: use the check_repo MCP tool or run npx lurecheck check ${targets}` : lang === "zh" ? `\u8BE6\u60C5\uFF1Alurecheck check ${targets}` : `Details: lurecheck check ${targets}`;
   return `[lurecheck]
 ${lines.join("\n\n")}
 ${tail}`;
+}
+function overrideHint(lang) {
+  return lang === "zh" ? "[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002" : "[lurecheck] Blocked a high-risk target. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.";
 }
 function decideHook(results, opts) {
   if (results.length === 0) return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
@@ -50,22 +61,29 @@ function decideHook(results, opts) {
   const isReview = v === "review";
   if (opts.mode === "context") {
     if (!isHigh && !isReview) return null;
-    const ctx = reasonText(results, lang);
+    const ctx = reasonText(results, lang, { plugin: opts.plugin });
     return opts.agent === "claude" ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } }) : null;
   }
   if (isHigh || isReview) {
-    const reason = reasonText(results, lang);
     const action = isHigh ? opts.highAction ?? "deny" : "ask";
+    const reason = reasonText(results, lang, { plugin: opts.plugin });
+    const userHint = action === "deny" ? overrideHint(lang) : null;
     if (opts.agent === "cursor") {
-      return JSON.stringify({ permission: action, userMessage: reason, agentMessage: reason });
+      const userMessage = userHint ? `${reason}
+${userHint}` : reason;
+      return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
     }
     if (opts.agent === "codex") {
       return isHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
     }
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason } });
+    return JSON.stringify({
+      ...userHint ? { systemMessage: userHint } : {},
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason }
+    });
   }
   if (v === "incomplete" && opts.agent === "claude") {
-    const note = lang === "zh" ? `[lurecheck] \u672A\u80FD\u5B8C\u6574\u68C0\u67E5 ${worst.repo ?? worst.target}\uFF08${VERDICT_LABEL.incomplete.zh}\uFF09\u3002\u5982\u679C\u6765\u6E90\u4E0D\u719F\u6089\uFF0C\u8BF7\u5148\u8BA9\u7528\u6237\u786E\u8BA4\u3002` : `[lurecheck] Could not fully check ${worst.repo ?? worst.target} (${VERDICT_LABEL.incomplete.en}). If the source is unfamiliar, ask the user before installing.`;
+    const subject = resultSubject(worst);
+    const note = lang === "zh" ? `[lurecheck] \u672A\u80FD\u5B8C\u6574\u68C0\u67E5 ${subject}\uFF08${VERDICT_LABEL.incomplete.zh}\uFF09\u3002\u5982\u679C\u6765\u6E90\u4E0D\u719F\u6089\uFF0C\u8BF7\u5148\u8BA9\u7528\u6237\u786E\u8BA4\u3002` : `[lurecheck] Could not fully check ${subject} (${VERDICT_LABEL.incomplete.en}). If the source is unfamiliar, ask the user before installing.`;
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } });
   }
   return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
@@ -98,8 +116,9 @@ function parsePositiveMs(raw, fallback) {
 async function runHookOnInput(input, opts = {}) {
   const agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
   const lang = opts.lang ?? detectLang(null);
+  const plugin = opts.plugin ?? isPluginEnv();
   const { targets, mode } = hookTargets(input);
-  if (targets.length === 0) return { stdout: decideHook([], { agent, mode, lang }), results: [] };
+  if (targets.length === 0) return { stdout: decideHook([], { agent, mode, lang, plugin }), results: [] };
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
   const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15e3);
   const ac = new AbortController();
@@ -124,6 +143,7 @@ async function runHookOnInput(input, opts = {}) {
     const timedOut = targets.map((t) => ({
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
+      ...t.kind === "npm" ? { npmPackage: t.name } : {},
       verdict: "incomplete",
       score: 0,
       evidence: [],
@@ -132,10 +152,10 @@ async function runHookOnInput(input, opts = {}) {
       apiCalls: 0,
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
     }));
-    return { stdout: decideHook(timedOut, { agent, mode, lang }), results: timedOut };
+    return { stdout: decideHook(timedOut, { agent, mode, lang, plugin }), results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  return { stdout: decideHook(results, { agent, mode, lang, highAction }), results };
+  return { stdout: decideHook(results, { agent, mode, lang, highAction, plugin }), results };
 }
 function parseAgentArg(argv) {
   for (let i = 0; i < argv.length; i++) {
@@ -147,11 +167,12 @@ function parseAgentArg(argv) {
 }
 async function runHook(argv = process.argv.slice(3)) {
   const agent = parseAgentArg(argv);
+  const plugin = argv.includes("--plugin") || isPluginEnv();
   try {
     const raw = await readStdin();
     if (!raw.trim()) return 0;
     const input = JSON.parse(raw);
-    const { stdout } = await runHookOnInput(input, { agent });
+    const { stdout } = await runHookOnInput(input, { agent, plugin });
     if (stdout) process.stdout.write(`${stdout}
 `);
   } catch (err) {
