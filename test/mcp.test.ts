@@ -229,6 +229,31 @@ describe("registries", () => {
     });
   });
 
+  it("parses gh:, bare owner/repo, and #fragment shorthands in lookupNpm and rejects RESERVED_OWNERS", async () => {
+    const packages: Record<string, Record<string, unknown>> = {
+      "gh-prefix": { version: "1.0.0", repository: "gh:acme/gh-repo#v2" },
+      "bare-short": { version: "1.0.0", repository: "acme/bare-repo#main" },
+      "reserved-short": { version: "1.0.0", repository: "github:settings/tokens#main" },
+      "reserved-bare": { version: "1.0.0", repository: "orgs/acme" },
+    };
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/registry\.npmjs\.org\/([^/]+)(\/latest)?$/);
+      const pkg = m?.[1] ? packages[m[1]] : undefined;
+      if (!pkg) return { status: 404, headers: {}, body: "{}" };
+      if (m?.[2]) return { status: 200, headers: {}, body: JSON.stringify(pkg) };
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": pkg } }),
+      };
+    };
+    const http = new Http({ transport, cacheDir: null });
+    expect(await lookupNpm(http, "gh-prefix")).toMatchObject({ repository: { owner: "acme", repo: "gh-repo" } });
+    expect(await lookupNpm(http, "bare-short")).toMatchObject({ repository: { owner: "acme", repo: "bare-repo" } });
+    expect(await lookupNpm(http, "reserved-short")).toMatchObject({ repository: null });
+    expect(await lookupNpm(http, "reserved-bare")).toMatchObject({ repository: null });
+  });
+
   it("matches MCP Registry entries by repository URL and classifies domain namespaces", async () => {
     const transport: Transport = async (): Promise<HttpResponse> => ({
       status: 200,

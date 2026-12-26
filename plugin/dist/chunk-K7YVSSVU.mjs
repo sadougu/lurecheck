@@ -34,10 +34,12 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
+var DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 var DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
@@ -186,6 +188,54 @@ function fixtureName(url, accept) {
   const slug = (u.host + u.pathname + u.search).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 80);
   return `${slug}__${keyFor(url, accept).slice(0, 8)}.json`;
 }
+function estimateEntryBytes(entry) {
+  let bytes = Buffer.byteLength(entry.body, "utf8") + Buffer.byteLength(entry.url, "utf8") + Buffer.byteLength(entry.accept, "utf8");
+  for (const [k, v] of Object.entries(entry.headers)) {
+    bytes += Buffer.byteLength(k, "utf8") + Buffer.byteLength(v, "utf8");
+  }
+  return bytes;
+}
+function abortError(signal) {
+  if (signal.reason !== void 0) return signal.reason;
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+var MemoryLruCache = class {
+  constructor(maxEntries, maxBytes) {
+    this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
+  }
+  maxEntries;
+  maxBytes;
+  entries = /* @__PURE__ */ new Map();
+  totalBytes = 0;
+  get(key) {
+    const item = this.entries.get(key);
+    if (!item) return null;
+    this.entries.delete(key);
+    this.entries.set(key, item);
+    return item.entry;
+  }
+  set(key, entry) {
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes -= existing.bytes;
+    }
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
+    const bytes = estimateEntryBytes(entry);
+    if (bytes > this.maxBytes) return;
+    this.entries.set(key, { entry, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next().value;
+      if (!oldest) break;
+      this.entries.delete(oldest[0]);
+      this.totalBytes -= oldest[1].bytes;
+    }
+  }
+};
 var Http = class {
   transport;
   cacheDir;
@@ -193,6 +243,8 @@ var Http = class {
   recordDir;
   userAgent;
   maxStaleMs;
+  memoryCache;
+  inFlight = /* @__PURE__ */ new Map();
   constructor(opts = {}) {
     this.transport = opts.transport ?? fetchTransport;
     this.cacheDir = opts.cacheDir === void 0 ? defaultCacheDir() : opts.cacheDir;
@@ -201,10 +253,14 @@ var Http = class {
     this.userAgent = opts.userAgent ?? "lurecheck";
     const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs = opts.maxStaleMs !== void 0 ? opts.maxStaleMs : Number.isFinite(envMaxStale) && envMaxStale >= 0 ? envMaxStale : DEFAULT_MAX_STALE_MS;
+    const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
+    const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
+    this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
   }
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation or coalesced in-flight
+   * hit counts as not from the network.
    * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
    * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
@@ -213,21 +269,39 @@ var Http = class {
     const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
-      if (!existsSync(file)) {
-        return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
+      try {
+        const entry = JSON.parse(await readFile(file, "utf8"));
+        return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
+      } catch (err) {
+        if (err?.code === "ENOENT") {
+          return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
+        }
+        throw err;
       }
-      const entry2 = JSON.parse(readFileSync(file, "utf8"));
-      return { response: { status: entry2.status, headers: entry2.headers, body: entry2.body }, fromNetwork: false };
     }
-    const cached = this.readCache(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed);
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
-    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+    const memCached = this.memoryCache.get(cacheKey);
+    if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      return { response: memCached, fromNetwork: false, stale: false, fetchedAt: memCached.fetchedAt };
+    }
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+    }
+    const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
+    const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
+      this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
+    const checkNow = Date.now();
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
     if (opts?.beforeNetwork) {
       try {
         await opts.beforeNetwork();
@@ -240,6 +314,73 @@ var Http = class {
     }
     const reqHeaders = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+      const controller = new AbortController();
+      if (signal?.aborted) {
+        controller.abort(signal.reason);
+      }
+      const entry = {
+        promise: void 0,
+        controller,
+        waiters: 0,
+        settled: false
+      };
+      entry.promise = this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, controller.signal, opts).finally(() => {
+        entry.settled = true;
+        if (this.inFlight.get(cacheKey) === entry) {
+          this.inFlight.delete(cacheKey);
+        }
+      });
+      entry.promise.catch(() => {
+      });
+      if (!signal?.aborted) {
+        this.inFlight.set(cacheKey, entry);
+      }
+      return this.awaitInFlight(cacheKey, entry, signal, true);
+    }
+    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts);
+  }
+  awaitInFlight(cacheKey, entry, signal, isLeader) {
+    if (signal?.aborted) {
+      return Promise.reject(abortError(signal));
+    }
+    entry.waiters++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        entry.waiters--;
+        if (entry.waiters === 0 && !entry.settled) {
+          if (this.inFlight.get(cacheKey) === entry) {
+            this.inFlight.delete(cacheKey);
+          }
+          entry.controller.abort(signal?.reason);
+        }
+        reject(abortError(signal));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (res) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve(isLeader ? res : { ...res, fromNetwork: false });
+        },
+        (err) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        }
+      );
+    });
+  }
+  async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
       res = await this.transport(
@@ -256,7 +397,9 @@ var Http = class {
     }
     if (res.status === 304 && cached) {
       const refreshedAt = Date.now();
-      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      const refreshed = { ...cached, fetchedAt: refreshedAt };
+      this.memoryCache.set(cacheKey, refreshed);
+      await this.writeCache(cacheKey, refreshed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
     if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
@@ -265,37 +408,40 @@ var Http = class {
     }
     const fetchedAt = Date.now();
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
-    if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
+    if (res.status === 200 || res.status === 404) {
+      this.memoryCache.set(cacheKey, entry);
+      await this.writeCache(cacheKey, entry);
+    }
     if (this.recordDir) {
-      mkdirSync(this.recordDir, { recursive: true });
-      writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
+      await mkdir(this.recordDir, { recursive: true });
+      await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
-  readCache(url, accept, authed) {
+  async readCache(cacheKey) {
     if (!this.cacheDir) return null;
-    const file = join(this.cacheDir, "http", `${cacheKeyFor(url, accept, authed)}.json`);
+    const file = join(this.cacheDir, "http", `${cacheKey}.json`);
     try {
-      return JSON.parse(readFileSync(file, "utf8"));
+      return JSON.parse(await readFile(file, "utf8"));
     } catch {
       return null;
     }
   }
-  writeCache(entry, authed) {
+  async writeCache(cacheKey, entry) {
     if (!this.cacheDir) return;
     let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `${cacheKeyFor(entry.url, entry.accept, authed)}.json`);
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(entry));
-      renameSync(tmp, file);
+      await writeFile(tmp, JSON.stringify(entry));
+      await rename(tmp, file);
       tmp = null;
     } catch {
       if (tmp) {
         try {
-          unlinkSync(tmp);
+          await unlink(tmp);
         } catch {
         }
       }
@@ -435,6 +581,10 @@ function githubRefFromString(s) {
 var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+function githubShortRefFromString(s) {
+  const m = s.trim().match(SHORT_REF);
+  return m ? refFromMatch(m[1], m[2]) : null;
+}
 function parseTarget(input) {
   const raw = input.trim();
   if (!raw) return null;
@@ -448,11 +598,8 @@ function parseTarget(input) {
     const m = raw.match(NPM_NAME);
     return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
   }
-  const short2 = raw.match(SHORT_REF);
-  if (short2) {
-    const ref = refFromMatch(short2[1], short2[2]);
-    return ref ? { kind: "github", ref, raw } : null;
-  }
+  const short2 = githubShortRefFromString(raw);
+  if (short2) return { kind: "github", ref: short2, raw };
   const npm = raw.match(NPM_NAME);
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
@@ -531,24 +678,53 @@ function sanitizeInlineText(input, maxLen = 160) {
 }
 
 // src/github/client.ts
-import { execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
-function discoverToken(env = process.env) {
-  for (const key of ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]) {
+var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
+var GH_TOKEN_TIMEOUT_MS = 1500;
+function discoverEnvToken(env = process.env) {
+  for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
-    if (v) return v;
+    if (v) return { token: v, skipGh: true };
   }
-  if (env.LURECHECK_NO_GH === "1") return null;
+  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+}
+function discoverToken(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return token;
   try {
     const out = execFileSync("gh", ["auth", "token"], {
-      timeout: 1500,
+      timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"]
     }).toString().trim();
     return out || null;
   } catch {
     return null;
   }
+}
+function discoverTokenAsync(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve(token);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "gh",
+        ["auth", "token"],
+        { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const trimmed = String(stdout ?? "").trim();
+          resolve(trimmed || null);
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -570,7 +746,6 @@ var sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 var GitHubClient = class _GitHubClient {
   http;
-  token;
   budget;
   calls = 0;
   stale = false;
@@ -580,18 +755,43 @@ var GitHubClient = class _GitHubClient {
   state;
   constructor(opts = {}, shared) {
     this.http = shared?.http ?? new Http(opts);
-    this.token = shared ? shared.token : opts.token === void 0 ? discoverToken() : opts.token;
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
-    this.state = shared?.state ?? { limited: /* @__PURE__ */ new Set(), remainingBy: {}, resetBy: {}, tokenInvalid: false };
+    if (shared) {
+      this.state = shared.state;
+    } else {
+      let token = null;
+      let tokenResolved = false;
+      if (opts.token !== void 0) {
+        token = opts.token;
+        tokenResolved = true;
+      } else {
+        const env = discoverEnvToken();
+        token = env.token;
+        tokenResolved = env.token !== null || env.skipGh;
+      }
+      this.state = {
+        limited: /* @__PURE__ */ new Set(),
+        remainingBy: {},
+        resetBy: {},
+        token,
+        tokenResolved,
+        tokenPromise: null,
+        tokenInvalid: false
+      };
+    }
     this.signal = shared?.signal;
   }
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal) {
     return new _GitHubClient(
       { budget, waitOnSearchLimit: this.waitOnSearchLimit },
-      { http: this.http, token: this.token, state: this.state, signal: signal ?? this.signal }
+      { http: this.http, state: this.state, signal: signal ?? this.signal }
     );
+  }
+  /** Cached GitHub token, or null if none is configured or async discovery has not completed yet. */
+  get token() {
+    return this.state.token;
   }
   /** True once the main (core) quota is used up. */
   get rateLimited() {
@@ -607,7 +807,7 @@ var GitHubClient = class _GitHubClient {
   }
   /** True when requests currently carry a valid GitHub token. */
   get hasActiveToken() {
-    return this.activeToken() !== null;
+    return !this.state.tokenInvalid && this.state.token !== null;
   }
   /** Forgets known limits after a reset (batch runs). */
   resetLimits() {
@@ -625,8 +825,19 @@ var GitHubClient = class _GitHubClient {
     this.stale = false;
     this.staleFetchedAt = null;
   }
-  activeToken() {
-    return this.state.tokenInvalid ? null : this.token;
+  async activeToken() {
+    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenResolved) return this.state.token;
+    if (!this.state.tokenPromise) {
+      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+        this.state.token = tok;
+        this.state.tokenResolved = true;
+        this.state.tokenPromise = null;
+        return tok;
+      });
+    }
+    await this.state.tokenPromise;
+    return this.state.tokenInvalid ? null : this.state.token;
   }
   recordStale(fetchedAt) {
     this.stale = true;
@@ -672,7 +883,7 @@ var GitHubClient = class _GitHubClient {
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = this.activeToken();
+    const token = await this.activeToken();
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
@@ -749,7 +960,7 @@ var GitHubClient = class _GitHubClient {
 };
 
 // src/sources/ioc.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync } from "fs";
 var IOC_SOURCES = [
   {
     id: "island-agentbaiting-2026-07",
@@ -804,7 +1015,7 @@ var IocStore = class _IocStore {
     const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
     if (local) {
       try {
-        store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
         store.loaded.push(LOCAL_SOURCE);
       } catch {
         store.failed.push(LOCAL_SOURCE);
@@ -812,14 +1023,18 @@ var IocStore = class _IocStore {
     }
     return store;
   }
-  /** Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry. */
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
   addLines(text, source) {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }
@@ -954,12 +1169,7 @@ function isDomainNamespace(serverName) {
 function parseRepoField(raw) {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const direct = githubRefFromString(repoUrl);
-  if (direct) return direct;
-  const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
-  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
-  return null;
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 function extractProvenance(version) {
   const att = version?.dist?.attestations;
@@ -2470,6 +2680,7 @@ export {
   refFromMatch,
   githubWebUrlRef,
   githubRefFromString,
+  githubShortRefFromString,
   parseTarget,
   refKey,
   mapLimited,
