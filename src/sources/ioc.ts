@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Http } from "../github/http.js";
-import { githubRefFromString, refKey } from "../target.js";
+import { githubRefFromString, githubShortRefFromString, refKey } from "../target.js";
 import type { RepoRef } from "../types.js";
 
 export interface IocSource {
@@ -74,7 +74,7 @@ export class IocStore {
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }

@@ -126,6 +126,12 @@ const SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})
 const NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 const NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 
+/** Parses a GitHub shorthand reference (`owner/repo`, `github:owner/repo`, or `gh:owner/repo`, with optional `#ref`). */
+export function githubShortRefFromString(s: string): RepoRef | null {
+  const m = s.trim().match(SHORT_REF);
+  return m ? refFromMatch(m[1], m[2]) : null;
+}
+
 /**
  * Parses a user-supplied target: a GitHub URL, `owner/repo`, `github:owner/repo`,
  * an npmjs.com URL, `npm:<package>` or a bare npm package name.
@@ -147,11 +153,8 @@ export function parseTarget(input: string): Target | null {
     return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
   }
 
-  const short = raw.match(SHORT_REF);
-  if (short) {
-    const ref = refFromMatch(short[1], short[2]);
-    return ref ? { kind: "github", ref, raw } : null;
-  }
+  const short = githubShortRefFromString(raw);
+  if (short) return { kind: "github", ref: short, raw };
 
   const npm = raw.match(NPM_NAME);
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };

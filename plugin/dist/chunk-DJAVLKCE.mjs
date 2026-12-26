@@ -1,9 +1,10 @@
 import {
   githubRefFromString,
+  githubShortRefFromString,
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-P3IYAK4B.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -294,13 +295,13 @@ function isLocalPath(s) {
 }
 function isExplicitGithubSpec(spec) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return /^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec);
+  return githubShortRefFromString(spec) !== null;
 }
 function packageTarget(spec, out, opts) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  if (isExplicitGithubSpec(spec)) {
-    const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
-    if (t?.kind === "github") out.push(t);
+  const shortRef = githubShortRefFromString(spec);
+  if (shortRef) {
+    out.push({ kind: "github", ref: shortRef, raw: spec });
     return;
   }
   const ref = githubRefFromString(spec);
@@ -548,7 +549,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
+    if (sub[0]) packageTarget(sub[0], out, { skipCommon: false });
   }
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
