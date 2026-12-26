@@ -2,7 +2,7 @@ import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-GZLB2W5F.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,7 +13,7 @@ import {
   checkerOptionsFromEnv,
   defaultCacheDir,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-R3Z755AL.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.4";
@@ -21,7 +21,7 @@ var HELP = `lurecheck ${VERSION} \u2014 is this repo, skill or MCP server what i
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook                        agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
@@ -126,11 +126,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-GCIDXEIU.mjs");
+      const { runHook } = await import("./hook-HMAVEA3Z.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-VWH4V7F3.mjs");
+      const { runMcpServer } = await import("./mcp-DVMKSC7D.mjs");
       await runMcpServer();
       return -1;
     }

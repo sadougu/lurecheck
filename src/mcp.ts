@@ -14,6 +14,7 @@ function compact(r: CheckResult) {
     target: r.target,
     repo: r.repo,
     npmPackage: r.npmPackage,
+    ...(r.pypiPackage ? { pypiPackage: r.pypiPackage } : {}),
     verdict: r.verdict,
     score: r.score,
     signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
@@ -59,7 +60,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
         GUIDANCE,
       inputSchema: {
-        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
       },
     },
     async ({ target }) => {
@@ -78,8 +79,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     {
       title: "Check what a shell command would install",
       description:
-        "Finds every GitHub repo or npm package that a shell command would clone, download or install " +
-        "(git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) " +
+        "Finds every GitHub repo, npm package or PyPI package that a shell command would clone, download or install " +
+        "(git clone, gh repo clone, npx, npm -g, uvx/uv/pip/pipx, curl/wget downloads, claude mcp add, brew tap) " +
         "and checks each one. " +
         GUIDANCE,
       inputSchema: { command: z.string().describe("The shell command you are about to run") },
@@ -87,7 +88,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return { content: [{ type: "text", text: "No GitHub repository, npm package or PyPI package found in this command." }] };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {

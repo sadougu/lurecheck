@@ -11,6 +11,7 @@ import {
   type ReadmeStats,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
+import { normalizePypiName } from "./target.js";
 import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent } from "./util.js";
 
@@ -533,6 +534,51 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   );
 };
 
+const PYPI_MANIFEST_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg", "__init__.py"]);
+
+const pypiRepositoryMismatch: Rule = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+
+  const pkgNorm = normalizePypiName(pypi.name);
+  const pkgUnder = pkgNorm.replace(/-/g, "_");
+  const pkgRaw = pypi.name.toLowerCase();
+  const repoNorm = normalizePypiName(ctx.meta.name);
+  const readmeL = ctx.data.readme.toLowerCase();
+
+  const matchesName = repoNorm === pkgNorm;
+  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesTree =
+    pkgNorm.length >= 2 &&
+    !GENERIC_TREE_NAMES.has(pkgNorm) &&
+    !GENERIC_TREE_NAMES.has(pkgUnder) &&
+    ctx.data.tree.files.some((f) => {
+      const parts = f.path.toLowerCase().split("/");
+      const file = parts[parts.length - 1] ?? "";
+      if (!PYPI_MANIFEST_FILES.has(file)) return false;
+      if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
+      if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
+      return false;
+    });
+  if (matchesName || matchesReadme || matchesTree) return null;
+
+  return ev(
+    "PYPI_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `PyPI package "${pypi.name}" is not mentioned by ${ctx.meta.fullName}`,
+      zh: `PyPI 包 "${pypi.name}" 未被 ${ctx.meta.fullName} 提及`,
+    },
+    {
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
+      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在 ${ctx.meta.fullName} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+    },
+    { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName },
+  );
+};
+
 const pagesRedirect: Rule = (ctx) => {
   const owner = ctx.meta.owner.toLowerCase();
   const hit = ctx.readme?.clickable.find(
@@ -768,6 +814,7 @@ export const RULES: Rule[] = [
   redirectsToOtherRepo,
   filehostDownload,
   npmRepositoryMismatch,
+  pypiRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,

@@ -4,13 +4,13 @@ import {
   extractTargets,
   extractTargetsFromArgv,
   resultSubject
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-GZLB2W5F.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubWebUrlRef
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-R3Z755AL.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -31,7 +31,9 @@ function hookTargets(input) {
   return { targets: Array.isArray(cmd) ? extractTargetsFromArgv(cmd, opts) : extractTargets(cmd, opts), mode: "gate" };
 }
 function inspectTarget(r) {
-  return r.npmPackage ? `npm:${r.npmPackage}` : r.repo ?? r.target;
+  if (r.npmPackage) return `npm:${r.npmPackage}`;
+  if (r.pypiPackage) return `pypi:${r.pypiPackage}`;
+  return r.repo ?? r.target;
 }
 function isPluginEnv(env = process.env) {
   return Boolean(env.CLAUDE_PLUGIN_ROOT?.trim());
@@ -144,6 +146,7 @@ async function runHookOnInput(input, opts = {}) {
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...t.kind === "npm" ? { npmPackage: t.name } : {},
+      ...t.kind === "pypi" ? { pypiPackage: t.name } : {},
       verdict: "incomplete",
       score: 0,
       evidence: [],

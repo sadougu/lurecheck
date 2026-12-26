@@ -12,7 +12,7 @@ const HELP = `lurecheck ${VERSION} — is this repo, skill or MCP server what it
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook                        agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)

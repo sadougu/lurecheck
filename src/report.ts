@@ -34,7 +34,8 @@ function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>
 }
 
 export function resultSubject(r: CheckResult): string {
-  if (r.npmPackage) return r.repo ? `${r.npmPackage} → ${r.repo}` : r.npmPackage;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  if (pkg) return r.repo ? `${pkg} → ${r.repo}` : pkg;
   return r.repo ?? r.target;
 }
 
@@ -91,7 +92,8 @@ function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenI
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
-  const subject = r.npmPackage ? `${r.npmPackage} → ${r.repo ?? "?"}` : (r.repo ?? r.target);
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const subject = pkg ? `${pkg} → ${r.repo ?? "?"}` : (r.repo ?? r.target);
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
@@ -148,7 +150,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (hint) lines.push(paint("yellow", hint));
   }
 
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",

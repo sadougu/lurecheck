@@ -43,7 +43,9 @@ export function hookTargets(input: HookInput): { targets: Target[]; mode: "gate"
 }
 
 function inspectTarget(r: CheckResult): string {
-  return r.npmPackage ? `npm:${r.npmPackage}` : (r.repo ?? r.target);
+  if (r.npmPackage) return `npm:${r.npmPackage}`;
+  if (r.pypiPackage) return `pypi:${r.pypiPackage}`;
+  return r.repo ?? r.target;
 }
 
 function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -194,6 +196,7 @@ export async function runHookOnInput(
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...(t.kind === "npm" ? { npmPackage: t.name } : {}),
+      ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
       verdict: "incomplete",
       score: 0,
       evidence: [],

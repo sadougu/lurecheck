@@ -379,14 +379,26 @@ function githubRefFromString(s) {
 var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+var PYPI_URL = /^https?:\/\/(?:www\.)?pypi\.org\/project\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\/|$|\?|#)/i;
+var PYPI_PREFIX_NAME = /^pypi:([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\[[^\]]*\])?(?:(?:===?|!=|~=|<=?|>=?|@)[^/]*)?$/i;
+function normalizePypiName(name) {
+  return name.replace(/[-_.]+/g, "-").toLowerCase();
+}
 function parseTarget(input) {
   const raw = input.trim();
   if (!raw) return null;
   const npmUrl = raw.match(NPM_URL);
   if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  const pypiUrl = raw.match(PYPI_URL);
+  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
     return ref ? { kind: "github", ref, raw } : null;
+  }
+  if (/^pypi:/i.test(raw)) {
+    const m = raw.match(PYPI_PREFIX_NAME);
+    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
   }
   if (raw.startsWith("npm:") || raw.startsWith("@")) {
     const m = raw.match(NPM_NAME);
@@ -782,8 +794,10 @@ function decide(data, evidence) {
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
   const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const unverifiedNpmLink = risk.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
-  const trustScore = unverifiedNpmLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
+  const unverifiedPackageLink = risk.some(
+    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH"
+  );
+  const trustScore = unverifiedPackageLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
   const critical = risk.some((e) => e.severity === "critical");
   const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
   let verdict;
@@ -892,6 +906,58 @@ async function lookupNpm(http, name, signal, onStale) {
   const version = latest ? data.versions?.[latest] : void 0;
   const repository = parseRepoField(version?.repository ?? data.repository) ?? parseRepoField(version?.bugs ?? data.bugs) ?? parseRepoField(version?.homepage ?? data.homepage);
   return { name, repository, hasProvenance: extractProvenance(version), latest };
+}
+var PYPI_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "homepage",
+  "home",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+function extractPypiRepo(info) {
+  if (!info) return null;
+  const urls = info.project_urls;
+  if (urls && typeof urls === "object") {
+    const entries = [];
+    for (const [k, v] of Object.entries(urls)) {
+      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+    }
+    for (const key of PYPI_URL_PRIORITY) {
+      for (const [k, v] of entries) {
+        if (k === key) {
+          const ref = githubRefFromString(v);
+          if (ref) return ref;
+        }
+      }
+    }
+    for (const [, v] of entries) {
+      const ref = githubRefFromString(v);
+      if (ref) return ref;
+    }
+  }
+  if (typeof info.home_page === "string" && info.home_page.trim()) {
+    return githubRefFromString(info.home_page);
+  }
+  return null;
+}
+async function lookupPypi(http, name, signal, onStale) {
+  const normalized = normalizePypiName(name);
+  const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("PyPI registry", response);
+  const data = JSON.parse(response.body);
+  return {
+    name: normalized,
+    repository: extractPypiRepo(data.info),
+    latest: data.info?.version ?? null
+  };
 }
 
 // src/collect.ts
@@ -1801,6 +1867,42 @@ var npmRepositoryMismatch = (ctx) => {
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
   );
 };
+var PYPI_MANIFEST_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg", "__init__.py"]);
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  const pkgNorm = normalizePypiName(pypi.name);
+  const pkgUnder = pkgNorm.replace(/-/g, "_");
+  const pkgRaw = pypi.name.toLowerCase();
+  const repoNorm = normalizePypiName(ctx.meta.name);
+  const readmeL = ctx.data.readme.toLowerCase();
+  const matchesName = repoNorm === pkgNorm;
+  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+    const parts = f.path.toLowerCase().split("/");
+    const file = parts[parts.length - 1] ?? "";
+    if (!PYPI_MANIFEST_FILES.has(file)) return false;
+    if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
+    if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
+    return false;
+  });
+  if (matchesName || matchesReadme || matchesTree) return null;
+  return ev(
+    "PYPI_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `PyPI package "${pypi.name}" is not mentioned by ${ctx.meta.fullName}`,
+      zh: `PyPI \u5305 "${pypi.name}" \u672A\u88AB ${ctx.meta.fullName} \u63D0\u53CA`
+    },
+    {
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
+      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728 ${ctx.meta.fullName} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+    },
+    { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName }
+  );
+};
 var pagesRedirect = (ctx) => {
   const owner = ctx.meta.owner.toLowerCase();
   const hit = ctx.readme?.clickable.find(
@@ -2011,6 +2113,7 @@ var RULES = [
   redirectsToOtherRepo,
   filehostDownload,
   npmRepositoryMismatch,
+  pypiRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,
@@ -2054,16 +2157,16 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 }
 
 // src/check.ts
-function formatNpmError(pkgName, reason, status) {
+function formatRegistryError(ecosystem, pkgName, reason, status) {
   switch (reason) {
     case "timeout":
-      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
+      return `Timed out while looking up ${ecosystem} package "${pkgName}". Check your network connection and retry.`;
     case "server-error":
-      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
+      return `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
     case "rate-limit":
-      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
+      return `${ecosystem} registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
     default:
-      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
+      return `Network error while looking up ${ecosystem} package "${pkgName}". Check your internet connection or proxy settings and retry.`;
   }
 }
 function checkerOptionsFromEnv(env = process.env) {
@@ -2115,17 +2218,18 @@ var Checker = class {
     const checkedAt = this.now().toISOString();
     const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository, npm package or PyPI package: ${raw}` };
     }
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
-    let npmStaleFetchedAt = null;
+    let pypiInfo;
+    let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
       try {
         npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          npmStaleFetchedAt = ts;
+          registryStaleFetchedAt = ts;
         }) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
@@ -2141,10 +2245,10 @@ var Checker = class {
             reason,
             failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
           },
-          error: formatNpmError(target.name, reason, status)
+          error: formatRegistryError("npm", target.name, reason, status)
         };
       }
-      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : void 0;
+      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
       if (!npmInfo) {
         return {
           ...base,
@@ -2176,6 +2280,60 @@ var Checker = class {
         };
       }
       ref = npmInfo.repository;
+    } else if (target.kind === "pypi") {
+      try {
+        pypiInfo = await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
+          registryStaleFetchedAt = ts;
+        }) ?? void 0;
+      } catch (err) {
+        const { reason, status } = classifyError(err);
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["pypi"],
+            reason,
+            failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
+          },
+          error: formatRegistryError("PyPI", target.name, reason, status)
+        };
+      }
+      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
+      if (!pypiInfo) {
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: pypiStaleIso ? "incomplete" : "not-found",
+          ...pypiStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: true,
+            missing: [],
+            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
+          },
+          error: "PyPI package not found"
+        };
+      }
+      if (!pypiInfo.repository) {
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "incomplete",
+          ...pypiStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
+          },
+          error: "The PyPI package does not name a GitHub repository, so its source cannot be checked."
+        };
+      }
+      ref = pypiInfo.repository;
     } else {
       ref = target.ref;
     }
@@ -2186,10 +2344,11 @@ var Checker = class {
       now: this.now()
     });
     if (npmInfo) data.npm = npmInfo;
-    if (npmStaleFetchedAt !== null) {
+    if (pypiInfo) data.pypi = pypiInfo;
+    if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
-      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
     const evidence = runRules(data, this.now());
@@ -2199,6 +2358,7 @@ var Checker = class {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...npmInfo ? { npmPackage: npmInfo.name } : {},
+      ...pypiInfo ? { pypiPackage: pypiInfo.name } : {},
       verdict: d.verdict,
       score: d.score,
       evidence: d.risk,
@@ -2224,6 +2384,8 @@ export {
   refFromMatch,
   githubWebUrlRef,
   githubRefFromString,
+  PYPI_NAME_RE,
+  normalizePypiName,
   parseTarget,
   refKey,
   mapLimited,

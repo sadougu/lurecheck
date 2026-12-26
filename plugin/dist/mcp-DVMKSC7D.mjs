@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-LHRHIUOE.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-GZLB2W5F.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-R3Z755AL.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36643,6 +36643,7 @@ function compact(r) {
     target: r.target,
     repo: r.repo,
     npmPackage: r.npmPackage,
+    ...r.pypiPackage ? { pypiPackage: r.pypiPackage } : {},
     verdict: r.verdict,
     score: r.score,
     signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
@@ -36671,7 +36672,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Check a repository, skill or MCP server before installing it",
       description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
-        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>")
+        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>")
       }
     },
     async ({ target }) => {
@@ -36688,13 +36689,13 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "check_install_command",
     {
       title: "Check what a shell command would install",
-      description: "Finds every GitHub repo or npm package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
+      description: "Finds every GitHub repo, npm package or PyPI package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/uv/pip/pipx, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
       inputSchema: { command: external_exports.string().describe("The shell command you are about to run") }
     },
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return { content: [{ type: "text", text: "No GitHub repository, npm package or PyPI package found in this command." }] };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {

@@ -1,4 +1,4 @@
-import { githubRefFromString, parseTarget, refFromMatch, refKey } from "./target.js";
+import { githubRefFromString, normalizePypiName, parseTarget, PYPI_NAME_RE, refFromMatch, refKey } from "./target.js";
 import type { Target } from "./types.js";
 
 /**
@@ -13,6 +13,20 @@ export const COMMON_NPM = new Set([
   "@modelcontextprotocol/inspector", "pnpm", "yarn", "npm", "corepack", "rimraf", "concurrently", "cross-env", "tailwindcss",
   "@tailwindcss/cli", "esbuild", "tsup", "rollup", "webpack", "webpack-cli", "storybook", "lerna", "changeset", "@changesets/cli",
   "semantic-release", "husky", "lint-staged", "degit", "giget", "skills", "lurecheck",
+]);
+
+/**
+ * Ubiquitous Python tools and libraries skipped in hook mode (`skipCommon: true`) to avoid adding latency.
+ * Exact PEP 503 normalized names only: typosquats of these are still checked.
+ */
+export const COMMON_PYPI = new Set([
+  "pytest", "ruff", "black", "mypy", "flake8", "pylint", "isort", "pyright", "basedpyright",
+  "bandit", "pre-commit", "tox", "nox", "coverage", "pip", "setuptools", "wheel", "build",
+  "twine", "virtualenv", "pipenv", "poetry", "pdm", "hatch", "flit", "uv", "pipx",
+  "ipython", "jupyter", "jupyterlab", "notebook", "httpie", "cookiecutter", "mkdocs", "sphinx",
+  "ansible", "awscli", "alembic", "uvicorn", "gunicorn", "celery", "flask", "django", "fastapi",
+  "requests", "httpx", "numpy", "pandas", "scipy", "pydantic", "rich", "click", "typer",
+  "pyyaml", "cryptography", "boto3", "sqlalchemy", "psycopg2", "psycopg2-binary", "redis",
 ]);
 
 const INSTALL_VERBS = new Set([
@@ -252,6 +266,139 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
   out.push({ kind: "npm", name, raw: spec });
 }
 
+const PIP_VALUE_FLAGS = words(
+  "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links " +
+  "--prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries " +
+  "--timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting " +
+  "--global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer " +
+  "--directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution " +
+  "--prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy " +
+  "--progress-bar --root-user-action --env-file",
+);
+
+const UV_TOOL_VALUE_FLAGS = words(
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links " +
+  "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
+  "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
+  "-C --config-setting --env-file --bin-dir --tool-dir",
+);
+
+const PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
+
+/** Extracts a PEP 503 normalized PyPI package name from a PEP 508 / uvx spec, or null for paths/URLs. */
+function parsePypiSpec(spec: string): string | null {
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed.startsWith("-") || isLocalPath(trimmed)) return null;
+  if (/:\/\//.test(trimmed) || /^git\+/i.test(trimmed)) return null;
+  if (/\.(whl|zip|egg|tar\.gz|tar\.bz2|tgz)$/i.test(trimmed) || /[\\/]/.test(trimmed)) return null;
+  const head = trimmed
+    .split(";")[0]!
+    .trim()
+    .replace(/\[[^\]]*\]$/, "")
+    .replace(/(?:\[[^\]]*\])?\s*(?:===?|!=|~=|<=?|>=?|@).*$/, "")
+    .trim();
+  if (!PYPI_NAME_RE.test(head)) return null;
+  return normalizePypiName(head);
+}
+
+/** Turns a Python package spec (uvx / pip / pipx argument) into a target. */
+function pypiTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromString(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = parsePypiSpec(spec);
+  if (!name) return;
+  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  out.push({ kind: "pypi", name, raw: spec });
+}
+
+function splitWithSpecs(val: string): string[] {
+  // Split comma-separated `--with a,b` without breaking version ranges like `pkg>=1.0,<2.0`.
+  return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
+}
+
+function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+  let hasFrom = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--from") {
+      hasFrom = true;
+      if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (a.startsWith("--from=")) {
+      hasFrom = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (a === "--with") {
+      if (args[i + 1]) {
+        for (const s of splitWithSpecs(args[++i]!)) pypiTarget(s, out, opts);
+      }
+    } else if (a.startsWith("--with=")) {
+      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
+    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  if (!hasFrom && args[i]) pypiTarget(args[i]!, out, opts);
+}
+
+function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (afterDoubleDash) {
+      pypiTarget(a, out, opts);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  }
+}
+
+function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+  let hasSpec = false;
+  let editable = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i]!;
+    if (subcmd === "run" && a === "--spec") {
+      hasSpec = true;
+      if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (subcmd === "run" && a.startsWith("--spec=")) {
+      hasSpec = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+      editable = true;
+    } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  if (subcmd === "run") {
+    if (!hasSpec && args[i]) pypiTarget(args[i]!, out, opts);
+  } else if (!editable && args[i]) {
+    pypiTarget(args[i]!, out, opts);
+  }
+}
+
 /** npx/bunx/pnpm dlx: returns [package, ...rest args]. */
 function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; explicit: string[] } {
   const explicit: string[] = [];
@@ -324,11 +471,11 @@ function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_F
   return out;
 }
 
-function findFirstPositional(args: string[]): { value: string; index: number } | null {
+function findFirstPositional(args: string[], valueFlags: Set<string> = RUNNER_VALUE_FLAGS): { value: string; index: number } | null {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
-    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -528,6 +675,47 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
   }
 
+  if (verb === "uvx") {
+    extractUvTool(args, out, opts);
+    return;
+  }
+
+  if (verb === "uv") {
+    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS);
+    if (first?.value === "tool") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS);
+      if (second?.value === "run" || second?.value === "install") {
+        extractUvTool(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "pip") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
+      if (second?.value === "install") {
+        extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+  }
+
+  if (verb === "pip") {
+    const first = findFirstPositional(args, PIP_VALUE_FLAGS);
+    if (first?.value === "install") {
+      extractPipInstall(args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+
+  if (verb === "pipx") {
+    const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
+    if (first?.value === "run" || first?.value === "install") {
+      extractPipx(first.value, args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+
   const firstPos = findFirstPositional(args);
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx"
@@ -621,7 +809,7 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
-    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(t);
@@ -629,7 +817,7 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
   return unique.slice(0, limit);
 }
 
-/** Finds every GitHub repository or npm package a shell command would fetch or install. */
+/** Finds every GitHub repository, npm package or PyPI package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
   const out: Target[] = [];
   analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });

@@ -1,9 +1,11 @@
 import {
+  PYPI_NAME_RE,
   githubRefFromString,
+  normalizePypiName,
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-R3Z755AL.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -69,6 +71,68 @@ var COMMON_NPM = /* @__PURE__ */ new Set([
   "giget",
   "skills",
   "lurecheck"
+]);
+var COMMON_PYPI = /* @__PURE__ */ new Set([
+  "pytest",
+  "ruff",
+  "black",
+  "mypy",
+  "flake8",
+  "pylint",
+  "isort",
+  "pyright",
+  "basedpyright",
+  "bandit",
+  "pre-commit",
+  "tox",
+  "nox",
+  "coverage",
+  "pip",
+  "setuptools",
+  "wheel",
+  "build",
+  "twine",
+  "virtualenv",
+  "pipenv",
+  "poetry",
+  "pdm",
+  "hatch",
+  "flit",
+  "uv",
+  "pipx",
+  "ipython",
+  "jupyter",
+  "jupyterlab",
+  "notebook",
+  "httpie",
+  "cookiecutter",
+  "mkdocs",
+  "sphinx",
+  "ansible",
+  "awscli",
+  "alembic",
+  "uvicorn",
+  "gunicorn",
+  "celery",
+  "flask",
+  "django",
+  "fastapi",
+  "requests",
+  "httpx",
+  "numpy",
+  "pandas",
+  "scipy",
+  "pydantic",
+  "rich",
+  "click",
+  "typer",
+  "pyyaml",
+  "cryptography",
+  "boto3",
+  "sqlalchemy",
+  "psycopg2",
+  "psycopg2-binary",
+  "redis"
 ]);
 var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "git",
@@ -313,6 +377,113 @@ function packageTarget(spec, out, opts) {
   if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) return;
   out.push({ kind: "npm", name, raw: spec });
 }
+var PIP_VALUE_FLAGS = words(
+  "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
+);
+var UV_TOOL_VALUE_FLAGS = words(
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
+);
+var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
+function parsePypiSpec(spec) {
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed.startsWith("-") || isLocalPath(trimmed)) return null;
+  if (/:\/\//.test(trimmed) || /^git\+/i.test(trimmed)) return null;
+  if (/\.(whl|zip|egg|tar\.gz|tar\.bz2|tgz)$/i.test(trimmed) || /[\\/]/.test(trimmed)) return null;
+  const head = trimmed.split(";")[0].trim().replace(/\[[^\]]*\]$/, "").replace(/(?:\[[^\]]*\])?\s*(?:===?|!=|~=|<=?|>=?|@).*$/, "").trim();
+  if (!PYPI_NAME_RE.test(head)) return null;
+  return normalizePypiName(head);
+}
+function pypiTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromString(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = parsePypiSpec(spec);
+  if (!name) return;
+  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  out.push({ kind: "pypi", name, raw: spec });
+}
+function splitWithSpecs(val) {
+  return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
+}
+function extractUvTool(args, out, opts) {
+  let hasFrom = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--from") {
+      hasFrom = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (a.startsWith("--from=")) {
+      hasFrom = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (a === "--with") {
+      if (args[i + 1]) {
+        for (const s of splitWithSpecs(args[++i])) pypiTarget(s, out, opts);
+      }
+    } else if (a.startsWith("--with=")) {
+      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
+    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+}
+function extractPipInstall(args, out, opts) {
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (afterDoubleDash) {
+      pypiTarget(a, out, opts);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  }
+}
+function extractPipx(subcmd, args, out, opts) {
+  let hasSpec = false;
+  let editable = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (subcmd === "run" && a === "--spec") {
+      hasSpec = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "run" && a.startsWith("--spec=")) {
+      hasSpec = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+      editable = true;
+    } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  if (subcmd === "run") {
+    if (!hasSpec && args[i]) pypiTarget(args[i], out, opts);
+  } else if (!editable && args[i]) {
+    pypiTarget(args[i], out, opts);
+  }
+}
 function runnerPackage(args) {
   const explicit = [];
   let i = 0;
@@ -380,11 +551,11 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
   }
   return out;
 }
-function findFirstPositional(args) {
+function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -555,6 +726,43 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
     }
   }
+  if (verb === "uvx") {
+    extractUvTool(args, out, opts);
+    return;
+  }
+  if (verb === "uv") {
+    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS);
+    if (first?.value === "tool") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS);
+      if (second?.value === "run" || second?.value === "install") {
+        extractUvTool(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "pip") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
+      if (second?.value === "install") {
+        extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+  }
+  if (verb === "pip") {
+    const first = findFirstPositional(args, PIP_VALUE_FLAGS);
+    if (first?.value === "install") {
+      extractPipInstall(args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+  if (verb === "pipx") {
+    const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
+    if (first?.value === "run" || first?.value === "install") {
+      extractPipx(first.value, args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
   const firstPos = findFirstPositional(args);
   const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx" ? args.slice(firstPos.index + 1) : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x") || verb === "bun" && firstPos?.value === "x" ? args.slice(firstPos.index + 1) : null;
   if (runner) {
@@ -623,7 +831,7 @@ function dedupeTargets(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
-    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(t);
@@ -670,7 +878,8 @@ function evidenceLine(e, lang, paint) {
   return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
 }
 function resultSubject(r) {
-  if (r.npmPackage) return r.repo ? `${r.npmPackage} \u2192 ${r.repo}` : r.npmPackage;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  if (pkg) return r.repo ? `${pkg} \u2192 ${r.repo}` : pkg;
   return r.repo ?? r.target;
 }
 function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
@@ -700,7 +909,8 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
-  const subject = r.npmPackage ? `${r.npmPackage} \u2192 ${r.repo ?? "?"}` : r.repo ?? r.target;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const subject = pkg ? `${pkg} \u2192 ${r.repo ?? "?"}` : r.repo ?? r.target;
   lines.push(`${paint("bold", "lurecheck")} \xB7 ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `\u98CE\u9669\u5206 ${r.score}/100` : `score ${r.score}/100`;
@@ -741,7 +951,7 @@ function formatResult(r, lang, color = false) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));
   }
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",

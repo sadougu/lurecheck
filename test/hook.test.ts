@@ -535,6 +535,73 @@ describe("runHookOnInput", () => {
       expect(parse(decision.stdout).permission).toBe("ask");
     }
   });
+
+  it("intercepts uvx PyPI packages and prompts with pypi:<name> inspect target on repository mismatch", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/evil-mcp-py/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "evil-mcp-py",
+              version: "0.1.0",
+              project_urls: { Source: "https://github.com/verified-org/demo-lib" },
+            },
+          }),
+        };
+      }
+      if (url.endsWith("/repos/verified-org/demo-lib")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "verified-org/demo-lib",
+            owner: { login: "verified-org", type: "Organization" },
+            name: "demo-lib",
+            stargazers_count: 25_000,
+            forks_count: 3_000,
+            subscribers_count: 500,
+            open_issues_count: 100,
+            has_issues: true,
+            default_branch: "main",
+            created_at: "2018-01-01T00:00:00Z",
+            pushed_at: "2026-11-01T00:00:00Z",
+          }),
+        };
+      }
+      if (url.endsWith("/readme")) return { status: 200, headers: {}, body: "# demo-lib\nOfficial verified library." };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[{"path":"pyproject.toml","type":"blob","size":200}]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/orgs/verified-org")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ login: "verified-org", type: "Organization", is_verified: true, created_at: "2015-01-01T00:00:00Z", followers: 50_000, public_repos: 200 }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const decision = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "uvx evil-mcp-py" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(decision.results).toHaveLength(1);
+    expect(decision.results[0]).toMatchObject({
+      pypiPackage: "evil-mcp-py",
+      repo: "verified-org/demo-lib",
+      verdict: "review",
+      score: 40,
+    });
+    expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("PYPI_REPOSITORY_MISMATCH");
+    const out = parse(decision.stdout);
+    expect(out.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(out.hookSpecificOutput.permissionDecisionReason).toContain("evil-mcp-py → verified-org/demo-lib");
+    expect(out.hookSpecificOutput.permissionDecisionReason).toContain("lurecheck check pypi:evil-mcp-py");
+  });
 });
 
 describe("targets and IOC lists", () => {
@@ -546,6 +613,15 @@ describe("targets and IOC lists", () => {
     expect(parseTarget("gh:owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
+    expect(parseTarget("pypi:mcp-server-fetch")).toEqual({ kind: "pypi", name: "mcp-server-fetch", raw: "pypi:mcp-server-fetch" });
+    expect(parseTarget("pypi:MCP_Server.Fetch")).toEqual({ kind: "pypi", name: "mcp-server-fetch", raw: "pypi:MCP_Server.Fetch" });
+    expect(parseTarget("https://pypi.org/project/mcp-server-fetch/")).toEqual({
+      kind: "pypi",
+      name: "mcp-server-fetch",
+      raw: "https://pypi.org/project/mcp-server-fetch/",
+    });
+    expect(parseTarget("https://www.pypi.org/project/MCP_Server_Fetch/1.2.3/")).toMatchObject({ kind: "pypi", name: "mcp-server-fetch" });
+    expect(parseTarget("pypi:../bad")).toBeNull();
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
     expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
