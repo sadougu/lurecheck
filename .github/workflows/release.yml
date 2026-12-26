@@ -31,13 +31,14 @@ jobs:
         run: |
           TAG_VER="${GITHUB_REF_NAME#v}"
           PKG_VER="$(node -p "require('./package.json').version")"
-          PLUGIN_VER="$(node -p "require('./plugin/.claude-plugin/plugin.json').version")"
+          PLUGIN_VER="$(node -p "require('./plugin/.claude-plugin/plugin.json').version ?? ''")"
           if [ "$TAG_VER" != "$PKG_VER" ]; then
             echo "Tag v${TAG_VER} does not match package.json version ${PKG_VER}" >&2
             exit 1
           fi
-          if [ "$PLUGIN_VER" != "$PKG_VER" ]; then
-            echo "plugin.json version ${PLUGIN_VER} does not match package.json version ${PKG_VER}" >&2
+          # Claude Code keeps users on their installed copy until a pinned version changes; without one it tracks commits.
+          if [ -n "$PLUGIN_VER" ]; then
+            echo "plugin.json must not set a version (found ${PLUGIN_VER}): it stops plugin users from getting updates" >&2
             exit 1
           fi
 
