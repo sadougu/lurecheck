@@ -64,6 +64,10 @@ export interface Coverage {
   stale?: boolean;
   /** ISO timestamp of the oldest stale cached response used. */
   staleFetchedAt?: string;
+  /** True when at least one IOC source was served from expired disk cache. */
+  iocStale?: boolean;
+  /** ISO timestamp of the oldest stale cached IOC source used. */
+  iocStaleFetchedAt?: string;
   /** True when the configured GitHub token was rejected (HTTP 401). */
   tokenInvalid?: boolean;
 }
@@ -91,6 +95,80 @@ export interface CheckResult {
   tokenInvalid?: boolean;
   /** True when a GitHub repository was not found while running unauthenticated. */
   unauthenticated?: boolean;
+}
+
+// ---- local config & skill scan --------------------------------------------
+
+export type ScanScope = "user" | "project" | "all";
+
+export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
+
+export type ScanEntryKind = "mcp-server" | "skill";
+
+export type SkipReason = "local-only" | "non-github-url" | "unsupported-source" | "no-targets";
+
+export interface DiscoveredSource {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+}
+
+export interface ScannedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  target: string;
+  repo: string | null;
+  npmPackage?: string;
+  pypiPackage?: string;
+  verdict: Verdict;
+  score: number;
+  result: CheckResult;
+}
+
+export interface SkippedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  reason: SkipReason;
+}
+
+/** A discovered file that could not be read or parsed, so nothing in it was checked. */
+export interface UnreadableSource {
+  source: string;
+  agent: string;
+  error: string;
+}
+
+export interface ScanSourceReport {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+  entries: ScannedEntry[];
+  skipped: SkippedEntry[];
+}
+
+export interface ScanSummary {
+  sources: number;
+  unreadable: number;
+  entries: number;
+  targets: number;
+  uniqueTargets: number;
+  skipped: number;
+  verdicts: Partial<Record<Verdict, number>>;
+  worstVerdict: Verdict | null;
+}
+
+export interface ScanReport {
+  scope: ScanScope | "explicit";
+  scannedAt: string;
+  summary: ScanSummary;
+  sources: ScanSourceReport[];
+  results: ScannedEntry[];
+  skipped: SkippedEntry[];
+  unreadable: UnreadableSource[];
 }
 
 // ---- collected data -------------------------------------------------------
@@ -209,6 +287,8 @@ export interface RepoData {
   resetAt?: string;
   stale?: boolean;
   staleFetchedAt?: string;
+  iocStale?: boolean;
+  iocStaleFetchedAt?: string;
   tokenInvalid?: boolean;
   unauthenticated?: boolean;
 }

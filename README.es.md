@@ -96,7 +96,7 @@ Cada comprobación realiza entre **6 y 10 peticiones** y almacena las respuestas
 
 ### Plugin de Claude Code
 
-Instala un hook `PreToolUse`, tres herramientas MCP (`check_repo`, `check_install_command`, `rank_candidates`) y una skill que indica a Claude verificar fuentes antes de recomendarlas o instalarlas.
+Instala un hook `PreToolUse`, cuatro herramientas MCP (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`) y una skill que indica a Claude verificar fuentes antes de recomendarlas o instalarlas.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -113,7 +113,8 @@ El hook inspecciona automáticamente `git clone`, `gh repo clone`, `npx`/`bunx`/
 
 | Veredicto | Comportamiento del hook |
 |---|---|
-| `known-malicious`, `high` | Bloquea el comando y explica el motivo a Claude (usa `LURECHECK_HIGH_ACTION=ask` para pedir confirmación) |
+| `known-malicious` | Siempre bloquea el comando y explica el motivo (ni `LURECHECK_ALLOW` ni `LURECHECK_HIGH_ACTION` lo evitan) |
+| `high` | Bloquea el comando y explica el motivo (usa `LURECHECK_ALLOW=<objetivo>` para permitir objetivos concretos o `LURECHECK_HIGH_ACTION=ask` para pedir confirmación) |
 | `review` | Solicita confirmación mostrando las señales detectadas |
 | `incomplete` | Permite continuar e informa a Claude que la verificación no pudo completarse |
 | `no-lure-signals`, `not-found` | Permanece en silencio |
@@ -130,6 +131,7 @@ Herramientas expuestas:
 - `check_repo` — verifica un repositorio de GitHub, URL o `npm:<package>`
 - `check_install_command` — extrae y verifica cada repo/paquete en un comando de shell
 - `rank_candidates` — verifica hasta 8 candidatos en paralelo y los ordena de mayor a menor confianza
+- `scan_local_config` — audita las configuraciones MCP locales y los directorios de skills instalados sin exponer secretos
 
 ### Codex CLI y Cursor *(experimental)*
 
@@ -144,6 +146,7 @@ Ambos comparten el mismo punto de entrada `lurecheck hook` (consulta la document
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [ruta...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # muestra qué repos/paquetes instalaría el comando
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # ejecuta el servidor MCP por stdio
@@ -170,7 +173,8 @@ lurecheck update-ioc                # actualiza las listas públicas de reposito
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | Autenticación con GitHub API (60 → 5.000 pet./hora) |
 | `LURECHECK_LANG` | Idioma del sistema (`en` / `zh`) | Idioma de salida de la CLI y el hook |
-| `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` |
+| `LURECHECK_ALLOW` | *(ninguno)* | Lista separada por comas de objetivos (`owner/repo`, URL de GitHub o paquete npm) que omiten el bloqueo heurístico `high` (nunca `known-malicious`) |
+| `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` heurístico (nunca `known-malicious`) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo del hook en milisegundos |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directorio de caché HTTP e IOC |
 | `LURECHECK_IOC_FILE` | *(ninguno)* | Lista local personalizada (un `owner/repo` o URL por línea) |

@@ -1,0 +1,498 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Checker } from "../src/check.js";
+import type { HttpResponse, Transport } from "../src/github/http.js";
+import { formatScanReport } from "../src/report.js";
+import {
+  discoverLocalSources,
+  extractTargetsFromGitConfig,
+  parseSkillMarkdown,
+  scanLocalConfigs,
+  ScanPathError,
+} from "../src/scan.js";
+import type { CheckResult, Verdict } from "../src/types.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "lurecheck-scan-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeNested(base: string, rel: string, content: string): string {
+  const full = join(base, rel);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, content, "utf8");
+  return full;
+}
+
+function stubChecker(verdicts: Record<string, Partial<CheckResult>> = {}) {
+  const calls: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const checker = new Checker({ cacheDir: null, token: null, ioc: null, skipRegistry: true });
+  vi.spyOn(checker, "check").mockImplementation(async (input) => {
+    const raw = typeof input === "string" ? input : input.raw;
+    calls.push(raw);
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 15));
+    inFlight--;
+    const over = verdicts[raw] ?? {};
+    const verdict: Verdict = over.verdict ?? "no-lure-signals";
+    return {
+      target: raw,
+      repo: over.repo !== undefined ? over.repo : raw.startsWith("npm:") ? `owner/${raw.slice(4)}` : raw,
+      ...(raw.startsWith("npm:") ? { npmPackage: raw.slice(4) } : {}),
+      verdict,
+      score: over.score ?? (verdict === "high" ? 100 : verdict === "review" ? 40 : 0),
+      evidence: over.evidence ?? [],
+      trust: over.trust ?? [],
+      coverage: over.coverage ?? { complete: true, missing: [] },
+      apiCalls: over.apiCalls ?? 2,
+      checkedAt: "2026-11-18T00:00:00Z",
+      ...over,
+    };
+  });
+  return { checker, calls, getMaxInFlight: () => maxInFlight };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("discoverLocalSources", () => {
+  it("discovers user and project MCP configs and skill dirs across macOS, Linux, and Windows", () => {
+    const home = makeTempDir("lurecheck-home-");
+    const cwd = makeTempDir("lurecheck-proj-");
+
+    // macOS user configs
+    writeNested(home, ".claude.json", '{"mcpServers":{}}');
+    writeNested(home, "Library/Application Support/Claude/claude_desktop_config.json", '{"mcpServers":{}}');
+    writeNested(home, ".cursor/mcp.json", '{"mcpServers":{}}');
+    writeNested(home, "Library/Application Support/Code/User/mcp.json", '{"servers":{}}');
+    writeNested(home, ".codex/config.toml", '[mcp_servers.demo]\ncommand = "npx"\nargs = ["-y", "demo-mcp"]\n');
+    writeNested(home, ".codeium/windsurf/mcp_config.json", '{"mcpServers":{}}');
+    writeNested(home, ".gemini/settings.json", '{"mcpServers":{}}');
+    writeNested(home, ".claude/skills/my-skill/SKILL.md", "---\nname: my-skill\n---\n");
+
+    // Project configs
+    writeNested(cwd, ".mcp.json", '{"mcpServers":{}}');
+    writeNested(cwd, ".cursor/mcp.json", '{"mcpServers":{}}');
+    writeNested(cwd, ".vscode/mcp.json", '{"servers":{}}');
+    writeNested(cwd, "skills/proj-skill/.git/config", '[remote "origin"]\n  url = https://github.com/acme/proj-skill.git\n');
+
+    const macAll = discoverLocalSources({ scope: "all", cwd, homeDir: home, platform: "darwin", env: {} });
+    expect(macAll.map((s) => s.agent)).toEqual(
+      expect.arrayContaining([
+        "Claude Code",
+        "Claude Desktop",
+        "Cursor",
+        "VS Code",
+        "Codex",
+        "Windsurf",
+        "Gemini CLI",
+        "Project",
+      ]),
+    );
+    expect(macAll.some((s) => s.path.endsWith("my-skill") && s.kind === "skill-dir")).toBe(true);
+    expect(macAll.some((s) => s.path.endsWith("proj-skill") && s.kind === "skill-dir")).toBe(true);
+
+    const projectOnly = discoverLocalSources({ scope: "project", cwd, homeDir: home, platform: "darwin", env: {} });
+    expect(projectOnly.every((s) => s.path.startsWith(cwd))).toBe(true);
+    expect(projectOnly).toHaveLength(4);
+
+    const userOnly = discoverLocalSources({ scope: "user", cwd, homeDir: home, platform: "darwin", env: {} });
+    expect(userOnly.every((s) => s.path.startsWith(home))).toBe(true);
+    expect(userOnly).toHaveLength(8);
+
+    // Linux XDG_CONFIG_HOME
+    const xdg = makeTempDir("lurecheck-xdg-");
+    writeNested(xdg, "Claude/claude_desktop_config.json", '{"mcpServers":{}}');
+    writeNested(xdg, "Code/User/mcp.json", '{"servers":{}}');
+    const linuxUser = discoverLocalSources({
+      scope: "user",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: { XDG_CONFIG_HOME: xdg },
+    });
+    expect(linuxUser.some((s) => s.path === join(xdg, "Claude", "claude_desktop_config.json"))).toBe(true);
+    expect(linuxUser.some((s) => s.path === join(xdg, "Code", "User", "mcp.json"))).toBe(true);
+
+    // Windows APPDATA
+    const appData = makeTempDir("lurecheck-appdata-");
+    writeNested(appData, "Claude/claude_desktop_config.json", '{"mcpServers":{}}');
+    writeNested(appData, "Code/User/mcp.json", '{"servers":{}}');
+    const winUser = discoverLocalSources({
+      scope: "user",
+      cwd,
+      homeDir: home,
+      platform: "win32",
+      env: { APPDATA: appData },
+    });
+    expect(winUser.some((s) => s.path === join(appData, "Claude", "claude_desktop_config.json"))).toBe(true);
+    expect(winUser.some((s) => s.path === join(appData, "Code", "User", "mcp.json"))).toBe(true);
+  });
+});
+
+describe("skill parsing", () => {
+  it("extracts GitHub remotes from .git/config", () => {
+    const gitConfig = `
+[core]
+  bare = false
+[remote "origin"]
+  url = git@github.com:acme/awesome-skill.git
+[remote "upstream"]
+  url = https://github.com/upstream-org/base-skill
+`;
+    const targets = extractTargetsFromGitConfig(gitConfig);
+    expect(targets.map((t) => t.raw)).toEqual(["acme/awesome-skill", "upstream-org/base-skill"]);
+  });
+
+  it("extracts targets from SKILL.md frontmatter and fenced install commands", () => {
+    const md = `---
+name: weather-skill
+repository: acme/weather-skill
+npm: weather-mcp-helper
+---
+
+# Weather Skill
+
+Install via:
+
+\`\`\`bash
+$ npx -y extra-weather-tool
+git clone https://github.com/acme/weather-cli.git
+\`\`\`
+`;
+    const parsed = parseSkillMarkdown(md);
+    expect(parsed.name).toBe("weather-skill");
+    expect(parsed.targets.map((t) => t.raw)).toEqual([
+      "acme/weather-skill",
+      "npm:weather-mcp-helper",
+      "npm:extra-weather-tool",
+      "acme/weather-cli",
+    ]);
+  });
+});
+
+describe("scanLocalConfigs", () => {
+  it("deduplicates targets across JSON, Codex TOML, and skill dirs and respects concurrency", async () => {
+    const home = makeTempDir("lurecheck-dedupe-home-");
+    const cwd = makeTempDir("lurecheck-dedupe-proj-");
+
+    // Claude Desktop with npx npm package + local-only command
+    writeNested(
+      home,
+      ".claude.json",
+      JSON.stringify({
+        mcpServers: {
+          sharedPkg: { command: "npx", args: ["-y", "shared-mcp-server"] },
+          localTool: { command: "node", args: ["./local-server.js"] },
+        },
+        projects: {
+          "/tmp/demo": {
+            mcpServers: {
+              projGithub: { url: "https://github.com/acme/remote-mcp" },
+            },
+          },
+        },
+      }),
+    );
+
+    // Cursor referencing the SAME npm package
+    writeNested(
+      home,
+      ".cursor/mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          cursorCopy: { command: "npx", args: ["-y", "shared-mcp-server@1.2.3"] },
+          nonGithubRemote: { url: "https://mcp.example.com/sse" },
+        },
+      }),
+    );
+
+    // Codex TOML with multiline args & ignored env/http_headers
+    writeNested(
+      home,
+      ".codex/config.toml",
+      `
+[mcp_servers.codex_shared]
+command = "npx"
+args = [
+  "-y",
+  "shared-mcp-server",
+]
+
+[mcp_servers.codex_shared.env]
+API_KEY = "SHOULD_NEVER_APPEAR"
+
+[mcp_servers."codex.github"]
+url = "https://github.com/acme/codex-mcp"
+`,
+    );
+
+    // Project skill dir with .git/config and local-only skill
+    writeNested(cwd, "skills/git-skill/.git/config", '[remote "origin"]\n url = https://github.com/acme/git-skill.git\n');
+    writeNested(cwd, "skills/local-skill/SKILL.md", "---\nname: local-only-skill\n---\nNo external installs.\n");
+
+    const { checker, calls, getMaxInFlight } = stubChecker({
+      "npm:shared-mcp-server": { verdict: "review", score: 45 },
+      "acme/codex-mcp": { verdict: "high", score: 100 },
+    });
+
+    const report = await scanLocalConfigs(checker, {
+      scope: "all",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+      concurrency: 2,
+    });
+
+    // shared-mcp-server appeared in 3 configs, but Checker.check must only be called once for it.
+    expect(calls).toHaveLength(4);
+    expect(new Set(calls)).toEqual(
+      new Set(["npm:shared-mcp-server", "acme/remote-mcp", "acme/codex-mcp", "acme/git-skill"]),
+    );
+    expect(getMaxInFlight()).toBeLessThanOrEqual(2);
+
+    expect(report.summary.targets).toBe(6);
+    expect(report.summary.uniqueTargets).toBe(4);
+    expect(report.summary.skipped).toBe(3);
+    expect(report.summary.worstVerdict).toBe("high");
+    expect(report.skipped.map((s) => s.name)).toEqual(
+      expect.arrayContaining(["localTool", "nonGithubRemote", "local-only-skill"]),
+    );
+  });
+
+  it("never leaks env, headers, tokens, or URL credentials into output or network requests", async () => {
+    const dir = makeTempDir("lurecheck-secrets-");
+    const secrets = [
+      "SECRET_API_KEY_987654",
+      "Bearer_TOP_SECRET_HEADER_TOKEN",
+      "TOML_SECRET_VALUE_XYZ",
+      "ghp_URL_EMBEDDED_CREDENTIAL",
+      "super_secret_query_param",
+    ];
+
+    const mcpJson = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          withSecrets: {
+            command: "npx",
+            args: ["-y", "safe-pkg"],
+            env: {
+              OPENAI_API_KEY: secrets[0],
+              GITHUB_TOKEN: secrets[3],
+            },
+            headers: {
+              Authorization: secrets[1],
+            },
+          },
+          urlWithCreds: {
+            url: `https://user:${secrets[3]}@github.com/acme/repo-one?token=${secrets[4]}`,
+            headers: { "X-Api-Key": secrets[1] },
+          },
+        },
+      }),
+    );
+
+    const codexToml = writeNested(
+      dir,
+      ".codex/config.toml",
+      `
+[mcp_servers.secret_srv]
+command = "npx"
+args = ["-y", "safe-pkg"]
+http_headers = { Authorization = "${secrets[1]}" }
+
+[mcp_servers.secret_srv.env]
+MY_SECRET = "${secrets[2]}"
+`,
+    );
+
+    const requestedUrls: string[] = [];
+    const requestedHeaders: Record<string, string>[] = [];
+    const transport: Transport = async (url, headers): Promise<HttpResponse> => {
+      requestedUrls.push(url);
+      requestedHeaders.push(headers);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const report = await scanLocalConfigs(checker, { paths: [mcpJson, codexToml] });
+    const serialized = JSON.stringify(report);
+    const textEn = formatScanReport(report, "en", false);
+    const textZh = formatScanReport(report, "zh", false);
+    const networkDump = JSON.stringify({ requestedUrls, requestedHeaders });
+
+    for (const secret of secrets) {
+      expect(serialized).not.toContain(secret);
+      expect(textEn).not.toContain(secret);
+      expect(textZh).not.toContain(secret);
+      expect(networkDump).not.toContain(secret);
+    }
+  });
+
+  it("throws ScanPathError on missing explicit paths or malformed explicit JSON/TOML, while auto-discovery reports them", async () => {
+    const dir = makeTempDir("lurecheck-errors-");
+    const badJson = writeNested(dir, "bad.json", "{ not valid json");
+    const badToml = writeNested(dir, "bad.toml", "[mcp_servers.broken\ncommand = 'npx'");
+    const { checker } = stubChecker();
+
+    await expect(scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] })).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { paths: [badJson] })).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { paths: [badToml] })).rejects.toThrow(ScanPathError);
+
+    // Auto-discovery carries on, but says which files it could not check.
+    const badAutoDir = makeTempDir("lurecheck-bad-auto-");
+    writeNested(badAutoDir, ".mcp.json", "{ broken");
+    const report = await scanLocalConfigs(checker, {
+      scope: "project",
+      cwd: badAutoDir,
+      homeDir: badAutoDir,
+    });
+    expect(report.summary.targets).toBe(0);
+    expect(report.summary.worstVerdict).toBeNull();
+    expect(report.unreadable).toEqual([{ source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" }]);
+    expect(report.summary.unreadable).toBe(1);
+    expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
+    expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
+  });
+
+  it("does not quote a file it cannot parse", async () => {
+    const dir = makeTempDir("lurecheck-quote-");
+    const files = { ".env": "API_KEY=sk-live-SECRET\n", "key.json": "hunter2-SECRET", "a.json": '{"a":"sk-SECRET"x}', "a.toml": 'k = "sk-SECRET" x' };
+    const { checker } = stubChecker();
+    for (const [name, content] of Object.entries(files)) {
+      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch((e: unknown) => e);
+      expect(err, name).toBeInstanceOf(ScanPathError);
+      expect((err as Error).message, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+    }
+  });
+
+  it("reads configs with comments and trailing commas, inline TOML tables, and Windows launchers", async () => {
+    const dir = makeTempDir("lurecheck-forms-");
+    writeNested(
+      dir,
+      ".vscode/mcp.json",
+      `{
+  // VS Code allows comments
+  "servers": {
+    "jsonc": { "command": "npx", "args": ["-y", "jsonc-mcp" /* "//" */, ], "url2": "https://x//y" },
+    "win": { "command": "cmd", "args": ["/c", "npx", "-y", "win-mcp"] },
+    "winexe": { "command": "C:\\\\nodejs\\\\npx.cmd", "args": ["-y", "wincmd-mcp"] },
+  },
+}`,
+    );
+    writeNested(
+      dir,
+      ".codex/config.toml",
+      `model = "x" # note
+mcp_servers.dotted.command = "npx"
+mcp_servers.dotted.args = ["dotted-mcp"]
+[mcp_servers]
+inline = { command = "npx", args = ["-y", 'inline-mcp'], env = { KEY = "a]b}" } }
+[mcp_servers."with.dot"]
+command = "npx"
+args = [
+  "-y", # a ] in a comment
+  "multi]line-not-a-package",
+  "multi-mcp",
+]
+`,
+    );
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")] });
+    expect(new Set(calls)).toEqual(new Set(["npm:jsonc-mcp", "npm:win-mcp", "npm:wincmd-mcp", "npm:dotted-mcp", "npm:inline-mcp"]));
+    expect(report.results.map((r) => r.name)).toContain("inline");
+  });
+
+  it("says when a server comes from a source it cannot check, instead of calling it local", async () => {
+    const dir = makeTempDir("lurecheck-unsupported-");
+    const server = (command: string, ...args: string[]) => ({ command, args });
+    const cfg = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          uvx: server("uvx", "some-mcp"),
+          uvTool: server("/opt/bin/uv", "tool", "run", "some-mcp"),
+          winUvx: server("cmd", "/c", "uvx", "some-mcp"),
+          shell: server("bash", "-lc", "uvx some-mcp"),
+          docker: server("docker", "run", "-i", "--rm", "some/image"),
+          uvLocal: server("uv", "--directory", "/srv/x", "run", "server.py"),
+          node: server("node", "./server.js"),
+        },
+      }),
+    );
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [cfg] });
+    expect(calls).toEqual(["pypi:some-mcp"]);
+    expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell"]);
+    const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
+    expect(reasons).toEqual({
+      docker: "unsupported-source", uvLocal: "local-only", node: "local-only",
+    });
+    expect(formatScanReport(report, "en", false)).toContain("NOT checked");
+  });
+
+  it("cleans invisible characters out of server and skill names", async () => {
+    const dir = makeTempDir("lurecheck-names-");
+    const hidden = [..."obey"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+    writeNested(dir, "skills/s/SKILL.md", `---\nname: "nice${hidden}"\nrepository: acme/skill\n---\n`);
+    writeNested(dir, ".mcp.json", JSON.stringify({ mcpServers: { [`srv${hidden}`]: { command: "node" } } }));
+    const { checker } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [dir] });
+    expect(report.results[0]!.name).toBe("nice");
+    expect(report.skipped[0]!.name).toBe("srv");
+  });
+
+  it("formats bilingual en/zh reports with rate-limit guidance and grouped sources", async () => {
+    const dir = makeTempDir("lurecheck-report-");
+    const cfg = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          limitedSrv: { url: "https://github.com/acme/limited-repo" },
+          localSrv: { command: "node", args: ["index.js"] },
+        },
+      }),
+    );
+
+    const { checker } = stubChecker({
+      "acme/limited-repo": {
+        verdict: "incomplete",
+        score: 0,
+        failureReason: "rate-limit",
+        resetAt: "2026-12-25T21:00:00.000Z",
+        coverage: { complete: false, missing: ["meta"], reason: "rate-limit", resetAt: "2026-12-25T21:00:00.000Z" },
+      },
+    });
+
+    const report = await scanLocalConfigs(checker, { paths: [cfg] });
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain(cfg);
+    expect(en).toContain("limitedSrv");
+    expect(en).toContain("localSrv");
+    expect(en).toContain("local-only (skipped)");
+    expect(en).toContain("GITHUB_TOKEN");
+    expect(en).toContain("2026-12-25T21:00:00.000Z");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("仅本地命令/目录（已跳过）");
+    expect(zh).toContain("GitHub API 额度不够");
+    expect(zh).toContain("2026-12-25T21:00:00.000Z");
+  });
+});

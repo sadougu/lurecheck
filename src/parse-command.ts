@@ -1,4 +1,4 @@
-import { githubRefFromString, normalizePypiName, parseTarget, PYPI_NAME_RE, refFromMatch, refKey } from "./target.js";
+import { githubRefFromString, githubShortRefFromString, normalizePypiName, parseTarget, PYPI_NAME_RE, refFromMatch, refKey } from "./target.js";
 import type { Target } from "./types.js";
 
 /**
@@ -36,7 +36,7 @@ const INSTALL_VERBS = new Set([
 ]);
 
 const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
 const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 /** PowerShell options that take a value, in the abbreviations it accepts (`-ep`, `-exec`, `-w`, `-WindowStyle`…). */
 const PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
@@ -221,9 +221,9 @@ export function tokenize(command: string): string[][] {
   return segments;
 }
 
-/** The command a path runs: `/usr/bin/git` is `git`, and `pip3.12` or `pip-3.12` is `pip`. */
+/** The command a path runs: `/usr/bin/git` is `git`, `npx.cmd` is `npx`, and `pip3.12` or `pip-3.12` is `pip`. */
 function basename(p: string): string {
-  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
   return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
 }
 
@@ -244,15 +244,15 @@ function isLocalPath(s: string): boolean {
 
 function isExplicitGithubSpec(spec: string): boolean {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return /^(github:|gh:)/i.test(spec) || /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(#.*)?$/.test(spec);
+  return githubShortRefFromString(spec) !== null;
 }
 
 /** Turns a package spec (npx / npm install argument) into a target. */
 function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  if (isExplicitGithubSpec(spec)) {
-    const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
-    if (t?.kind === "github") out.push(t);
+  const shortRef = githubShortRefFromString(spec);
+  if (shortRef) {
+    out.push({ kind: "github", ref: shortRef, raw: spec });
     return;
   }
   const ref = githubRefFromString(spec);
@@ -581,6 +581,13 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     return;
   }
 
+  // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
+  if (verb === "cmd" && depth < 3) {
+    const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    return;
+  }
+
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
@@ -666,7 +673,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   }
 
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
+    if (sub[0]) packageTarget(sub[0], out, { skipCommon: false });
   }
 
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
@@ -805,7 +812,14 @@ export interface ExtractOptions {
   limit?: number;
 }
 
-function dedupeTargets(out: Target[], limit: number): Target[] {
+export interface ExtractResult {
+  targets: Target[];
+  truncated: boolean;
+  totalCount: number;
+  uncheckedTargets: Target[];
+}
+
+function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -814,19 +828,37 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets,
+  };
+}
+
+/** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
+export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
+  const out: Target[] = [];
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+
+/** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
+export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
+  const out: Target[] = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
 }
 
 /** Finds every GitHub repository, npm package or PyPI package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return extractTargetsDetailed(command, opts).targets;
 }
 
 /** Same as `extractTargets`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgv(argv: string[], opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return extractTargetsFromArgvDetailed(argv, opts).targets;
 }
