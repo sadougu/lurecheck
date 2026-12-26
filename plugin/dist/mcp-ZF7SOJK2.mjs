@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-LHRHIUOE.mjs";
+} from "./chunk-YTG3NG5K.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-GZLB2W5F.mjs";
+} from "./chunk-JNXUVFRA.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   mapLimited
-} from "./chunk-R3Z755AL.mjs";
+} from "./chunk-5KIZ3EPF.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
