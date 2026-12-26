@@ -105,6 +105,14 @@ const DATA_FLAGS: Record<string, Set<string>> = {
   "invoke-restmethod": PS_WEB_DATA_FLAGS,
 };
 
+/** `python3.12`, `pythonw`, `pypy3` and the Windows `py` launcher. */
+const PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
+/** Installers that also run as `python -m <module>`. */
+const PYTHON_INSTALL_MODULES = new Set(["pip", "pipx", "uv"]);
+
+/** .NET `WebClient` calls that fetch their first argument; `(` ends a segment, so the URL opens the next one. */
+const WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
+
 const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 
 /** Splits a shell command line into simple commands, each as a token list. Good enough for hook use. */
@@ -376,6 +384,39 @@ function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
   }
 }
 
+/** `python [options] -m <module> [args]` as `[module, ...args]`; null when Python runs a script, `-c` code or a REPL. */
+function pythonModule(args: string[]): string[] | null {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--check-hash-based-pycs") {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-") || a === "-" || a === "--") return null;
+    // Long options, and the `py` launcher's version selectors (`-3.12`, `-V:3.12`).
+    if (/^-(?:-|\d|V:)/.test(a)) continue;
+    // Short options cluster (`-Im pip`); the first one that takes a value claims the rest.
+    const at = a.search(/[cmWX]/);
+    if (at === -1) continue;
+    const inline = a.slice(at + 1);
+    if (a[at] === "c") return null;
+    if (a[at] === "m") return inline ? [inline, ...args.slice(i + 1)] : args.slice(i + 1);
+    if (!inline) i++;
+  }
+  return null;
+}
+
+function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
+  const segments = tokenize(script);
+  segments.forEach((seg, i) => {
+    analyzeSegment(seg, out, opts, depth);
+    if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1]!)) return;
+    const url = segments[i + 1]?.[0];
+    const ref = url ? githubRefFromString(url) : null;
+    if (ref) out.push({ kind: "github", ref, raw: url! });
+  });
+}
+
 function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
   const t = stripWrappers(tokens);
   if (!t.length) return;
@@ -386,9 +427,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   if (verb === "eval" && depth < 3) {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) {
-      for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
-    }
+    if (script) analyzeScript(script, out, opts, depth + 1);
     return;
   }
 
@@ -398,9 +437,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "<<<") {
-        if (args[i + 1]) {
-          for (const seg of tokenize(args[i + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
-        }
+        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
         return;
       }
       if (a === "--") break;
@@ -410,7 +447,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
           const script = isPs ? args.slice(next).join(" ") : args[next]!;
-          for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+          analyzeScript(script, out, opts, depth + 1);
         }
         return;
       }
@@ -422,9 +459,16 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      for (const seg of tokenize(args[hsIdx + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
+      analyzeScript(args[hsIdx + 1]!, out, opts, depth + 1);
       return;
     }
+  }
+
+  // `python -m pip install …` is `pip install …`.
+  if (PYTHON.test(verb)) {
+    const module = pythonModule(args);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, depth);
+    return;
   }
 
   if (!INSTALL_VERBS.has(verb)) return;
@@ -576,7 +620,7 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
 /** Finds every GitHub repository or npm package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
   const out: Target[] = [];
-  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
   return dedupeTargets(out, opts.limit ?? 5);
 }
 
