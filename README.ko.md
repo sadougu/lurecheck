@@ -96,7 +96,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### Claude Code 플러그인
 
-`PreToolUse` 훅, MCP 도구 3종(`check_repo`, `check_install_command`, `rank_candidates`), 그리고 Claude가 추천·설치 전에 출처를 검증하도록 안내하는 스킬을 추가합니다.
+`PreToolUse` 훅, MCP 도구 4종(`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`), 그리고 Claude가 추천·설치 전에 출처를 검증하도록 안내하는 스킬을 추가합니다.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -113,7 +113,8 @@ claude --plugin-dir ./plugin
 
 | 판정 | 훅 동작 |
 |---|---|
-| `known-malicious`, `high` | 명령 실행을 차단하고 사유를 Claude에 전달 (`LURECHECK_HIGH_ACTION=ask`로 확인 요청으로 변경 가능) |
+| `known-malicious` | 항상 명령 실행을 차단하고 사유를 전달 (`LURECHECK_ALLOW`나 `LURECHECK_HIGH_ACTION`으로 우회 불가) |
+| `high` | 명령 실행을 차단하고 사유를 전달 (`LURECHECK_ALLOW=<대상>`으로 특정 대상 허용, `LURECHECK_HIGH_ACTION=ask`로 확인 요청으로 변경 가능) |
 | `review` | 탐지 신호를 표시하고 사용자 확인 요청 |
 | `incomplete` | 명령을 통과시키고 검사가 완료되지 않았음을 안내 |
 | `no-lure-signals`, `not-found` | 조용히 통과 |
@@ -130,6 +131,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 - `check_repo` — GitHub 저장소, URL 또는 `npm:<package>` 검사
 - `check_install_command` — 셸 명령이 설치하려는 모든 저장소/패키지 추출 및 검사
 - `rank_candidates` — 최대 8개 후보를 병렬 검사하여 신뢰도 순으로 정렬
+- `scan_local_config` — 로컬 MCP 설정과 설치된 skill 디렉터리를 비밀 값 노출 없이 점검
 
 ### Codex CLI & Cursor *(실험적)*
 
@@ -144,6 +146,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # 명령이 가져오거나 설치할 대상 출력
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # stdio 기반 MCP 서버 실행
@@ -170,7 +173,8 @@ lurecheck update-ioc                # 공개 악성 저장소 목록 갱신
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 인증 (시간당 60 → 5,000회) |
 | `LURECHECK_LANG` | 시스템 로캘 (`en` / `zh`) | CLI 및 훅 출력 언어 |
-| `LURECHECK_HIGH_ACTION` | `deny` | `ask` 설정 시 `high`에서도 차단 대신 사용자 확인 |
+| `LURECHECK_ALLOW` | *(없음)* | 쉼표로 구분한 대상 (`owner/repo`, GitHub URL 또는 npm 패키지). 휴리스틱 `high` 차단을 해제 (`known-malicious`에는 적용 안 됨) |
+| `LURECHECK_HIGH_ACTION` | `deny` | `ask` 설정 시 휴리스틱 `high`에서 차단 대신 사용자 확인 (`known-malicious`에는 적용 안 됨) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 타임아웃(ms) |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP 및 IOC 응답 캐시 디렉터리 |
 | `LURECHECK_IOC_FILE` | *(없음)* | 사용자 정의 로컬 차단 목록(줄당 `owner/repo` 또는 URL) |

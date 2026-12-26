@@ -2,11 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
-import { decideHook, hookTargets, runHookOnInput } from "../src/hook.js";
+import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/hook.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -188,29 +188,259 @@ describe("decideHook", () => {
     }
   });
 
-  it("shows the LURECHECK_HIGH_ACTION=ask hint to the user on hard deny, and never to the agent", () => {
-    const HINT = "LURECHECK_HIGH_ACTION";
+  it("shows LURECHECK_ALLOW and LURECHECK_HIGH_ACTION=ask hints to the user on heuristic high deny only, and never to the agent or on known-malicious", () => {
+    const HIGH_HINT = "LURECHECK_HIGH_ACTION";
+    const ALLOW_HINT = "LURECHECK_ALLOW";
     for (const lang of ["en", "zh"] as const) {
-      for (const verdict of ["high", "known-malicious"] as const) {
-        const claude = parse(decideHook([result(verdict)], { ...base, lang }));
-        expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
-        expect(claude.systemMessage).toContain(`${HINT}=ask`);
-        expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HINT);
+      const claude = parse(decideHook([result("high")], { ...base, lang }));
+      expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(claude.systemMessage).toContain(`${ALLOW_HINT}=x/y`);
+      expect(claude.systemMessage).toContain(`${HIGH_HINT}=ask`);
+      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HIGH_HINT);
+      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(ALLOW_HINT);
 
-        const cursor = parse(decideHook([result(verdict)], { ...base, lang, agent: "cursor" }));
-        expect(cursor.permission).toBe("deny");
-        expect(cursor.userMessage).toContain(`${HINT}=ask`);
-        expect(cursor.agentMessage).not.toContain(HINT);
+      const cursor = parse(decideHook([result("high")], { ...base, lang, agent: "cursor" }));
+      expect(cursor.permission).toBe("deny");
+      expect(cursor.userMessage).toContain(`${ALLOW_HINT}=x/y`);
+      expect(cursor.userMessage).toContain(`${HIGH_HINT}=ask`);
+      expect(cursor.agentMessage).not.toContain(HIGH_HINT);
+      expect(cursor.agentMessage).not.toContain(ALLOW_HINT);
 
-        expect(decideHook([result(verdict)], { ...base, lang, agent: "codex" })).not.toContain(HINT);
+      const codex = decideHook([result("high")], { ...base, lang, agent: "codex" }) ?? "";
+      expect(codex).not.toContain(HIGH_HINT);
+      expect(codex).not.toContain(ALLOW_HINT);
+
+      // known-malicious cannot be bypassed or downgraded, so no override hint is emitted anywhere.
+      for (const agent of ["claude", "cursor", "codex"] as const) {
+        const out = decideHook([result("known-malicious")], { ...base, lang, agent }) ?? "";
+        expect(out).not.toContain(HIGH_HINT);
+        expect(out).not.toContain(ALLOW_HINT);
+        // Mixed heuristic high + known-malicious must also omit hints.
+        const mixed = decideHook([result("high", { target: "a/b", repo: "a/b" }), result("known-malicious", { target: "c/d", repo: "c/d" })], { ...base, lang, agent }) ?? "";
+        expect(mixed).not.toContain(HIGH_HINT);
+        expect(mixed).not.toContain(ALLOW_HINT);
       }
+
       // Nothing to relax when the command is not hard-blocked.
       for (const agent of ["claude", "cursor", "codex"] as const) {
-        expect(decideHook([result("review")], { ...base, lang, agent }) ?? "").not.toContain(HINT);
+        const reviewOut = decideHook([result("review")], { ...base, lang, agent }) ?? "";
+        expect(reviewOut).not.toContain(HIGH_HINT);
+        expect(reviewOut).not.toContain(ALLOW_HINT);
       }
-      expect(decideHook([result("high")], { ...base, lang, highAction: "ask" })).not.toContain(HINT);
-      expect(decideHook([result("high")], { ...base, lang, mode: "context" })).not.toContain(HINT);
+      const askOut = decideHook([result("high")], { ...base, lang, highAction: "ask" }) ?? "";
+      expect(askOut).not.toContain(HIGH_HINT);
+      expect(askOut).not.toContain(ALLOW_HINT);
+      const ctxOut = decideHook([result("high")], { ...base, lang, mode: "context" }) ?? "";
+      expect(ctxOut).not.toContain(HIGH_HINT);
+      expect(ctxOut).not.toContain(ALLOW_HINT);
     }
+  });
+
+  it("always hard-denies known-malicious across all agents, ignoring LURECHECK_ALLOW and LURECHECK_HIGH_ACTION", () => {
+    const allow = parseAllowlist("x/y, https://github.com/x/y");
+    const claude = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(claude.systemMessage).toBeUndefined();
+
+    const cursor = parse(decideHook([result("known-malicious")], { ...base, agent: "cursor", highAction: "ask", allow }));
+    expect(cursor.permission).toBe("deny");
+
+    const codex = parse(decideHook([result("known-malicious")], { ...base, agent: "codex", highAction: "ask", allow }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("bypasses allowlisted heuristic high targets on Claude, Cursor, and Codex", () => {
+    for (const raw of ["x/y", "X/Y", "https://github.com/X/Y.git", "github:x/y", "gh:x/y"]) {
+      const allow = parseAllowlist(raw);
+      expect(decideHook([result("high")], { ...base, allow })).toBeNull();
+      expect(parse(decideHook([result("high")], { ...base, agent: "cursor", allow }))).toEqual({ permission: "allow" });
+      expect(decideHook([result("high")], { ...base, agent: "codex", allow })).toBeNull();
+    }
+
+    // npm package allowlist matching (bare name, npm: prefix, npmjs URL)
+    const npmHigh = result("high", { target: "my-tool", repo: "org/my-tool", npmPackage: "my-tool" });
+    for (const raw of ["my-tool", "npm:my-tool", "https://www.npmjs.com/package/my-tool", "org/my-tool"]) {
+      const allow = parseAllowlist(raw);
+      expect(decideHook([npmHigh], { ...base, allow })).toBeNull();
+      expect(parse(decideHook([npmHigh], { ...base, agent: "cursor", allow }))).toEqual({ permission: "allow" });
+      expect(decideHook([npmHigh], { ...base, agent: "codex", allow })).toBeNull();
+    }
+
+    // Spoofed npm package (NPM_REPOSITORY_MISMATCH) cannot be bypassed by allowlisting the victim repo
+    const spoofed = spoofedNpmResult("high");
+    expect(parse(decideHook([spoofed], { ...base, allow: parseAllowlist("github/github-mcp-server") })).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(decideHook([spoofed], { ...base, allow: parseAllowlist("npm:evil-mcp") })).toBeNull();
+
+    // WebFetch (context mode) ignores allowlist
+    const ctx = parse(decideHook([result("high")], { ...base, mode: "context", allow: parseAllowlist("x/y") }));
+    expect(ctx.hookSpecificOutput.additionalContext).toContain("Lure");
+  });
+
+  it("matches the allowlist against what was checked, not against the text of the command", () => {
+    // `good-tool@npm:evil-lure` installs evil-lure under the name good-tool.
+    for (const command of ["npx -y good-tool@npm:evil-lure", "npm i -g good-tool@npm:evil-lure@1.0.0"]) {
+      const target = hookTargets({ tool_name: "Bash", tool_input: { command } }).targets[0]!;
+      const aliased = result("high", { target: target.raw, npmPackage: "evil-lure", repo: "evil/lure" });
+      expect(parse(decideHook([aliased], { ...base, allow: parseAllowlist("good-tool") })).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(decideHook([aliased], { ...base, allow: parseAllowlist("evil-lure") })).toBeNull();
+    }
+
+    // The package's link to the allowed repository could not be checked.
+    const unverified = result("high", { target: "evil-pkg", npmPackage: "evil-pkg", repo: "x/y", coverage: { complete: false, missing: ["readme"] } });
+    expect(parse(decideHook([unverified], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // A repository that was renamed is still allowed under the name used in the command.
+    const renamed = result("high", { target: "https://github.com/old/name", repo: "current/name" });
+    expect(decideHook([renamed], { ...base, allow: parseAllowlist("old/name") })).toBeNull();
+    expect(decideHook([renamed], { ...base, allow: parseAllowlist("current/name") })).toBeNull();
+  });
+
+  it("still asks about unchecked targets when every checked one is allowlisted", () => {
+    const uncheckedTargets = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "test-lure/blocked-repo" }];
+    const opts = { ...base, allow: parseAllowlist("x/y"), uncheckedTargets };
+    const claude = parse(decideHook([result("high")], opts)).hookSpecificOutput;
+    expect(claude.permissionDecision).toBe("ask");
+    expect(claude.permissionDecisionReason).toContain("only the first 1 were checked");
+    expect(claude.permissionDecisionReason).toContain("test-lure/blocked-repo");
+    expect(parse(decideHook([result("high")], { ...opts, agent: "cursor" })).permission).toBe("ask");
+    expect(parse(decideHook([result("high")], { ...opts, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // The count covers allowed targets too.
+    const mixed = parse(decideHook([result("high"), result("review", { target: "c/d", repo: "c/d" })], opts)).hookSpecificOutput;
+    expect(mixed.permissionDecisionReason).toContain("only the first 2 were checked");
+  });
+
+  it("handles multi-target partial allowlists without bypassing remaining targets", () => {
+    const allowedHigh = result("high", { target: "a/allowed", repo: "a/allowed" });
+    const blockedHigh = result("high", { target: "b/blocked", repo: "b/blocked" });
+    const reviewRepo = result("review", { target: "c/review", repo: "c/review" });
+    const maliciousRepo = result("known-malicious", { target: "d/malware", repo: "d/malware" });
+    const allow = parseAllowlist("a/allowed");
+
+    // allowlisted high + non-allowlisted high -> denies only the remaining high target
+    const partialHigh = parse(decideHook([allowedHigh, blockedHigh], { ...base, allow }));
+    expect(partialHigh.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(partialHigh.hookSpecificOutput.permissionDecisionReason).toContain("b/blocked");
+    expect(partialHigh.hookSpecificOutput.permissionDecisionReason).not.toContain("a/allowed");
+    expect(partialHigh.systemMessage).toContain("LURECHECK_ALLOW=b/blocked");
+    expect(partialHigh.systemMessage).not.toContain("a/allowed");
+
+    // allowlisted high + review -> falls back to review (ask on Claude/Cursor, null on Codex)
+    const partialReview = parse(decideHook([allowedHigh, reviewRepo], { ...base, allow }));
+    expect(partialReview.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(partialReview.hookSpecificOutput.permissionDecisionReason).toContain("c/review");
+    expect(partialReview.hookSpecificOutput.permissionDecisionReason).not.toContain("a/allowed");
+    expect(decideHook([allowedHigh, reviewRepo], { ...base, agent: "codex", allow })).toBeNull();
+
+    // allowlisted high + known-malicious -> hard-denies with no bypass hint
+    const partialMalicious = parse(decideHook([allowedHigh, maliciousRepo], { ...base, allow, highAction: "ask" }));
+    expect(partialMalicious.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(partialMalicious.hookSpecificOutput.permissionDecisionReason).toContain("d/malware");
+    expect(partialMalicious.systemMessage).toBeUndefined();
+  });
+
+  it("parses LURECHECK_ALLOW and ignores blank, whitespace-only, or malformed entries", () => {
+    expect([...parseAllowlist(undefined)]).toEqual([]);
+    expect([...parseAllowlist("  , , \t ")]).toEqual([]);
+    const allow = parseAllowlist(" Owner/Repo , , https://github.com/settings/tokens , not a valid target! , https://github.com/Foo/Bar.git , npm:@Acme/Tool , bare-pkg ");
+    expect(allow).toEqual(new Set(["owner/repo", "foo/bar", "npm:@acme/tool", "npm:bare-pkg"]));
+  });
+
+  it("strips ANSI escapes, bidi overrides, and newlines from untrusted evidence and targets", () => {
+    const poisoned = result("high", {
+      target: "acme/\x1b[31mbad\x1b[0m\nINJECTED_TARGET",
+      repo: "acme/\x1b]8;;https://evil.test\x07badge-demo\x1b]8;;\x07\u202e\nINJECTED_REPO",
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "signal",
+          weight: 40,
+          title: {
+            en: "Fake badge \x1b[32mANSI_TITLE\x1b[0m\nINJECTED_TITLE",
+            zh: "伪造徽章\x1b[32mANSI_TITLE\x1b[0m\nINJECTED_TITLE",
+          },
+          detail: {
+            en: "Static badges such as downloads-10k\x1b[32mANSI_MARKER\x1b[0m\r\nINJECTED_LINE\u202e",
+            zh: "像 downloads-10k\x1b[32mANSI_MARKER\x1b[0m\r\nINJECTED_LINE\u202e",
+          },
+        },
+      ],
+    });
+
+    for (const agent of ["claude", "cursor", "codex"] as const) {
+      const out = parse(decideHook([poisoned], { ...base, agent }));
+      const msg: string =
+        agent === "cursor"
+          ? out.agentMessage
+          : out.hookSpecificOutput.permissionDecisionReason;
+      expect(msg).not.toContain("\x1b");
+      expect(msg).not.toContain("\u202e");
+      expect(msg).not.toMatch(/\r?\nINJECTED_LINE/);
+      expect(msg).not.toMatch(/\r?\nINJECTED_TITLE/);
+      expect(msg).not.toMatch(/\r?\nINJECTED_REPO/);
+      expect(msg).toContain("ANSI_MARKER INJECTED_LINE");
+    }
+
+    const incomplete = result("incomplete", {
+      target: "acme/x\x1b[31m\nINJECTED",
+      repo: "acme/x\x1b[31m\nINJECTED",
+      evidence: [],
+    });
+    const note = parse(decideHook([incomplete], base)).hookSpecificOutput.additionalContext as string;
+    expect(note).not.toContain("\x1b");
+    expect(note).not.toContain("\n");
+  });
+
+  it("gates commands with truncated unchecked targets instead of silently allowing them", () => {
+    const unchecked = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com/test-lure/blocked-repo" }];
+    const clean = [result("no-lure-signals"), result("no-lure-signals"), result("no-lure-signals")];
+
+    const claude = parse(decideHook(clean, { ...base, uncheckedTargets: unchecked }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("4 unique targets");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("Details: lurecheck check test-lure/blocked-repo");
+
+    const claudePlugin = parse(decideHook(clean, { ...base, plugin: true, uncheckedTargets: unchecked }));
+    expect(claudePlugin.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudePlugin.hookSpecificOutput.permissionDecisionReason).toContain("npx lurecheck check test-lure/blocked-repo");
+    expect(claudePlugin.hookSpecificOutput.permissionDecisionReason).not.toMatch(/(?<!npx )lurecheck check/);
+
+    const claudeZh = parse(decideHook(clean, { ...base, lang: "zh", uncheckedTargets: unchecked }));
+    expect(claudeZh.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("未检查的目标");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    const cursor = parse(decideHook(clean, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
+    expect(cursor.permission).toBe("ask");
+    expect(cursor.userMessage).toContain("test-lure/blocked-repo");
+    expect(cursor.agentMessage).toContain("test-lure/blocked-repo");
+
+    const codex = parse(decideHook(clean, { ...base, agent: "codex", uncheckedTargets: unchecked }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codex.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    // Codex also denies when a review result is combined with unchecked targets.
+    const codexReview = parse(decideHook([result("review"), result("no-lure-signals"), result("no-lure-signals")], { ...base, agent: "codex", uncheckedTargets: unchecked }));
+    expect(codexReview.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexReview.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+  });
+
+  it("keeps deny when a checked prefix target is high or known-malicious even if additional targets were truncated", () => {
+    const unchecked = [{ kind: "github" as const, ref: { owner: "other", repo: "extra" }, raw: "https://github.com/other/extra" }];
+    const withMalicious = [result("known-malicious"), result("no-lure-signals"), result("no-lure-signals")];
+
+    const claude = parse(decideHook(withMalicious, { ...base, uncheckedTargets: unchecked }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("other/extra");
+    expect(claude.systemMessage).toBeUndefined();
+    const high = parse(decideHook([result("high")], { ...base, uncheckedTargets: unchecked }));
+    expect(high.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(high.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
+
+    const cursor = parse(decideHook(withMalicious, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
+    expect(cursor.permission).toBe("deny");
+    expect(cursor.agentMessage).toContain("other/extra");
   });
 });
 
@@ -278,11 +508,36 @@ describe("hookTargets", () => {
       expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
     }
   });
+
+  it("reports truncation metadata for 4+ unique targets and ignores deduplicated repeats", () => {
+    const bypassCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3; " +
+      "git clone https://github.com/test-lure/blocked-repo";
+    const truncatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: bypassCmd } });
+    expect(truncatedRes.mode).toBe("gate");
+    expect(truncatedRes.targets).toHaveLength(3);
+    expect(truncatedRes.truncated).toBe(true);
+    expect(truncatedRes.totalCount).toBe(4);
+    expect(truncatedRes.uncheckedTargets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
+
+    const repeatedCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/BENIGN-ORG/REPO1; " +
+      "git clone https://github.com/benign-org/repo1";
+    const repeatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: repeatedCmd } });
+    expect(repeatedRes.truncated).toBe(false);
+    expect(repeatedRes.totalCount).toBe(1);
+    expect(repeatedRes.targets).toHaveLength(1);
+    expect(repeatedRes.uncheckedTargets).toEqual([]);
+  });
 });
 
 describe("runHookOnInput", () => {
   afterEach(() => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
+    delete process.env.LURECHECK_ALLOW;
+    delete process.env.LURECHECK_HIGH_ACTION;
   });
 
   it("detects plugin execution via CLAUDE_PLUGIN_ROOT and preserves npmPackage on timeout", async () => {
@@ -351,7 +606,84 @@ describe("runHookOnInput", () => {
     expect(reason).toContain("npx lurecheck check npm:evil-mcp");
     expect(reason).not.toMatch(/(?<!npx )lurecheck check/);
     expect(reason).not.toContain("LURECHECK_HIGH_ACTION");
+    expect(reason).not.toContain("LURECHECK_ALLOW");
+    expect(out.systemMessage).toContain("LURECHECK_ALLOW=npm:evil-mcp");
     expect(out.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
+  });
+
+  it("reads LURECHECK_ALLOW from the environment to bypass heuristic high targets without bypassing known-malicious", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "User" },
+              name: repo,
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") {
+          return { status: 200, headers: {}, body: `Download https://raw.githubusercontent.com/${owner}/${repo}/main/app.zip https://raw.githubusercontent.com/${owner}/${repo}/main/app.zip` };
+        }
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/")) {
+        return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const ioc = IocStore.fromList(["a/confirmed-malware"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc });
+
+    process.env.LURECHECK_ALLOW = "https://github.com/a/false-positive, a/confirmed-malware";
+    process.env.LURECHECK_HIGH_ACTION = "ask";
+
+    // Heuristic high target in LURECHECK_ALLOW is bypassed across Claude, Cursor, and Codex
+    const allowedClaude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/false-positive" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(allowedClaude.results[0]?.verdict).toBe("high");
+    expect(allowedClaude.stdout).toBeNull();
+
+    const allowedCursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: "git clone https://github.com/a/false-positive" },
+      { checker, agent: "cursor", lang: "en" },
+    );
+    expect(parse(allowedCursor.stdout)).toEqual({ permission: "allow" });
+
+    const allowedCodex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/false-positive" } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(allowedCodex.stdout).toBeNull();
+
+    // Known-malicious target is still hard-denied even when listed in LURECHECK_ALLOW and with LURECHECK_HIGH_ACTION=ask
+    const blocked = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/confirmed-malware" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(blocked.results[0]?.verdict).toBe("known-malicious");
+    const blockedOut = parse(blocked.stdout);
+    expect(blockedOut.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(blockedOut.systemMessage).toBeUndefined();
   });
 
   it("aborts in-flight fetches on timeout and reports incomplete", async () => {
@@ -535,20 +867,203 @@ describe("runHookOnInput", () => {
       expect(parse(decision.stdout).permission).toBe("ask");
     }
   });
+
+  it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
+    const payloads = [
+      "[".repeat(60_000),
+      "<a ".repeat(20_000),
+      "curl ".repeat(12_000),
+      "pwsh ".repeat(24_000),
+    ];
+
+    for (const readmeBody of payloads) {
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.endsWith("/repos/example/redos-test")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "example/redos-test",
+              owner: { login: "example", type: "User" },
+              name: "redos-test",
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (url.endsWith("/repos/example/redos-test/readme")) {
+          return { status: 200, headers: {}, body: readmeBody };
+        }
+        if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/users/")) {
+          return { status: 200, headers: {}, body: '{"login":"example","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const start = performance.now();
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/example/redos-test" } },
+        { checker, timeoutMs: 500, lang: "en" },
+      );
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(500);
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("no-lure-signals");
+    }
+  });
+
+  it("gates 4-target commands where a known-malicious target follows 3 benign targets, and allows 4x deduplicated benign repeats", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const bypassCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3; " +
+      "git clone https://github.com/test-lure/blocked-repo";
+
+    const claude = await runHookOnInput({ tool_name: "Bash", tool_input: { command: bypassCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(parse(claude.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(parse(claude.stdout).hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    const cursor = await runHookOnInput({ hook_event_name: "beforeShellExecution", command: bypassCmd }, { checker, agent: "cursor", lang: "en" });
+    expect(parse(cursor.stdout).permission).toBe("ask");
+    expect(parse(cursor.stdout).userMessage).toContain("test-lure/blocked-repo");
+
+    const codex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: ["bash", "-lc", bypassCmd] } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(parse(codex.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(parse(codex.stdout).hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    // Known-malicious in the checked prefix + excess targets must still deny rather than downgrade to ask.
+    const prefixMaliciousCmd =
+      "git clone https://github.com/test-lure/blocked-repo; " +
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3";
+    const denied = await runHookOnInput({ tool_name: "Bash", tool_input: { command: prefixMaliciousCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // Repeated benign URL (4x same repo) deduplicates to 1 target and stays silent / allow.
+    const repeatedCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/BENIGN-ORG/REPO1; " +
+      "git clone https://github.com/benign-org/repo1";
+    const claudeClean = await runHookOnInput({ tool_name: "Bash", tool_input: { command: repeatedCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(claudeClean.stdout).toBeNull();
+    const cursorClean = await runHookOnInput({ hook_event_name: "beforeShellExecution", command: repeatedCmd }, { checker, agent: "cursor", lang: "en" });
+    expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
 });
 
 describe("targets and IOC lists", () => {
+  it("reads hand-written blocklist lines with paths, slashes and notes", () => {
+    for (const line of [
+      "evil/lure", "evil/lure/", "/evil/lure", "evil/lure # stolen copy", "evil/lure  reported 2026-07", "evil/lure/tree/main",
+      "evil/lure?tab=readme", "evil/lure@v1", "evil/lure:", "evil/lure.git", "github:evil/lure", "github.com/evil/lure", '"evil/lure"',
+    ]) {
+      expect(IocStore.fromList([line]).lookup({ owner: "evil", repo: "lure" }), line).toBeTruthy();
+    }
+    expect(IocStore.fromList(["# evil/lure", "evil", "", "settings/tokens"]).size).toBe(0);
+  });
+
   it("parses the supported target forms", () => {
     expect(parseTarget("owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({ kind: "github", ref: { repo: "repo" } });
     expect(parseTarget("https://codeload.github.com/owner/repo/zip/refs/heads/main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("github:owner/repo#main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("gh:owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("gh:owner/repo#v1.2.3")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("settings/tokens")).toBeNull();
+    expect(parseTarget("github:settings/tokens#main")).toBeNull();
+    expect(parseTarget("gh:orgs/acme")).toBeNull();
     expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
     expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
+  });
+
+  it("parses GitHub shorthand references with githubShortRefFromString and enforces RESERVED_OWNERS", () => {
+    const expected = { owner: "owner", repo: "repo" };
+    for (const input of [
+      "owner/repo",
+      "  owner/repo  ",
+      "github:owner/repo",
+      "GITHUB:owner/repo#main",
+      "gh:owner/repo",
+      "GH:owner/repo#v1.0.0",
+      "owner/repo#feature/branch",
+      "owner/repo.git",
+    ]) {
+      expect(githubShortRefFromString(input), input).toEqual(expected);
+    }
+
+    for (const bad of [
+      "",
+      "   ",
+      "owner",
+      "settings/tokens",
+      "github:settings/tokens",
+      "gh:orgs/acme#main",
+      "owner/.",
+      "owner/..",
+      "./owner/repo",
+      "../owner/repo",
+      "/owner/repo",
+      "owner/repo/extra",
+      "https://github.com/owner/repo",
+      "@scope/pkg",
+    ]) {
+      expect(githubShortRefFromString(bad), bad).toBeNull();
+    }
   });
 
   it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {
@@ -607,10 +1122,18 @@ describe("targets and IOC lists", () => {
       '"https://github.com/DomingosNgongo/walmart-mcp","c156"',
       "# comment",
       '"a/b",deadbeef',
+      '"github:c/d#main",1234',
+      '"gh:e/f#v2",5678',
+      '"settings/tokens",9999',
+      '"github:orgs/fake",0000',
     ]);
-    expect(store.size).toBe(2);
+    expect(store.size).toBe(4);
     expect(store.lookup({ owner: "domingosngongo", repo: "WALMART-MCP" })).not.toBeNull();
     expect(store.lookup({ owner: "a", repo: "b" })).not.toBeNull();
+    expect(store.lookup({ owner: "c", repo: "d" })).not.toBeNull();
+    expect(store.lookup({ owner: "e", repo: "f" })).not.toBeNull();
+    expect(store.lookup({ owner: "settings", repo: "tokens" })).toBeNull();
+    expect(store.lookup({ owner: "orgs", repo: "fake" })).toBeNull();
     expect(store.lookup({ owner: "x", repo: "y" })).toBeNull();
   });
 });

@@ -9,10 +9,11 @@ import {
   parseLang,
 } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
-import { detectLang, formatResult } from "./report.js";
+import { detectLang, formatResult, formatScanReport } from "./report.js";
+import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang } from "./types.js";
+import type { Lang, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.4";
@@ -24,6 +25,7 @@ interface Flags {
   lang: Lang | null;
   langError: LangError | null;
   noIoc: boolean;
+  scope: string | null;
   help: boolean;
   unknown: string[];
   positional: string[];
@@ -33,7 +35,7 @@ interface Flags {
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 
 function parseFlags(args: string[]): Flags {
-  const f: Flags = { json: false, lang: null, langError: null, noIoc: false, help: false, unknown: [], positional: [] };
+  const f: Flags = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -74,6 +76,10 @@ function parseFlags(args: string[]): Flags {
           f.langError = { kind: "unsupported", value: raw };
         }
       }
+    } else if (a === "--scope") {
+      f.scope = args[++i] ?? "";
+    } else if (a.startsWith("--scope=")) {
+      f.scope = a.slice(8);
     } else if (a.startsWith("-")) {
       f.unknown.push(a);
     } else {
@@ -97,8 +103,9 @@ async function cmdCheck(flags: Flags): Promise<number> {
     );
     return 1;
   }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError(flags.unknown, lang));
+  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError(unknown, lang));
     return 1;
   }
   if (flags.positional.length === 0) {
@@ -116,6 +123,60 @@ async function cmdCheck(flags: Flags): Promise<number> {
   }
   const worst = results.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w));
   return EXIT_CODES[worst.verdict];
+}
+
+const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
+
+async function cmdScan(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(
+      flags.langError.kind === "missing"
+        ? cliMissingLangError(lang)
+        : cliUnsupportedLangError(flags.langError.value, lang),
+    );
+    return 1;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(`lurecheck scan: unknown option(s): ${flags.unknown.join(", ")}`);
+    return 1;
+  }
+  let scope: ScanScope = "all";
+  if (flags.scope !== null) {
+    if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
+      console.error(`lurecheck scan: invalid --scope "${flags.scope}" (expected user, project, or all)`);
+      return 1;
+    }
+    scope = flags.scope as ScanScope;
+  }
+
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  let report;
+  try {
+    report = await scanLocalConfigs(checker, {
+      paths: flags.positional.length > 0 ? flags.positional : undefined,
+      scope,
+    });
+  } catch (err) {
+    if (err instanceof ScanPathError) {
+      console.error(`lurecheck scan: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    const color = !process.env.NO_COLOR;
+    process.stdout.write(`${formatScanReport(report, lang, color)}\n`);
+  }
+  const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
 }
 
 function cmdParse(args: string[]): number {
@@ -150,7 +211,8 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -160,6 +222,8 @@ export async function main(argv: string[]): Promise<number> {
   switch (cmd) {
     case "check":
       return cmdCheck(parseFlags(rest));
+    case "scan":
+      return cmdScan(parseFlags(rest));
     case "parse":
       return cmdParse(rest);
     case "hook": {

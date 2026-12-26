@@ -1,8 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
-import type { CheckResult, Verdict } from "../src/types.js";
+import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
 
@@ -144,5 +146,98 @@ describe("cli", () => {
 
     expect(await main(["check", "--lang", "zh"])).toBe(1);
     expect(err).toHaveBeenLastCalledWith(expect.stringContaining("请至少提供一个检查目标"));
+  });
+
+  it("scans explicit MCP config files with recorded fixtures and returns worst exit code", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-scan-"));
+    try {
+      const lureCfg = join(dir, "lure.mcp.json");
+      writeFileSync(
+        lureCfg,
+        JSON.stringify({
+          mcpServers: {
+            suspicious: {
+              url: "https://github.com/sadougu/lurecheck-demo-lure",
+              env: { SECRET_TOKEN: "CLI_TEST_SECRET_VALUE" },
+            },
+          },
+        }),
+      );
+
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      process.env.LURECHECK_NO_IOC = "1";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "sadougu_lurecheck-demo-lure");
+
+      expect(await main(["scan", lureCfg, "--json"])).toBe(3);
+      expect(out).not.toContain("CLI_TEST_SECRET_VALUE");
+      const report = JSON.parse(out) as ScanReport;
+      expect(report.scope).toBe("explicit");
+      expect(report.summary.worstVerdict).toBe("high");
+      expect(report.results[0]).toMatchObject({
+        source: lureCfg,
+        name: "suspicious",
+        target: "sadougu/lurecheck-demo-lure",
+        verdict: "high",
+        score: 100,
+      });
+
+      const cleanCfg = join(dir, "clean.mcp.json");
+      writeFileSync(
+        cleanCfg,
+        JSON.stringify({
+          servers: {
+            githubMcp: {
+              command: "npx",
+              args: ["-y", "github:github/github-mcp-server"],
+            },
+          },
+        }),
+      );
+      out = "";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "github_github-mcp-server");
+      expect(await main(["scan", cleanCfg, "--json"])).toBe(0);
+      const cleanReport = JSON.parse(out) as ScanReport;
+      expect(cleanReport.summary.worstVerdict).toBe("no-lure-signals");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates scan options and reports errors on missing or invalid explicit configs", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await main(["scan", "--help"])).toBe(0);
+    expect(log).toHaveBeenCalled();
+
+    expect(await main(["scan", "--scope", "bogus"])).toBe(1);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("invalid --scope"));
+
+    expect(await main(["scan", "--unknown-flag"])).toBe(1);
+    expect(await main(["check", "--scope", "user", "owner/repo"])).toBe(1);
+    expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
+  });
+
+  it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+    try {
+      const code = await main(["update-ioc"]);
+      expect(code).toBe(1);
+      expect(err).toHaveBeenCalledWith(expect.stringContaining("HTTP 503"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC entries: 0"));
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 });

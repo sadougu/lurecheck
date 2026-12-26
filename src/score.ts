@@ -68,6 +68,8 @@ export function coverageOf(data: RepoData): Coverage {
     ...(data.resetAt ? { resetAt: data.resetAt } : {}),
     ...(data.stale ? { stale: true } : {}),
     ...(data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {}),
+    ...(data.iocStale ? { iocStale: true } : {}),
+    ...(data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {}),
     ...(data.tokenInvalid ? { tokenInvalid: true } : {}),
   };
 }

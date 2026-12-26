@@ -1,5 +1,5 @@
 import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
-import { githubRefFromString, refKey } from "../target.js";
+import { githubRefFromString, githubShortRefFromString, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
 
 const MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
@@ -51,12 +51,7 @@ export function isDomainNamespace(serverName: string): boolean {
 function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | null {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const direct = githubRefFromString(repoUrl);
-  if (direct) return direct;
-  const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
-  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
-  return null;
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 
 interface NpmVersionMeta {

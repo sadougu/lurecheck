@@ -96,7 +96,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### Claude Code プラグイン
 
-`PreToolUse` フック、3 つの MCP ツール（`check_repo`、`check_install_command`、`rank_candidates`）、および推奨・インストール前にソースを確認するよう促すスキルを導入します。
+`PreToolUse` フック、4 つの MCP ツール（`check_repo`、`check_install_command`、`rank_candidates`、`scan_local_config`）、および推奨・インストール前にソースを確認するよう促すスキルを導入します。
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -113,7 +113,8 @@ claude --plugin-dir ./plugin
 
 | 判定 | フックの動作 |
 |---|---|
-| `known-malicious`、`high` | コマンドを拒否し理由を Claude に通知（`LURECHECK_HIGH_ACTION=ask` で確認プロンプトに変更可） |
+| `known-malicious` | 常にコマンドを拒否し理由を通知（`LURECHECK_ALLOW` や `LURECHECK_HIGH_ACTION` では回避不可） |
+| `high` | コマンドを拒否し理由を通知（`LURECHECK_ALLOW=<対象>` で特定の対象を許可、`LURECHECK_HIGH_ACTION=ask` で確認プロンプトに変更可） |
 | `review` | 検出シグナルを表示してユーザーに確認を依頼 |
 | `incomplete` | コマンドを通過させ、検査未完了であることを Claude に通知 |
 | `no-lure-signals`、`not-found` | 無言で通過 |
@@ -130,6 +131,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 - `check_repo` — GitHub リポジトリ、URL、`npm:<package>` を検査
 - `check_install_command` — シェルコマンドに含まれる全リポジトリ／パッケージを抽出・検査
 - `rank_candidates` — 最大 8 候補を並列検査し、信頼性の高い順に並べ替え
+- `scan_local_config` — ローカルの MCP 設定とインストール済み skill ディレクトリを、秘密情報を出さずに監査
 
 ### Codex CLI & Cursor *（実験的）*
 
@@ -144,6 +146,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # コマンドが取得・インストールする対象を一覧表示
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # stdio 経由で MCP サーバーを起動
@@ -170,7 +173,8 @@ lurecheck update-ioc                # 公開悪性リポジトリリストを更
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 認証（60 → 5,000 回/時） |
 | `LURECHECK_LANG` | システムロケール（`en` / `zh`） | CLI・フックの出力言語 |
-| `LURECHECK_HIGH_ACTION` | `deny` | `ask` にすると高リスク時に拒否せず確認プロンプト表示 |
+| `LURECHECK_ALLOW` | *（なし）* | カンマ区切りの対象（`owner/repo`、GitHub URL、npm パッケージ）。ヒューリスティックな `high` のブロックを解除（`known-malicious` には無効） |
+| `LURECHECK_HIGH_ACTION` | `deny` | `ask` にするとヒューリスティックな `high` で拒否せず確認プロンプト表示（`known-malicious` には無効） |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | フックのタイムアウト（ミリ秒） |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP レスポンスおよび IOC キャッシュの保存先 |
 | `LURECHECK_IOC_FILE` | *（なし）* | 独自のローカルブロックリスト（1 行 1 件の `owner/repo` または URL） |
