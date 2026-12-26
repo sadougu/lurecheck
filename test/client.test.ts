@@ -110,8 +110,57 @@ describe("GitHubClient rate-limit pools", () => {
 });
 
 describe("findImpersonation for organization-owned originals", () => {
+  it("requests application/vnd.github.sha for direct author-repo commit existence checks", async () => {
+    const commitAccepts: string[] = [];
+    const transport: Transport = async (url, headers): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/alice/cool-tool")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 500, owner: { login: "alice" } }),
+        };
+      }
+      if (url.endsWith("/repos/alice/cool-tool/commits/deadbeef1234")) {
+        commitAccepts.push(headers.Accept ?? "");
+        return { status: 200, headers: { "content-type": "application/vnd.github.sha; charset=utf-8" }, body: "deadbeef1234" };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const gh = new GitHubClient({ transport, cacheDir: null, token: null });
+    const meta: RepoMeta = {
+      fullName: "faker/cool-tool",
+      owner: "faker",
+      ownerType: "User",
+      name: "cool-tool",
+      description: "",
+      fork: false,
+      parent: null,
+      archived: false,
+      stars: 2,
+      forks: 0,
+      watchers: 0,
+      openIssues: 0,
+      hasIssues: false,
+      topics: [],
+      createdAt: "2026-11-01T00:00:00Z",
+      defaultBranch: "main",
+    };
+    const commits: CommitInfo[] = [
+      { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
+    ];
+    const imp = await findImpersonation(gh, meta, commits);
+    expect(imp).toMatchObject({
+      original: "alice/cool-tool",
+      method: "copied-history",
+      copiedSha: "deadbeef1234",
+    });
+    expect(commitAccepts).toEqual(["application/vnd.github.sha"]);
+  });
+
   it("upgrades same-name match to copied-history when a foreign commit exists in the org repo", async () => {
-    const transport: Transport = async (url): Promise<HttpResponse> => {
+    const commitAccepts: string[] = [];
+    const transport: Transport = async (url, headers): Promise<HttpResponse> => {
       if (url.endsWith("/repos/alice/github-mcp-server")) {
         return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
       }
@@ -125,7 +174,8 @@ describe("findImpersonation for organization-owned originals", () => {
         };
       }
       if (url.endsWith("/repos/github/github-mcp-server/commits/deadbeef1234")) {
-        return { status: 200, headers: {}, body: '{"sha":"deadbeef1234"}' };
+        commitAccepts.push(headers.Accept ?? "");
+        return { status: 200, headers: { "content-type": "application/vnd.github.sha; charset=utf-8" }, body: "deadbeef1234" };
       }
       return { status: 404, headers: {}, body: "{}" };
     };
@@ -158,6 +208,28 @@ describe("findImpersonation for organization-owned originals", () => {
       method: "copied-history",
       copiedSha: "deadbeef1234",
     });
+    expect(commitAccepts).toEqual(["application/vnd.github.sha"]);
+  });
+
+  it("still finds copied history behind dozens of README bumps", async () => {
+    const bumps = Array.from({ length: 90 }, (_, i) => ({ sha: `bump${i}`, author: { login: "faker" }, commit: { message: "Update README.md" } }));
+    const copied = Array.from({ length: 50 }, (_, i) => ({ sha: `real${i}`, author: { login: "alice" }, commit: { message: "feat: real work" } }));
+    const ok = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const page = url.match(/\/repos\/faker\/cool-tool\/commits\?per_page=(\d+)$/);
+      if (page) return ok([...bumps, ...copied].slice(0, Number(page[1])));
+      if (url.endsWith("/repos/faker/cool-tool")) {
+        return ok({ full_name: "faker/cool-tool", owner: { login: "faker", type: "User" }, name: "cool-tool", stargazers_count: 3, default_branch: "main", created_at: "2026-11-01T00:00:00Z" });
+      }
+      if (url.endsWith("/repos/alice/cool-tool")) return ok({ full_name: "alice/cool-tool", owner: { login: "alice" }, stargazers_count: 9_000 });
+      if (url.endsWith("/repos/alice/cool-tool/commits/real0")) return ok("real0");
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const d = await collectRepo(
+      { owner: "faker", repo: "cool-tool" },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+    );
+    expect(d.impersonation).toMatchObject({ original: "alice/cool-tool", method: "copied-history", copiedSha: "real0" });
   });
 
   it("skips impersonation probes for giant repositories (>= 50k stars)", async () => {
@@ -270,13 +342,14 @@ describe("collectRepo API call efficiency & canonical IOC matching", () => {
   });
 
   it("checks the IOC store against the canonical repo name after a GitHub redirect", async () => {
-    const { transport } = repoTransport({ full_name: "canonical-org/app", owner: { login: "canonical-org", type: "User" }, name: "app" });
+    const { transport, urls } = repoTransport({ full_name: "canonical-org/app", owner: { login: "canonical-org", type: "User" }, name: "app" });
     const ioc = IocStore.fromList(["canonical-org/app"], "test-feed");
     const d = await collectRepo(
       { owner: "old-org", repo: "app" },
       { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
     );
     expect(d.ioc).toEqual({ source: "test-feed" });
+    expect(urls).toContain("https://api.github.com/repos/canonical-org/app/commits?per_page=100");
   });
 });
 

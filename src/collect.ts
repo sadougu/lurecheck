@@ -115,7 +115,7 @@ export async function findImpersonation(
   if (foreign?.authorLogin) {
     const orig = await gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`);
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`);
+      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
       if (commit) {
         return {
           original: orig.full_name,
@@ -141,7 +141,7 @@ export async function findImpersonation(
       // Organization-owned originals have human commit authors, so step 1 misses them; verify the foreign commit SHA here.
       if (foreign) {
         try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`);
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
           if (commit) {
             return {
               original: hit.full_name,
@@ -229,6 +229,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";
     }),
     runTask("commits", async () => {
+      // Keep the full page: lure operators bump the README dozens of times, which pushes the copied
+      // commits that findImpersonation looks for past the first 30 entries.
       const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
       data.commits = list ? parseCommits(list) : [];
     }).then(() => {
