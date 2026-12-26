@@ -1,11 +1,12 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-HPZ6SCH2.mjs";
 import {
+  VERDICT_LABEL,
   detectLang,
-  extractTargets,
+  extractTargetsWithMeta,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-HCAMNVEP.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -36638,22 +36639,137 @@ var StdioServerTransport = class {
 };
 
 // src/mcp.ts
-function compact(r) {
+var READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  openWorldHint: true
+};
+var langSchema = external_exports.enum(["en", "zh"]);
+var severitySchema = external_exports.enum(["critical", "signal", "trust"]);
+var verdictSchema = external_exports.enum([
+  "known-malicious",
+  "high",
+  "review",
+  "no-lure-signals",
+  "incomplete",
+  "not-found",
+  "error"
+]);
+var failureReasonSchema = external_exports.enum([
+  "rate-limit",
+  "budget",
+  "token-invalid",
+  "forbidden",
+  "legal-unavailable",
+  "network",
+  "timeout",
+  "server-error"
+]);
+var coverageReasonSchema = external_exports.enum([
+  "fetch-errors",
+  "rate-limit",
+  "budget",
+  "token-invalid",
+  "forbidden",
+  "legal-unavailable",
+  "network",
+  "timeout",
+  "server-error"
+]);
+var failureDetailSchema = external_exports.object({
+  collector: external_exports.string(),
+  reason: failureReasonSchema,
+  status: external_exports.number().optional()
+});
+var coverageSchema = external_exports.object({
+  complete: external_exports.boolean(),
+  missing: external_exports.array(external_exports.string()),
+  reason: coverageReasonSchema.optional(),
+  failures: external_exports.array(failureDetailSchema).optional(),
+  resetAt: external_exports.string().optional(),
+  stale: external_exports.boolean().optional(),
+  staleFetchedAt: external_exports.string().optional(),
+  tokenInvalid: external_exports.boolean().optional()
+});
+var evidenceSchema = external_exports.object({
+  ruleId: external_exports.string(),
+  severity: severitySchema,
+  weight: external_exports.number(),
+  title: external_exports.string(),
+  detail: external_exports.string(),
+  data: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+var checkResultShape = {
+  target: external_exports.string(),
+  repo: external_exports.string().nullable(),
+  npmPackage: external_exports.string().optional(),
+  verdict: verdictSchema,
+  score: external_exports.number(),
+  evidence: external_exports.array(evidenceSchema),
+  trust: external_exports.array(evidenceSchema),
+  coverage: coverageSchema,
+  apiCalls: external_exports.number(),
+  checkedAt: external_exports.string(),
+  error: external_exports.string().optional(),
+  failureReason: failureReasonSchema.optional(),
+  resetAt: external_exports.string().optional(),
+  stale: external_exports.boolean().optional(),
+  tokenInvalid: external_exports.boolean().optional(),
+  unauthenticated: external_exports.boolean().optional()
+};
+var checkResultSchema = external_exports.object(checkResultShape);
+var checkInstallCommandOutputShape = {
+  results: external_exports.array(checkResultSchema),
+  truncated: external_exports.boolean(),
+  totalTargets: external_exports.number().int().nonnegative()
+};
+var rankCandidatesOutputShape = {
+  results: external_exports.array(checkResultSchema)
+};
+var MAX_COMMAND_TARGETS = 5;
+function serializeEvidence(e, lang) {
+  return {
+    ruleId: e.ruleId,
+    severity: e.severity,
+    weight: e.weight,
+    title: e.title[lang],
+    detail: e.detail[lang],
+    ...e.data !== void 0 ? { data: e.data } : {}
+  };
+}
+function serializeResult(r, lang) {
   return {
     target: r.target,
     repo: r.repo,
-    npmPackage: r.npmPackage,
+    ...r.npmPackage !== void 0 ? { npmPackage: r.npmPackage } : {},
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
+    trust: r.trust.map((e) => serializeEvidence(e, lang)),
     coverage: r.coverage,
-    ...r.failureReason ? { failureReason: r.failureReason } : {},
-    ...r.resetAt ? { resetAt: r.resetAt } : {},
-    ...r.stale ? { stale: true } : {},
-    ...r.tokenInvalid ? { tokenInvalid: true } : {},
-    error: r.error
+    apiCalls: r.apiCalls,
+    checkedAt: r.checkedAt,
+    ...r.error !== void 0 ? { error: r.error } : {},
+    ...r.failureReason !== void 0 ? { failureReason: r.failureReason } : {},
+    ...r.resetAt !== void 0 ? { resetAt: r.resetAt } : {},
+    ...r.stale !== void 0 ? { stale: r.stale } : {},
+    ...r.tokenInvalid !== void 0 ? { tokenInvalid: r.tokenInvalid } : {},
+    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {}
   };
+}
+function resolveLang(lang) {
+  return lang ?? detectLang(null);
+}
+function formatEdgeNote(r, lang) {
+  const label = VERDICT_LABEL[r.verdict][lang];
+  if (r.error) {
+    return lang === "zh" ? `${label}\uFF08${r.error}\uFF09` : r.error;
+  }
+  if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
+    const missing = r.coverage.missing.join(", ");
+    return lang === "zh" ? `${label}\uFF08\u7F3A\u5C11\uFF1A${missing}\uFF09` : `${label} (missing: ${missing})`;
+  }
+  return label;
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
 function trustWeight(r) {
@@ -36664,23 +36780,24 @@ function compareCandidates(a, b) {
 }
 function createServer(checker = new Checker(checkerOptionsFromEnv())) {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
-  const lang = detectLang(null);
   server.registerTool(
     "check_repo",
     {
       title: "Check a repository, skill or MCP server before installing it",
       description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
-        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>")
-      }
+        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: checkResultShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ target }) => {
+    async ({ target, lang }) => {
+      const activeLang = resolveLang(lang);
       const r = await checker.check(target);
       return {
-        content: [
-          { type: "text", text: formatResult(r, lang, false) },
-          { type: "text", text: JSON.stringify(compact(r), null, 2) }
-        ]
+        content: [{ type: "text", text: formatResult(r, activeLang, false) }],
+        structuredContent: serializeResult(r, activeLang)
       };
     }
   );
@@ -36689,19 +36806,37 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     {
       title: "Check what a shell command would install",
       description: "Finds every GitHub repo or npm package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
-      inputSchema: { command: external_exports.string().describe("The shell command you are about to run") }
+      inputSchema: {
+        command: external_exports.string().describe("The shell command you are about to run"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: checkInstallCommandOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ command }) => {
-      const targets = extractTargets(command, { limit: 5 });
+    async ({ command, lang }) => {
+      const activeLang = resolveLang(lang);
+      const { targets, totalTargets, truncated } = extractTargetsWithMeta(command, { limit: MAX_COMMAND_TARGETS });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repository or npm package found in this command.";
+        return {
+          content: [{ type: "text", text: emptyText }],
+          structuredContent: { results: [], truncated: false, totalTargets: 0 }
+        };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
+      const reportText = results.map((r) => formatResult(r, activeLang, false)).join("\n\n");
+      const truncationNotice = truncated ? activeLang === "zh" ? `
+
+\u6CE8\u610F\uFF1A\u5171\u53D1\u73B0 ${totalTargets} \u4E2A\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002` : `
+
+Warning: found ${totalTargets} targets; only checked the first ${targets.length}.` : "";
       return {
-        content: [
-          { type: "text", text: results.map((r) => formatResult(r, lang, false)).join("\n\n") },
-          { type: "text", text: JSON.stringify(results.map(compact), null, 2) }
-        ]
+        content: [{ type: "text", text: `${reportText}${truncationNotice}` }],
+        structuredContent: {
+          results: results.map((r) => serializeResult(r, activeLang)),
+          truncated,
+          totalTargets
+        }
       };
     }
   );
@@ -36711,27 +36846,32 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Rank candidate repositories by provenance",
       description: "When a search turns up several repos, skills or MCP servers that claim to do the same thing, checks each and orders them from most to least trustworthy. Use it before recommending one. " + GUIDANCE,
       inputSchema: {
-        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>")
-      }
+        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: rankCandidatesOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ targets }) => {
+    async ({ targets, lang }) => {
+      const activeLang = resolveLang(lang);
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
-        const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
-        const scorePart = hideScore ? "" : ` (score ${r.score})`;
+        const isEdge = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const scorePart = isEdge ? "" : activeLang === "zh" ? ` (\u98CE\u9669\u5206 ${r.score})` : ` (score ${r.score})`;
         const flags = [];
-        if (r.stale || r.coverage.stale) flags.push("stale cache");
-        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
-        const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
+        const sep = activeLang === "zh" ? "\uFF1A" : ": ";
+        const note = r.evidence[0] ? `${sep}${r.evidence[0].title[activeLang]}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
         return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
-        content: [
-          { type: "text", text: lines.join("\n") },
-          { type: "text", text: JSON.stringify(results.map(compact), null, 2) }
-        ]
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: {
+          results: results.map((r) => serializeResult(r, activeLang))
+        }
       };
     }
   );

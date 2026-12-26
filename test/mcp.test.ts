@@ -305,8 +305,9 @@ describe("MCP server diagnostics", () => {
     try {
       const checkRes = await client.callTool({ name: "check_repo", arguments: { target: "acme/good" } });
       const checkContent = checkRes.content as Array<{ type: string; text: string }>;
+      expect(checkContent).toHaveLength(1);
       expect(checkContent[0]?.text).toContain("HTTP 401");
-      expect(JSON.parse(checkContent[1]!.text)).toMatchObject({
+      expect(checkRes.structuredContent).toMatchObject({
         verdict: "no-lure-signals",
         tokenInvalid: true,
       });
@@ -316,6 +317,7 @@ describe("MCP server diagnostics", () => {
         arguments: { targets: ["acme/good", "acme/blocked"] },
       });
       const rankContent = rankRes.content as Array<{ type: string; text: string }>;
+      expect(rankContent).toHaveLength(1);
       const summary = rankContent[0]!.text;
       expect(summary).toContain("acme/good — no-lure-signals (score 0) [invalid token]");
       expect(summary).toContain("acme/blocked — incomplete [invalid token]");
@@ -324,5 +326,330 @@ describe("MCP server diagnostics", () => {
       await client.close();
       await server.close();
     }
+  });
+});
+
+describe("MCP structured output, annotations, localization, and edge cases", () => {
+  function makeMockTransport(): Transport {
+    return async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/acme/lure")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "acme/lure",
+            owner: { login: "acme", type: "User" },
+            name: "lure",
+            description: "lure",
+            fork: false,
+            archived: false,
+            stargazers_count: 10,
+            forks_count: 1,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            topics: [],
+            language: "TypeScript",
+            created_at: "2026-11-15T00:00:00Z",
+            pushed_at: "2026-11-17T00:00:00Z",
+            default_branch: "main",
+            size: 10,
+          }),
+        };
+      }
+      if (url.includes("/repos/acme/lure/readme")) {
+        return {
+          status: 200,
+          headers: {},
+          body: "# Setup\nDownload https://evil.example/payload.zip (password: 1234) and run it.",
+        };
+      }
+      if (url.endsWith("/repos/acme/blocked")) {
+        return { status: 403, headers: {}, body: '{"message":"Forbidden"}' };
+      }
+      if (url.endsWith("/repos/acme/missing")) {
+        return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+      }
+      const repoMatch = url.match(/\/repos\/acme\/(repo\d+|good)$/);
+      if (repoMatch) {
+        const name = repoMatch[1]!;
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: `acme/${name}`,
+            owner: { login: "acme", type: "Organization" },
+            name,
+            description: name,
+            fork: false,
+            archived: false,
+            stargazers_count: 50,
+            forks_count: 5,
+            subscribers_count: 5,
+            open_issues_count: 1,
+            has_issues: true,
+            topics: [],
+            language: "TypeScript",
+            created_at: "2023-01-01T00:00:00Z",
+            pushed_at: "2026-11-01T00:00:00Z",
+            default_branch: "main",
+            size: 100,
+          }),
+        };
+      }
+      if (url.includes("/readme")) return { status: 200, headers: {}, body: "# Clean repo" };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/orgs/acme")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "acme",
+            type: "Organization",
+            is_verified: true,
+            created_at: "2018-01-01T00:00:00Z",
+            followers: 500,
+            public_repos: 40,
+          }),
+        };
+      }
+      if (url.includes("/users/acme")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "acme",
+            type: "User",
+            created_at: "2026-11-16T00:00:00Z",
+            followers: 0,
+            public_repos: 1,
+          }),
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+    };
+  }
+
+  async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+    const checker = new Checker({
+      transport: makeMockTransport(),
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+      now: () => new Date("2026-11-18T00:00:00Z"),
+    });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      return await fn(client);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  it("reports read-only annotations and valid outputSchema for all three tools", async () => {
+    await withClient(async (client) => {
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual(["check_install_command", "check_repo", "rank_candidates"]);
+      for (const tool of tools) {
+        expect(tool.annotations).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: true,
+        });
+        expect(tool.outputSchema).toBeDefined();
+        expect(tool.outputSchema?.type).toBe("object");
+      }
+
+      const byName = new Map(tools.map((t) => [t.name, t]));
+      expect(byName.get("check_repo")?.outputSchema?.properties).toMatchObject({
+        target: { type: "string" },
+        evidence: { type: "array" },
+        trust: { type: "array" },
+        coverage: { type: "object" },
+        apiCalls: { type: "number" },
+        checkedAt: { type: "string" },
+      });
+      expect(byName.get("check_install_command")?.outputSchema?.properties).toMatchObject({
+        results: { type: "array" },
+        truncated: { type: "boolean" },
+        totalTargets: { type: "integer" },
+      });
+      expect(byName.get("rank_candidates")?.outputSchema?.properties).toMatchObject({
+        results: { type: "array" },
+      });
+    });
+  });
+
+  it("returns single text block and canonical CheckResult fields in structuredContent", async () => {
+    await withClient(async (client) => {
+      const res = await client.callTool({ name: "check_repo", arguments: { target: "acme/lure", lang: "en" } });
+      const content = res.content as Array<{ type: string; text: string }>;
+      expect(content).toHaveLength(1);
+      expect(content[0]?.type).toBe("text");
+      expect(content[0]?.text).not.toContain('"ruleId"');
+
+      const sc = res.structuredContent as Record<string, unknown>;
+      expect(sc).toBeDefined();
+      expect(sc).not.toHaveProperty("signals");
+      expect(sc).toMatchObject({
+        target: "acme/lure",
+        repo: "acme/lure",
+        verdict: "review",
+        checkedAt: "2026-11-18T00:00:00.000Z",
+      });
+      expect(typeof sc.apiCalls).toBe("number");
+      expect(sc.coverage).toMatchObject({ complete: true, missing: [] });
+
+      const evidence = sc.evidence as Array<Record<string, unknown>>;
+      expect(evidence.length).toBeGreaterThan(0);
+      for (const item of evidence) {
+        expect(item).toHaveProperty("ruleId");
+        expect(item).not.toHaveProperty("id");
+        expect(typeof item.weight).toBe("number");
+        expect(typeof item.title).toBe("string");
+        expect(typeof item.detail).toBe("string");
+      }
+      expect(evidence.some((e) => e.data !== undefined)).toBe(true);
+    });
+  });
+
+  it("localizes prose and structured evidence using LURECHECK_LANG=zh and per-call lang override", async () => {
+    const prevLang = process.env.LURECHECK_LANG;
+    process.env.LURECHECK_LANG = "zh";
+    try {
+      await withClient(async (client) => {
+        const repoRes = await client.callTool({ name: "check_repo", arguments: { target: "acme/lure" } });
+        const repoContent = repoRes.content as Array<{ type: string; text: string }>;
+        expect(repoContent).toHaveLength(1);
+        expect(repoContent[0]!.text).toContain("需要核实");
+        const repoSc = repoRes.structuredContent as { evidence: Array<{ title: string; detail: string }> };
+        expect(repoSc.evidence[0]!.title).toMatch(/[\u4e00-\u9fff]/);
+        expect(repoSc.evidence[0]!.detail).toMatch(/[\u4e00-\u9fff]/);
+
+        const cmdEmptyRes = await client.callTool({
+          name: "check_install_command",
+          arguments: { command: "echo hello" },
+        });
+        const cmdEmptyContent = cmdEmptyRes.content as Array<{ type: string; text: string }>;
+        expect(cmdEmptyContent).toHaveLength(1);
+        expect(cmdEmptyContent[0]!.text).toMatch(/[\u4e00-\u9fff]/);
+        expect(cmdEmptyRes.structuredContent).toEqual({ results: [], truncated: false, totalTargets: 0 });
+
+        const cmdRes = await client.callTool({
+          name: "check_install_command",
+          arguments: { command: "git clone https://github.com/acme/lure" },
+        });
+        const cmdContent = cmdRes.content as Array<{ type: string; text: string }>;
+        expect(cmdContent).toHaveLength(1);
+        expect(cmdContent[0]!.text).toContain("需要核实");
+        const cmdSc = cmdRes.structuredContent as {
+          results: Array<{ evidence: Array<{ title: string; detail: string }> }>;
+          truncated: boolean;
+          totalTargets: number;
+        };
+        expect(cmdSc.truncated).toBe(false);
+        expect(cmdSc.totalTargets).toBe(1);
+        expect(cmdSc.results[0]!.evidence[0]!.title).toMatch(/[\u4e00-\u9fff]/);
+        expect(cmdSc.results[0]!.evidence[0]!.detail).toMatch(/[\u4e00-\u9fff]/);
+
+        const rankRes = await client.callTool({
+          name: "rank_candidates",
+          arguments: { targets: ["acme/lure", "acme/blocked", "acme/missing", "not a repo"] },
+        });
+        const rankContent = rankRes.content as Array<{ type: string; text: string }>;
+        expect(rankContent).toHaveLength(1);
+        expect(rankContent[0]!.text).toContain("风险分");
+        expect(rankContent[0]!.text).toContain("数据不全");
+        expect(rankContent[0]!.text).toContain("找不到该仓库或包");
+        expect(rankContent[0]!.text).toContain("出错");
+        const rankSc = rankRes.structuredContent as {
+          results: Array<{ target: string; evidence: Array<{ title: string }> }>;
+        };
+        const lureEntry = rankSc.results.find((r) => r.target === "acme/lure");
+        expect(lureEntry?.evidence[0]?.title).toMatch(/[\u4e00-\u9fff]/);
+
+        // Per-call lang override back to English
+        const enOverride = await client.callTool({
+          name: "check_repo",
+          arguments: { target: "acme/lure", lang: "en" },
+        });
+        const enContent = enOverride.content as Array<{ type: string; text: string }>;
+        expect(enContent[0]!.text).toContain("REVIEW");
+        const enSc = enOverride.structuredContent as { evidence: Array<{ title: string }> };
+        expect(enSc.evidence[0]!.title).not.toMatch(/[\u4e00-\u9fff]/);
+      });
+    } finally {
+      if (prevLang === undefined) delete process.env.LURECHECK_LANG;
+      else process.env.LURECHECK_LANG = prevLang;
+    }
+  });
+
+  it("handles zero targets and >5 truncated targets in check_install_command", async () => {
+    await withClient(async (client) => {
+      const emptyRes = await client.callTool({
+        name: "check_install_command",
+        arguments: { command: "ls -la", lang: "en" },
+      });
+      const emptyContent = emptyRes.content as Array<{ type: string; text: string }>;
+      expect(emptyContent).toHaveLength(1);
+      expect(emptyContent[0]!.text).toContain("No GitHub repository or npm package found");
+      expect(emptyRes.structuredContent).toEqual({
+        results: [],
+        truncated: false,
+        totalTargets: 0,
+      });
+
+      const cmd7 = [1, 2, 3, 4, 5, 6, 7].map((n) => `git clone https://github.com/acme/repo${n}`).join(" && ");
+      const truncRes = await client.callTool({
+        name: "check_install_command",
+        arguments: { command: cmd7, lang: "en" },
+      });
+      const truncContent = truncRes.content as Array<{ type: string; text: string }>;
+      expect(truncContent).toHaveLength(1);
+      expect(truncContent[0]!.text).toContain("Warning: found 7 targets; only checked the first 5.");
+      const truncSc = truncRes.structuredContent as {
+        results: Array<{ repo: string | null; trust: Array<{ ruleId: string; weight: number }> }>;
+        truncated: boolean;
+        totalTargets: number;
+      };
+      expect(truncSc.truncated).toBe(true);
+      expect(truncSc.totalTargets).toBe(7);
+      expect(truncSc.results).toHaveLength(5);
+      expect(truncSc.results[0]?.trust.some((t) => t.ruleId === "VERIFIED_ORGANIZATION" && t.weight < 0)).toBe(true);
+    });
+  });
+
+  it("prints non-empty localized notes for incomplete, not-found, and error items in rank_candidates", async () => {
+    await withClient(async (client) => {
+      const res = await client.callTool({
+        name: "rank_candidates",
+        arguments: {
+          targets: ["acme/good", "acme/lure", "acme/blocked", "acme/missing", "not a valid target"],
+          lang: "en",
+        },
+      });
+      const content = res.content as Array<{ type: string; text: string }>;
+      expect(content).toHaveLength(1);
+      const text = content[0]!.text;
+      expect(text).toContain("acme/good — no-lure-signals (score 0)");
+      expect(text).toContain("acme/blocked — incomplete: INCOMPLETE — not enough data for a verdict (missing: meta)");
+      expect(text).toContain("acme/missing — not-found: NOT FOUND");
+      expect(text).toContain("not a valid target — error: Not a GitHub repository or npm package: not a valid target");
+
+      const sc = res.structuredContent as {
+        results: Array<{ target: string; verdict: string; error?: string; apiCalls: number; checkedAt: string }>;
+      };
+      expect(sc.results).toHaveLength(5);
+      const errItem = sc.results.find((r) => r.verdict === "error");
+      expect(errItem?.error).toContain("Not a GitHub repository or npm package");
+    });
   });
 });

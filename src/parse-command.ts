@@ -617,7 +617,13 @@ export interface ExtractOptions {
   limit?: number;
 }
 
-function dedupeTargets(out: Target[], limit: number): Target[] {
+export interface ExtractTargetsResult {
+  targets: Target[];
+  totalTargets: number;
+  truncated: boolean;
+}
+
+function dedupeTargets(out: Target[]): Target[] {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -626,19 +632,27 @@ function dedupeTargets(out: Target[], limit: number): Target[] {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  return unique;
+}
+
+/** Finds every GitHub repository or npm package a shell command would fetch or install, with truncation metadata. */
+export function extractTargetsWithMeta(command: string, opts: ExtractOptions = {}): ExtractTargetsResult {
+  const out: Target[] = [];
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
+  const unique = dedupeTargets(out);
+  const limit = opts.limit ?? 5;
+  const targets = unique.slice(0, limit);
+  return { targets, totalTargets: unique.length, truncated: unique.length > targets.length };
 }
 
 /** Finds every GitHub repository or npm package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return extractTargetsWithMeta(command, opts).targets;
 }
 
 /** Same as `extractTargets`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgv(argv: string[], opts: ExtractOptions = {}): Target[] {
   const out: Target[] = [];
   analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargets(out).slice(0, opts.limit ?? 5);
 }

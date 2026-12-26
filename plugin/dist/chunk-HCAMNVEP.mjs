@@ -619,7 +619,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
 }
-function dedupeTargets(out, limit) {
+function dedupeTargets(out) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -628,17 +628,23 @@ function dedupeTargets(out, limit) {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  return unique;
 }
-function extractTargets(command, opts = {}) {
+function extractTargetsWithMeta(command, opts = {}) {
   const out = [];
   analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  const unique = dedupeTargets(out);
+  const limit = opts.limit ?? 5;
+  const targets = unique.slice(0, limit);
+  return { targets, totalTargets: unique.length, truncated: unique.length > targets.length };
+}
+function extractTargets(command, opts = {}) {
+  return extractTargetsWithMeta(command, opts).targets;
 }
 function extractTargetsFromArgv(argv, opts = {}) {
   const out = [];
   analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargets(out).slice(0, opts.limit ?? 5);
 }
 
 // src/report.ts
@@ -761,6 +767,7 @@ function formatResult(r, lang, color = false) {
 }
 
 export {
+  extractTargetsWithMeta,
   extractTargets,
   extractTargetsFromArgv,
   detectLang,
