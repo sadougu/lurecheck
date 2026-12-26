@@ -52,13 +52,14 @@ const coverageReasonSchema = z.enum([
   "server-error",
 ]);
 
-const failureDetailSchema = z.object({
+const failureDetailSchema = z.looseObject({
   collector: z.string(),
   reason: failureReasonSchema,
   status: z.number().optional(),
 });
 
-const coverageSchema = z.object({
+// Clients reject a result that does not match its schema, so a field added to `Coverage` later must not break every call.
+const coverageSchema = z.looseObject({
   complete: z.boolean(),
   missing: z.array(z.string()),
   reason: coverageReasonSchema.optional(),
@@ -118,6 +119,25 @@ function formatTargetId(t: Target): string {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
 }
 
+const MAX_DATA_ITEMS = 10;
+const MAX_DATA_DEPTH = 3;
+
+/** Evidence data quotes the repository under review: it needs the same cleaning as the prose, and a size limit. */
+function boundedData(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return sanitizeInlineText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DATA_DEPTH) return "…";
+  if (Array.isArray(value)) {
+    const items = value.slice(0, MAX_DATA_ITEMS).map((v) => boundedData(v, depth + 1));
+    return value.length > MAX_DATA_ITEMS ? [...items, `… ${value.length - MAX_DATA_ITEMS} more`] : items;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, MAX_DATA_ITEMS)
+      .map(([k, v]) => [sanitizeInlineText(k), boundedData(v, depth + 1)]),
+  );
+}
+
 function serializeEvidence(e: Evidence, lang: Lang) {
   return {
     ruleId: e.ruleId,
@@ -125,7 +145,7 @@ function serializeEvidence(e: Evidence, lang: Lang) {
     weight: e.weight,
     title: sanitizeInlineText(e.title[lang], 240),
     detail: sanitizeInlineText(e.detail[lang], 600),
-    ...(e.data !== undefined ? { data: e.data } : {}),
+    ...(e.data !== undefined ? { data: boundedData(e.data) as Record<string, unknown> } : {}),
   };
 }
 

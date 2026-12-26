@@ -1,6 +1,6 @@
 import {
   VERSION
-} from "./chunk-HQLZNMCM.mjs";
+} from "./chunk-2XRDABWS.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
@@ -36677,12 +36677,12 @@ var coverageReasonSchema = external_exports.enum([
   "timeout",
   "server-error"
 ]);
-var failureDetailSchema = external_exports.object({
+var failureDetailSchema = external_exports.looseObject({
   collector: external_exports.string(),
   reason: failureReasonSchema,
   status: external_exports.number().optional()
 });
-var coverageSchema = external_exports.object({
+var coverageSchema = external_exports.looseObject({
   complete: external_exports.boolean(),
   missing: external_exports.array(external_exports.string()),
   reason: coverageReasonSchema.optional(),
@@ -36734,6 +36734,20 @@ var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
 }
+var MAX_DATA_ITEMS = 10;
+var MAX_DATA_DEPTH = 3;
+function boundedData(value, depth = 0) {
+  if (typeof value === "string") return sanitizeInlineText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DATA_DEPTH) return "\u2026";
+  if (Array.isArray(value)) {
+    const items = value.slice(0, MAX_DATA_ITEMS).map((v) => boundedData(v, depth + 1));
+    return value.length > MAX_DATA_ITEMS ? [...items, `\u2026 ${value.length - MAX_DATA_ITEMS} more`] : items;
+  }
+  return Object.fromEntries(
+    Object.entries(value).slice(0, MAX_DATA_ITEMS).map(([k, v]) => [sanitizeInlineText(k), boundedData(v, depth + 1)])
+  );
+}
 function serializeEvidence(e, lang) {
   return {
     ruleId: e.ruleId,
@@ -36741,7 +36755,7 @@ function serializeEvidence(e, lang) {
     weight: e.weight,
     title: sanitizeInlineText(e.title[lang], 240),
     detail: sanitizeInlineText(e.detail[lang], 600),
-    ...e.data !== void 0 ? { data: e.data } : {}
+    ...e.data !== void 0 ? { data: boundedData(e.data) } : {}
   };
 }
 function serializeResult(r, lang = "en") {
