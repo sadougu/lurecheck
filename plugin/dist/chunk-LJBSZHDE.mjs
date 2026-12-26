@@ -770,7 +770,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.4";
+var VERSION = "0.1.5";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
@@ -956,7 +956,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-P7MMB3WJ.mjs");
+      const { runMcpServer } = await import("./mcp-USCENR54.mjs");
       await runMcpServer();
       return -1;
     }
