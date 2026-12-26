@@ -81,6 +81,31 @@ describe("hookTargets", () => {
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode).toBe("context");
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://example.com/github.com/a/b" } }).targets).toHaveLength(0);
   });
+
+  it("extracts real targets across hardened shell and npm invocation forms", () => {
+    const npmCases = [
+      "npm install -g typescript@npm:test-lure-pkg",
+      "npm i -fg test-lure-pkg",
+      "npx -ptest-lure-pkg tsc",
+    ];
+    for (const command of npmCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "npm", name: "test-lure-pkg" }]);
+    }
+
+    const ghCases = [
+      'bash -c -- "git clone https://github.com/test-lure/blocked-repo"',
+      'bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"',
+      'eval "git clone https://github.com/test-lure/blocked-repo"',
+      'bash <<< "git clone https://github.com/test-lure/blocked-repo"',
+    ];
+    for (const command of ghCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+    }
+  });
 });
 
 describe("runHookOnInput", () => {
@@ -157,6 +182,93 @@ describe("runHookOnInput", () => {
     expect(decision.results.every((r) => r.coverage.complete)).toBe(true);
     expect(decision.results[2]?.verdict).toBe("high");
     expect(parse(decision.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("returns ask for unverified npm packages bypassing via truncated trees or unrelated scope collisions", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/")) {
+        const pkg = decodeURIComponent(url.slice("https://registry.npmjs.org/".length));
+        const repo = pkg === "unrelated-truncated-pkg" ? "verified-org/huge-repo" : "verified-org/demo-lib";
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            name: pkg,
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                repository: { url: `https://github.com/${repo}.git` },
+                dist: {},
+              },
+            },
+          }),
+        };
+      }
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 25_000,
+              forks_count: 3_000,
+              subscribers_count: 500,
+              open_issues_count: 100,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2018-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: `# ${repo}\nOfficial verified repository.` };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) {
+          const truncated = repo === "huge-repo";
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ truncated, tree: [{ path: "src/index.ts", type: "blob", size: 200 }] }),
+          };
+        }
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "verified-org",
+            type: "Organization",
+            is_verified: true,
+            created_at: "2015-01-01T00:00:00Z",
+            followers: 50_000,
+            public_repos: 200,
+          }),
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    for (const pkg of ["@untrusted-scope/demo-lib", "@untrusted-scope/src", "unrelated-truncated-pkg"]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: `npx ${pkg}` } },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("review");
+      expect(decision.results[0]?.score).toBe(40);
+      expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+      expect(parse(decision.stdout).permission).toBe("ask");
+    }
   });
 });
 

@@ -168,7 +168,7 @@ export async function findImpersonation(
 
 export interface CollectDeps {
   gh: GitHubClient;
-  ioc: IocStore | null;
+  ioc: IocStore | null | Promise<IocStore | null>;
   /** Skip the MCP Registry lookup (tests, offline). */
   skipRegistry?: boolean;
   now?: Date;
@@ -178,7 +178,7 @@ export interface CollectDeps {
 export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<RepoData> {
   const { gh } = deps;
   const data: RepoData = { ref, missing: [], rateLimited: false, notFound: false };
-  data.ioc = deps.ioc?.lookup(ref) ?? null;
+  const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
 
   const note = (name: string, err: unknown) => {
     data.missing.push(name);
@@ -190,16 +190,17 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     metaJson = await gh.json<Json>(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
+    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
     return data;
   }
   if (!metaJson) {
     data.notFound = true;
+    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
     return data;
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
   const canonicalRef: RepoRef = { owner: meta.owner, repo: meta.name };
-  if (!data.ioc) data.ioc = deps.ioc?.lookup(canonicalRef) ?? null;
   const base = `/repos/${meta.fullName}`;
   const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
 
@@ -207,63 +208,71 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000 : Number.NaN;
   // starBurst only fires when total stars >= 100 and the 30-week history covers repo creation (<= 203 days).
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
+  const needsMcpRegistry =
+    !deps.skipRegistry &&
+    /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) &&
+    looksLikeAgentArtifact(meta);
 
-  const tasks: Record<string, () => Promise<void>> = {
-    readme: async () => {
+  const runTask = async (name: string, fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      note(name, err);
+    }
+  };
+
+  const parallelTasks: Promise<void>[] = [
+    iocPromise.then((store) => {
+      data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
+    }),
+    runTask("readme", async () => {
       data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";
-    },
-    commits: async () => {
+    }),
+    runTask("commits", async () => {
       const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
       data.commits = list ? parseCommits(list) : [];
-    },
-    tree: async () => {
+    }).then(() => {
+      if (gh.signal?.aborted) {
+        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+        return;
+      }
+      return runTask("impersonation", async () => {
+        data.impersonation = await findImpersonation(gh, meta, data.commits);
+      });
+    }),
+    runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json<Json>(`${base}/git/trees/${branch}?recursive=1`);
       data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    },
-    releases: async () => {
+    }),
+    runTask("releases", async () => {
       const list = await gh.json<Json[]>(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
-    },
+    }),
     ...(needsStarHistory
-      ? {
-          starHistory: async () => {
+      ? [
+          runTask("starHistory", async () => {
             const weeks = await gh.json<Json[]>(`${base}/stargazers/history?per_page=30`);
             if (!weeks) throw new Error("star history unavailable");
             data.starHistory = parseStarHistory(weeks);
             data.starHistoryComplete = true;
-          },
-        }
-      : {}),
-    owner: async () => {
+          }),
+        ]
+      : []),
+    runTask("owner", async () => {
       const o = await gh.json<Json>(ownerPath);
       if (o) data.owner = parseOwner(o);
       else throw new Error("owner unavailable");
-    },
-  };
-
-  await Promise.all(
-    Object.entries(tasks).map(async ([name, fn]) => {
-      try {
-        await fn();
-      } catch (err) {
-        note(name, err);
-      }
     }),
-  );
+    ...(needsMcpRegistry
+      ? [
+          runTask("mcpRegistry", async () => {
+            data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
+          }),
+        ]
+      : []),
+  ];
 
-  try {
-    data.impersonation = await findImpersonation(gh, meta, data.commits);
-  } catch (err) {
-    note("impersonation", err);
-  }
-
-  if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
-    try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
-    } catch (err) {
-      note("mcpRegistry", err);
-    }
-  }
+  await Promise.all(parallelTasks);
   return data;
 }
