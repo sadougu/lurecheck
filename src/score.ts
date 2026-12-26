@@ -13,17 +13,22 @@ export function emptyScoreBreakdown(): ScoreBreakdown {
   };
 }
 
+/** The package claims a repository that does not know it, so that repository's good name says nothing about the package. */
+function hasUnverifiedPackageLink(evidence: Evidence[]): boolean {
+  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+}
+
 export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">): ScoreBreakdown {
   const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const unverifiedNpmLink = r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
+  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
   const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
-  const appliedTrustOffset = unverifiedNpmLink ? 0 : trustOffset;
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
   const critical = r.evidence.some((e) => e.severity === "critical");
   return {
     riskTotal,
     trustOffset,
     appliedTrustOffset,
-    ...(unverifiedNpmLink && trustOffset !== 0 ? { trustIgnoredReason: "unverified-npm-repository" as const } : {}),
+    ...(trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" as const } : {}),
     critical,
     thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
   };

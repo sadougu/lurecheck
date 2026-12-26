@@ -109,7 +109,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 claude --plugin-dir ./plugin
 ```
 
-훅은 `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, 전역 `npm`/`pnpm`/`yarn`/`bun` 설치, GitHub 직접 지정 npm 설치(`npm install github:owner/repo`), `uvx`/`pip` `git+` URL, GitHub `curl`/`wget` 다운로드, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…`, 중첩 `sh -c` / `bash -lc` 명령을 자동 검사합니다.
+훅은 `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, 전역 `npm`/`pnpm`/`yarn`/`bun` 설치, GitHub 직접 지정 npm 설치(`npm install github:owner/repo`), PyPI 도구(`uvx`, `uv tool`, `pipx`), `uvx`/`pip` `git+` URL, GitHub `curl`/`wget` 다운로드, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…`, 중첩 `sh -c` / `bash -lc` 명령을 자동 검사합니다.
 
 | 판정 | 훅 동작 |
 |---|---|
@@ -128,7 +128,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
 제공 도구:
-- `check_repo` — GitHub 저장소, URL 또는 `npm:<package>` 검사
+- `check_repo` — GitHub 저장소, URL, `npm:<package>` 또는 `pypi:<package>` 검사
 - `check_install_command` — 셸 명령이 설치하려는 모든 저장소/패키지 추출 및 검사
 - `rank_candidates` — 최대 8개 후보를 병렬 검사하여 신뢰도 순으로 정렬
 - `scan_local_config` — 로컬 MCP 설정과 설치된 skill 디렉터리를 비밀 값 노출 없이 점검
@@ -153,7 +153,7 @@ lurecheck mcp                       # stdio 기반 MCP 서버 실행
 lurecheck update-ioc                # 공개 악성 저장소 목록 갱신
 ```
 
-**지원 대상:** `owner/repo`, 모든 GitHub URL(`codeload.github.com` 포함), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, 또는 npm 패키지명.
+**지원 대상:** `owner/repo`, 모든 GitHub URL(`codeload.github.com` 포함), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>`, 또는 npm 패키지명.
 
 ※ CLI `--lang` 출력 언어는 현재 `en`과 `zh`를 지원합니다. stdout이 터미널이 아니면 자동으로 JSON을 출력합니다.
 
@@ -173,7 +173,7 @@ lurecheck update-ioc                # 공개 악성 저장소 목록 갱신
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 인증 (시간당 60 → 5,000회) |
 | `LURECHECK_LANG` | 시스템 로캘 (`en` / `zh`) | CLI 및 훅 출력 언어 |
-| `LURECHECK_ALLOW` | *(없음)* | 쉼표로 구분한 대상 (`owner/repo`, GitHub URL 또는 npm 패키지). 휴리스틱 `high` 차단을 해제 (`known-malicious`에는 적용 안 됨) |
+| `LURECHECK_ALLOW` | *(없음)* | 쉼표로 구분한 대상 (`owner/repo`, GitHub URL, npm 패키지 또는 `pypi:<package>`). 휴리스틱 `high` 차단을 해제 (`known-malicious`에는 적용 안 됨) |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` 설정 시 휴리스틱 `high`에서 차단 대신 사용자 확인 (`known-malicious`에는 적용 안 됨) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 타임아웃(ms) |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP 및 IOC 응답 캐시 디렉터리 |

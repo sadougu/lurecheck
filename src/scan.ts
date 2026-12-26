@@ -268,11 +268,11 @@ function inferAgentFromPath(filePath: string): string {
 // ---- Target normalization & deduplication ----------------------------------
 
 export function targetKey(t: Target): string {
-  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 
 export function targetLabel(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 
 function sanitizeTarget(t: Target): Target {
@@ -281,7 +281,7 @@ function sanitizeTarget(t: Target): Target {
     const clean = `${t.ref.owner}/${t.ref.repo}`;
     return { kind: "github", ref: t.ref, raw: clean };
   }
-  return { kind: "npm", name: t.name, raw: `npm:${t.name}` };
+  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
 }
 
 function dedupeTargetList(targets: Target[]): Target[] {
@@ -329,11 +329,9 @@ function pickSafeServerSpec(raw: unknown): SafeServerSpec | null {
   return spec.command || spec.url ? spec : null;
 }
 
-/** Launchers that fetch what they run from a place lurecheck has no check for (PyPI, container registries). */
+/** Launchers that fetch what they run from a place lurecheck has no check for (container registries, .NET tools). */
 const UNSUPPORTED_LAUNCHERS: Record<string, RegExp> = {
-  uvx: /^/,
-  uv: /^(tool|--with|--from)\b/,
-  pipx: /^(run|install)$/,
+  uv: /^--with\b/, // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/,
@@ -666,6 +664,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
           target: targetLabel(t),
           repo: res.repo,
           ...(res.npmPackage ? { npmPackage: res.npmPackage } : {}),
+          ...(res.pypiPackage ? { pypiPackage: res.pypiPackage } : {}),
           verdict: res.verdict,
           score: res.score,
           result: res,

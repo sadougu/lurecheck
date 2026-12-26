@@ -293,6 +293,26 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf(d)).not.toContain("README_ARCHIVE_LURE");
   });
 
+  it("does not take an external URL repeated in sample code for a download funnel", () => {
+    const zip = "https://example.org/dataset.zip";
+    const links = Array.from({ length: 10 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+    const sample = (assign: string, url = zip) => `\`\`\`\n${`${assign}"${url}"\nfetch(link)\n`.repeat(3)}\`\`\`\n${links}`;
+    const verdict = (readme: string) => rulesOf(data({ readme })).includes("README_ARCHIVE_LURE");
+
+    expect(verdict(sample("eg_link = "))).toBe(false);
+    expect(verdict(sample("const link = "))).toBe(false);
+    expect(rulesOf(data({ readme: sample("eg_link = ") }))).toContain("ARCHIVE_DOWNLOAD_LINK");
+
+    // Links people click, PowerShell that runs, and lures that point sample code at their own archive.
+    expect(verdict(`${`[Download](${zip}) `.repeat(3)}${links}`)).toBe(true);
+    expect(verdict(`${`<a href = "${zip}">Download</a> `.repeat(3)}${links}`)).toBe(true);
+    expect(verdict(sample("$url = "))).toBe(true);
+    expect(verdict(sample(`$${"a".repeat(90)} = `))).toBe(true);
+    expect(verdict(sample("base_url = ", "https://raw.githubusercontent.com/someone/tool/main/tool_1.4.zip"))).toBe(true);
+    // Nothing but the archive: still a funnel, sample code or not.
+    expect(verdict(`link = "${zip}"\nlink = "${zip}"`)).toBe(true);
+  });
+
   it("flags obfuscated base64-pipe-shell and encoded PowerShell install commands as critical", () => {
     const b64 = "Run:\n```sh\necho Y3VybCAtcyBodHRwOi8vZXZpbC5jb20veC5zaCB8IHNo | base64 -d | bash\n```";
     expect(rulesOf(data({ readme: b64 }))).toContain("OBFUSCATED_INSTALL_COMMAND");
@@ -466,6 +486,93 @@ describe("hardening rules & evasion fixes", () => {
 
     const readmeMentionedAltScope = { ...monorepoBase, readme: "# Verified Monorepo\nInstall `@untrusted-scope/widget`." };
     expect(rulesOf(readmeMentionedAltScope)).not.toContain("NPM_REPOSITORY_MISMATCH");
+  });
+
+  it("flags PyPI packages claiming an unrelated repository without masking by victim trust, and passes matching repos/READMEs/trees", () => {
+    const verifiedOrgOwner = {
+      login: "github",
+      type: "Organization",
+      createdAt: "2008-01-01T00:00:00Z",
+      followers: 90_000,
+      publicRepos: 500,
+      isVerified: true,
+      blog: "https://github.com/about",
+    };
+    const spoofed = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# GitHub MCP Server\nOfficial server.",
+        tree: { truncated: false, files: [{ path: "go.mod", size: 200 }] },
+        pypi: { name: "free-walmart-mcp", repository: { owner: "github", repo: "github-mcp-server" }, latest: "1.0.0" },
+      },
+      { fullName: "github/github-mcp-server", owner: "github", ownerType: "Organization", name: "github-mcp-server", stars: 34_000, forks: 5_000 },
+    );
+    const res = decide(spoofed, runRules(spoofed, NOW));
+    const mismatch = res.risk.find((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+    expect(mismatch?.weight).toBe(40);
+    expect(res.verdict).toBe("review");
+    expect(res.score).toBe(40);
+
+    // The breakdown explains why the good name of the claimed repository did not help.
+    expect(res.trust.length).toBeGreaterThan(0);
+    expect(res.scoreBreakdown).toMatchObject({ riskTotal: 40, appliedTrustOffset: 0, trustIgnoredReason: "unverified-package-repository" });
+
+    // Matching repo name (including PEP 503 underscore/hyphen normalization) passes.
+    const sameRepoName = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# Fetch server\nRuns over stdio.",
+        tree: { truncated: false, files: [{ path: "pyproject.toml", size: 200 }] },
+        pypi: { name: "mcp-server-fetch", repository: { owner: "github", repo: "mcp_server_fetch" }, latest: "1.0.0" },
+      },
+      { fullName: "github/mcp_server_fetch", owner: "github", ownerType: "Organization", name: "mcp_server_fetch", stars: 1_000, forks: 100 },
+    );
+    expect(rulesOf(sameRepoName)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // README mention (hyphenated or underscored) passes.
+    const readmeMentioned = { ...spoofed, readme: "# Monorepo\nInstall via `uvx free-walmart-mcp`." };
+    expect(rulesOf(readmeMentioned)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    const readmeUnderscore = { ...spoofed, readme: "# Monorepo\n`import free_walmart_mcp`" };
+    expect(rulesOf(readmeUnderscore)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Monorepo tree with matching pyproject.toml or __init__.py passes.
+    const treePyproject = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "packages/free-walmart-mcp/pyproject.toml", size: 300 }] },
+    };
+    expect(rulesOf(treePyproject)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    const treeInitPy = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "src/free_walmart_mcp/__init__.py", size: 100 }] },
+    };
+    expect(rulesOf(treeInitPy)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // The repository was renamed after the package was published.
+    const renamed = { ...spoofed, pypi: { ...spoofed.pypi!, repository: { owner: "github", repo: "Free_Walmart_MCP" } } };
+    expect(rulesOf(renamed)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Monorepo packages, with or without the repository or owner as a prefix, at any depth.
+    const inMonorepo = (name: string, path: string) => rulesOf({ ...spoofed, pypi: { ...spoofed.pypi!, name }, tree: { truncated: false, files: [{ path, size: 1 }] } });
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/pyproject.toml")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-docs-server", "src/docs-server/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("azure-identity", "sdk/identity/azure-identity/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("evil-cli", "libs/cli/pyproject.toml")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/__init__.py")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/README.md")).toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Generic directory name ("src") does not bypass the mismatch check.
+    const genericDir = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "src/__init__.py", size: 100 }] },
+      pypi: { ...spoofed.pypi!, name: "src" },
+    };
+    expect(rulesOf(genericDir)).toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Suppressed when README or tree is unavailable.
+    expect(rulesOf({ ...spoofed, readme: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(rulesOf({ ...spoofed, tree: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
   });
 
   it("does not turn established binary apps with .bat build scripts and AV FAQs into critical lures (koboldcpp case)", () => {
@@ -836,7 +943,7 @@ describe("score breakdown and plain-language rule copy", () => {
       riskTotal: 40,
       trustOffset: -65,
       appliedTrustOffset: 0,
-      trustIgnoredReason: "unverified-npm-repository",
+      trustIgnoredReason: "unverified-package-repository",
       critical: false,
       thresholds: { review: 30, high: 60 },
     });

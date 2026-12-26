@@ -1,15 +1,17 @@
 import {
+  PYPI_NAME_RE,
   deriveScoreBreakdown,
   formatCollectorName,
   githubRefFromString,
   githubShortRefFromString,
   localizeCheckError,
+  normalizePypiName,
   parseLang,
   parseTarget,
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-5RUIBREE.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -75,6 +77,68 @@ var COMMON_NPM = /* @__PURE__ */ new Set([
   "giget",
   "skills",
   "lurecheck"
+]);
+var COMMON_PYPI = /* @__PURE__ */ new Set([
+  "pytest",
+  "ruff",
+  "black",
+  "mypy",
+  "flake8",
+  "pylint",
+  "isort",
+  "pyright",
+  "basedpyright",
+  "bandit",
+  "pre-commit",
+  "tox",
+  "nox",
+  "coverage",
+  "pip",
+  "setuptools",
+  "wheel",
+  "build",
+  "twine",
+  "virtualenv",
+  "pipenv",
+  "poetry",
+  "pdm",
+  "hatch",
+  "flit",
+  "uv",
+  "pipx",
+  "ipython",
+  "jupyter",
+  "jupyterlab",
+  "notebook",
+  "httpie",
+  "cookiecutter",
+  "mkdocs",
+  "sphinx",
+  "ansible",
+  "awscli",
+  "alembic",
+  "uvicorn",
+  "gunicorn",
+  "celery",
+  "flask",
+  "django",
+  "fastapi",
+  "requests",
+  "httpx",
+  "numpy",
+  "pandas",
+  "scipy",
+  "pydantic",
+  "rich",
+  "click",
+  "typer",
+  "pyyaml",
+  "cryptography",
+  "boto3",
+  "sqlalchemy",
+  "psycopg2",
+  "psycopg2-binary",
+  "redis"
 ]);
 var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "git",
@@ -319,6 +383,109 @@ function packageTarget(spec, out, opts) {
   if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) return;
   out.push({ kind: "npm", name, raw: spec });
 }
+var PIP_VALUE_FLAGS = words(
+  "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
+);
+var UV_TOOL_VALUE_FLAGS = words(
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
+);
+var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
+function parsePypiSpec(spec) {
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed.startsWith("-") || isLocalPath(trimmed)) return null;
+  if (/:\/\//.test(trimmed) || /^git\+/i.test(trimmed)) return null;
+  if (/\.(whl|zip|egg|tar\.gz|tar\.bz2|tgz)$/i.test(trimmed) || /[\\/]/.test(trimmed)) return null;
+  const head = trimmed.split(";")[0].trim().replace(/\[[^\]]*\]$/, "").replace(/(?:\[[^\]]*\])?\s*(?:===?|!=|~=|<=?|>=?|@).*$/, "").trim();
+  if (!PYPI_NAME_RE.test(head)) return null;
+  return normalizePypiName(head);
+}
+function pypiTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromString(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = parsePypiSpec(spec);
+  if (!name) return;
+  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  out.push({ kind: "pypi", name, raw: spec });
+}
+function splitWithSpecs(val) {
+  return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
+}
+function extractUvTool(args, out, opts) {
+  let hasFrom = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--from") {
+      hasFrom = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (a.startsWith("--from=")) {
+      hasFrom = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (a === "--with") {
+      if (args[i + 1]) {
+        for (const s of splitWithSpecs(args[++i])) pypiTarget(s, out, opts);
+      }
+    } else if (a.startsWith("--with=")) {
+      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
+    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+}
+function extractPipInstall(args, out, opts) {
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (afterDoubleDash) {
+      pypiTarget(a, out, opts);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  }
+}
+function extractPipx(subcmd, args, out, opts) {
+  let hasSpec = false;
+  let editable = false;
+  const names = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (subcmd === "run" && a === "--spec") {
+      hasSpec = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "run" && a.startsWith("--spec=")) {
+      hasSpec = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && a === "--preinstall") {
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+      editable = true;
+    } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (!a.startsWith("-")) {
+      names.push(a);
+      if (subcmd === "run") break;
+    }
+  }
+  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
+}
 function runnerPackage(args) {
   const explicit = [];
   let i = 0;
@@ -386,11 +553,11 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
   }
   return out;
 }
-function findFirstPositional(args) {
+function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -566,6 +733,43 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
     }
   }
+  if (verb === "uvx") {
+    extractUvTool(args, out, opts);
+    return;
+  }
+  if (verb === "uv") {
+    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS);
+    if (first?.value === "tool") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS);
+      if (second?.value === "run" || second?.value === "install") {
+        extractUvTool(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "pip") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
+      if (second?.value === "install" && !opts.skipCommon) {
+        extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+  }
+  if (verb === "pip") {
+    const first = findFirstPositional(args, PIP_VALUE_FLAGS);
+    if (first?.value === "install" && !opts.skipCommon) {
+      extractPipInstall(args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+  if (verb === "pipx") {
+    const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
+    if (first?.value === "run" || first?.value === "install") {
+      extractPipx(first.value, args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
   const firstPos = findFirstPositional(args);
   const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx" ? args.slice(firstPos.index + 1) : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x") || verb === "bun" && firstPos?.value === "x" ? args.slice(firstPos.index + 1) : null;
   if (runner) {
@@ -634,7 +838,7 @@ function dedupeTargetsDetailed(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
-    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(t);
@@ -682,15 +886,17 @@ var VERDICT_LABEL = {
   "not-found": { en: "NOT FOUND", zh: "\u627E\u4E0D\u5230\u8BE5\u4ED3\u5E93\u6216\u5305" },
   error: { en: "ERROR", zh: "\u51FA\u9519" }
 };
-var QUALIFIED_NO_LURE_LABEL = {
-  en: "LOW RISK \u2014 minor signals below review threshold",
-  zh: "\u4F4E\u98CE\u9669 \u2014\u2014 \u5B58\u5728\u8F7B\u5FAE\u4FE1\u53F7\uFF08\u4F4E\u4E8E\u590D\u6838\u9608\u503C\uFF09"
+var BELOW_THRESHOLD_LABEL = {
+  weak: { en: "BELOW REVIEW THRESHOLD \u2014 weak signals only, listed below", zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u53EA\u6709\u8F83\u5F31\u7684\u4FE1\u53F7\uFF0C\u89C1\u4E0B\u6587" },
+  offset: {
+    en: "BELOW REVIEW THRESHOLD \u2014 risk signals offset by trust signals, both listed below",
+    zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u6709\u98CE\u9669\u4FE1\u53F7\uFF0C\u4F46\u88AB\u4FE1\u4EFB\u4FE1\u53F7\u62B5\u6D88\uFF0C\u89C1\u4E0B\u6587"
+  }
 };
 function verdictLabel(r, lang) {
-  if (r.verdict === "no-lure-signals" && r.evidence.length > 0) {
-    return QUALIFIED_NO_LURE_LABEL[lang];
-  }
-  return VERDICT_LABEL[r.verdict][lang];
+  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
+  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
 var COLORS = { red: "\x1B[31m", yellow: "\x1B[33m", green: "\x1B[32m", dim: "\x1B[2m", bold: "\x1B[1m", reset: "\x1B[0m" };
 function painter(enabled) {
@@ -731,15 +937,19 @@ function formatScoreBreakdownLine(b, lang) {
   if (b.critical) {
     return lang === "zh" ? `\u8BC4\u5206\uFF1A\u547D\u4E2D\u51B3\u5B9A\u6027\u89C4\u5219\uFF08100/100\uFF09\xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}` : `Score: decisive rule triggered (100/100) \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
   }
-  if (b.trustIgnoredReason === "unverified-npm-repository") {
-    return lang === "zh" ? `\u8BC4\u5206\uFF1A\u98CE\u9669 +${b.riskTotal}\uFF0C\u4FE1\u4EFB 0\uFF08\u5DF2\u5FFD\u7565 ${b.trustOffset}\uFF09\xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}` : `Score: +${b.riskTotal} risk, 0 trust (${b.trustOffset} ignored) \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
+  const capped = b.riskTotal + b.appliedTrustOffset > 99;
+  if (lang === "zh") {
+    const trust2 = b.trustIgnoredReason ? `0\uFF08\u5DF2\u5FFD\u7565 ${b.trustOffset}\uFF09` : `${b.appliedTrustOffset}`;
+    return `\u8BC4\u5206\uFF1A\u98CE\u9669 +${b.riskTotal}\uFF0C\u4FE1\u4EFB ${trust2}${capped ? "\uFF0C\u6700\u9AD8\u8BA1 99" : ""} \xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}`;
   }
-  return lang === "zh" ? `\u8BC4\u5206\uFF1A\u98CE\u9669 +${b.riskTotal}\uFF0C\u4FE1\u4EFB ${b.appliedTrustOffset} \xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}` : `Score: +${b.riskTotal} risk, ${b.appliedTrustOffset} trust \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
+  const trust = b.trustIgnoredReason ? `0 trust (${b.trustOffset} ignored)` : `${b.appliedTrustOffset} trust`;
+  return `Score: +${b.riskTotal} risk, ${trust}${capped ? ", capped at 99" : ""} \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
 }
 function resultSubject(r) {
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : void 0;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  if (npmPackage) return repo ? `${npmPackage} \u2192 ${repo}` : npmPackage;
+  if (cleanPkg) return repo ? `${cleanPkg} \u2192 ${repo}` : cleanPkg;
   return repo ?? sanitizeInlineText(r.target);
 }
 function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
@@ -770,9 +980,10 @@ function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
   const noRepoLabel = lang === "zh" ? "\u672A\u627E\u5230\u5173\u8054\u4ED3\u5E93" : "no repository found";
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : void 0;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = npmPackage ? `${npmPackage} \u2192 ${repo ?? noRepoLabel}` : repo ?? sanitizeInlineText(r.target);
+  const subject = cleanPkg ? `${cleanPkg} \u2192 ${repo ?? noRepoLabel}` : repo ?? sanitizeInlineText(r.target);
   lines.push(`${paint("bold", "lurecheck")} \xB7 ${subject}`);
   const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `\u98CE\u9669\u5206 ${r.score}/100` : `score ${r.score}/100`;
@@ -785,13 +996,13 @@ function formatResult(r, lang, color = false) {
   const localizedError = localizeCheckError(r, lang);
   if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));
   lines.push("");
-  const trustIgnored = breakdown.trustIgnoredReason === "unverified-npm-repository" || r.trust.length > 0 && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
+  const trustIgnored = breakdown.trustIgnoredReason !== void 0;
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
     if (r.evidence.length) lines.push("");
     for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
     if (trustIgnored) {
-      const note = lang === "zh" ? "  \u8BF4\u660E\uFF1A\u7531\u4E8E\u8BE5 npm \u5305\u58F0\u79F0\u7684\u4ED3\u5E93\u94FE\u63A5\u672A\u7ECF\u9A8C\u8BC1\uFF0C\u4EE5\u4E0A\u4FE1\u4EFB\u4FE1\u53F7\u5DF2\u5FFD\u7565\uFF08\u5B9E\u9645\u62B5\u6263 0\uFF09\u3002" : "  Note: Trust offset ignored (0 applied) because the npm package's repository link is unverified.";
+      const note = lang === "zh" ? "  \u8BF4\u660E\uFF1A\u8BE5\u5305\u58F0\u79F0\u7684\u4ED3\u5E93\u672A\u7ECF\u9A8C\u8BC1\uFF0C\u6240\u4EE5\u4EE5\u4E0A\u4FE1\u4EFB\u4FE1\u53F7\u4E0D\u8BA1\u5165\u8BC4\u5206\u3002" : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
       lines.push(paint("dim", note));
     }
   }
@@ -839,7 +1050,7 @@ function formatResult(r, lang, color = false) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));
   }
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",
@@ -862,7 +1073,7 @@ function skipReasonLabel(reason, lang) {
     case "local-only":
       return lang === "zh" ? "\u4EC5\u672C\u5730\u547D\u4EE4/\u76EE\u5F55\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh" ? "PyPI \u5305\u6216\u5BB9\u5668\u955C\u50CF\uFF0C\u6682\u4E0D\u652F\u6301\u68C0\u67E5\uFF08\u672A\u68C0\u67E5\uFF09" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "\u5BB9\u5668\u955C\u50CF\u6216\u6682\u4E0D\u652F\u6301\u7684\u542F\u52A8\u65B9\u5F0F\uFF08\u672A\u68C0\u67E5\uFF09" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "\u975E GitHub \u8FDC\u7A0B\u5730\u5740\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "non-GitHub remote URL (skipped)";
     case "no-targets":
@@ -922,7 +1133,8 @@ function formatScanReport(report, lang, color = false) {
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
       if (r.verdict === "incomplete" || r.verdict === "error") {
-        if (r.error) lines.push(paint("dim", `      ${sanitizeInlineText(r.error, 300)}`));
+        const error = localizeCheckError(r, lang);
+        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
       }
     }
     for (const sk of src.skipped) {

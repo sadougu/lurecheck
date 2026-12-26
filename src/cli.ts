@@ -2,10 +2,10 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
-  cliMissingLangError,
+  cliInvalidScopeError,
+  cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
-  cliUnsupportedLangError,
   parseLang,
 } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
@@ -96,16 +96,12 @@ async function cmdCheck(flags: Flags): Promise<number> {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      flags.langError.kind === "missing"
-        ? cliMissingLangError(lang)
-        : cliUnsupportedLangError(flags.langError.value, lang),
-    );
+    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError(unknown, lang));
+    console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
   }
   if (flags.positional.length === 0) {
@@ -134,21 +130,17 @@ async function cmdScan(flags: Flags): Promise<number> {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      flags.langError.kind === "missing"
-        ? cliMissingLangError(lang)
-        : cliUnsupportedLangError(flags.langError.value, lang),
-    );
+    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
-    console.error(`lurecheck scan: unknown option(s): ${flags.unknown.join(", ")}`);
+    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
   }
   let scope: ScanScope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
-      console.error(`lurecheck scan: invalid --scope "${flags.scope}" (expected user, project, or all)`);
+      console.error(cliInvalidScopeError(flags.scope, lang));
       return 1;
     }
     scope = flags.scope as ScanScope;

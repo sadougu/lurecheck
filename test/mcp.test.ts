@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Checker } from "../src/check.js";
 import { compareCandidates, createServer, serializeResult } from "../src/mcp.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
-import { isDomainNamespace, lookupMcpRegistry, lookupNpm } from "../src/sources/registries.js";
+import { isDomainNamespace, lookupMcpRegistry, lookupNpm, lookupPypi } from "../src/sources/registries.js";
 import type { CheckResult } from "../src/types.js";
 
 function makeResult(over: Partial<CheckResult>): CheckResult {
@@ -276,6 +276,79 @@ describe("registries", () => {
     expect(isDomainNamespace("com.acme/mcp")).toBe(true);
     expect(isDomainNamespace("io.github.acme/mcp")).toBe(false);
     expect(isDomainNamespace("ai.smithery/mcp")).toBe(false);
+  });
+
+  it("looks up PyPI packages, prioritizes project_urls source keys over homepage, and returns null on 404", async () => {
+    const urls: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      urls.push(url);
+      if (url === "https://pypi.org/pypi/mcp-server-fetch/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "mcp-server-fetch",
+              version: "0.6.2",
+              home_page: "https://modelcontextprotocol.io",
+              project_urls: {
+                Homepage: "https://modelcontextprotocol.io",
+                Repository: "https://github.com/modelcontextprotocol/servers",
+                Issues: "https://github.com/modelcontextprotocol/servers/issues",
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://pypi.org/pypi/homepage-only-py/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "homepage-only-py",
+              version: "1.0.0",
+              home_page: "https://github.com/acme/homepage-only-py",
+              project_urls: null,
+            },
+          }),
+        };
+      }
+      if (url === "https://pypi.org/pypi/no-github-py/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "no-github-py",
+              version: "0.2.0",
+              home_page: "https://example.com/no-github-py",
+              project_urls: { Docs: "https://docs.example.com/no-github-py" },
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+    };
+
+    const http = new Http({ transport, cacheDir: null });
+    expect(await lookupPypi(http, "MCP_Server.Fetch")).toEqual({
+      name: "mcp-server-fetch",
+      repository: { owner: "modelcontextprotocol", repo: "servers" },
+      latest: "0.6.2",
+    });
+    expect(await lookupPypi(http, "homepage-only-py")).toEqual({
+      name: "homepage-only-py",
+      repository: { owner: "acme", repo: "homepage-only-py" },
+      latest: "1.0.0",
+    });
+    expect(await lookupPypi(http, "no-github-py")).toEqual({
+      name: "no-github-py",
+      repository: null,
+      latest: "0.2.0",
+    });
+    expect(await lookupPypi(http, "missing-py-pkg")).toBeNull();
+    expect(urls[0]).toBe("https://pypi.org/pypi/mcp-server-fetch/json");
   });
 });
 
@@ -971,7 +1044,7 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       });
       const emptyContent = emptyRes.content as Array<{ type: string; text: string }>;
       expect(emptyContent).toHaveLength(1);
-      expect(emptyContent[0]!.text).toContain("No GitHub repository or npm package found");
+      expect(emptyContent[0]!.text).toContain("No GitHub repository, npm package or PyPI package found");
       expect(emptyRes.structuredContent).toEqual({
         results: [],
         truncated: false,
@@ -1017,14 +1090,14 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       expect(text).toContain("acme/good — no-lure-signals (score 0)");
       expect(text).toContain("acme/blocked — incomplete: INCOMPLETE — not enough data for a verdict (missing: meta)");
       expect(text).toContain("acme/missing — not-found: NOT FOUND");
-      expect(text).toContain("not a valid target — error: Not a GitHub repository or npm package: not a valid target");
+      expect(text).toContain("not a valid target — error: Not a GitHub repository, npm package or PyPI package: not a valid target");
 
       const sc = res.structuredContent as {
         results: Array<{ target: string; verdict: string; error?: string; apiCalls: number; checkedAt: string }>;
       };
       expect(sc.results).toHaveLength(5);
       const errItem = sc.results.find((r) => r.verdict === "error");
-      expect(errItem?.error).toContain("Not a GitHub repository or npm package");
+      expect(errItem?.error).toContain("Not a GitHub repository, npm package or PyPI package");
     });
   });
 });

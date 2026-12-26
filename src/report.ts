@@ -22,16 +22,22 @@ export const VERDICT_LABEL: Record<Verdict, { en: string; zh: string }> = {
   error: { en: "ERROR", zh: "出错" },
 };
 
-export const QUALIFIED_NO_LURE_LABEL = {
-  en: "LOW RISK — minor signals below review threshold",
-  zh: "低风险 —— 存在轻微信号（低于复核阈值）",
+/**
+ * `no-lure-signals` also covers a score below the review threshold. The label then says how it got there instead of
+ * claiming that nothing was found, and does not call the repository safe: trust signals can outweigh real findings.
+ */
+const BELOW_THRESHOLD_LABEL = {
+  weak: { en: "BELOW REVIEW THRESHOLD — weak signals only, listed below", zh: "未达到核实标准 —— 只有较弱的信号，见下文" },
+  offset: {
+    en: "BELOW REVIEW THRESHOLD — risk signals offset by trust signals, both listed below",
+    zh: "未达到核实标准 —— 有风险信号，但被信任信号抵消，见下文",
+  },
 };
 
-export function verdictLabel(r: Pick<CheckResult, "verdict" | "evidence">, lang: Lang): string {
-  if (r.verdict === "no-lure-signals" && r.evidence.length > 0) {
-    return QUALIFIED_NO_LURE_LABEL[lang];
-  }
-  return VERDICT_LABEL[r.verdict][lang];
+export function verdictLabel(r: Pick<CheckResult, "verdict" | "evidence" | "trust">, lang: Lang): string {
+  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
+  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
 
 const COLORS = { red: "\x1b[31m", yellow: "\x1b[33m", green: "\x1b[32m", dim: "\x1b[2m", bold: "\x1b[1m", reset: "\x1b[0m" };
@@ -80,20 +86,21 @@ function formatScoreBreakdownLine(b: ScoreBreakdown, lang: Lang): string {
       ? `评分：命中决定性规则（100/100）· 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
       : `Score: decisive rule triggered (100/100) · thresholds: review ≥ ${review}, high ≥ ${high}`;
   }
-  if (b.trustIgnoredReason === "unverified-npm-repository") {
-    return lang === "zh"
-      ? `评分：风险 +${b.riskTotal}，信任 0（已忽略 ${b.trustOffset}）· 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
-      : `Score: +${b.riskTotal} risk, 0 trust (${b.trustOffset} ignored) · thresholds: review ≥ ${review}, high ≥ ${high}`;
+  // The score itself stops at 0 and 99.
+  const capped = b.riskTotal + b.appliedTrustOffset > 99;
+  if (lang === "zh") {
+    const trust = b.trustIgnoredReason ? `0（已忽略 ${b.trustOffset}）` : `${b.appliedTrustOffset}`;
+    return `评分：风险 +${b.riskTotal}，信任 ${trust}${capped ? "，最高计 99" : ""} · 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`;
   }
-  return lang === "zh"
-    ? `评分：风险 +${b.riskTotal}，信任 ${b.appliedTrustOffset} · 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
-    : `Score: +${b.riskTotal} risk, ${b.appliedTrustOffset} trust · thresholds: review ≥ ${review}, high ≥ ${high}`;
+  const trust = b.trustIgnoredReason ? `0 trust (${b.trustOffset} ignored)` : `${b.appliedTrustOffset} trust`;
+  return `Score: +${b.riskTotal} risk, ${trust}${capped ? ", capped at 99" : ""} · thresholds: review ≥ ${review}, high ≥ ${high}`;
 }
 
 export function resultSubject(r: CheckResult): string {
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  if (npmPackage) return repo ? `${npmPackage} → ${repo}` : npmPackage;
+  if (cleanPkg) return repo ? `${cleanPkg} → ${repo}` : cleanPkg;
   return repo ?? sanitizeInlineText(r.target);
 }
 
@@ -151,9 +158,10 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   const paint = painter(color);
   const lines: string[] = [];
   const noRepoLabel = lang === "zh" ? "未找到关联仓库" : "no repository found";
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = npmPackage ? `${npmPackage} → ${repo ?? noRepoLabel}` : (repo ?? sanitizeInlineText(r.target));
+  const subject = cleanPkg ? `${cleanPkg} → ${repo ?? noRepoLabel}` : (repo ?? sanitizeInlineText(r.target));
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
@@ -167,9 +175,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));
   lines.push("");
 
-  const trustIgnored =
-    breakdown.trustIgnoredReason === "unverified-npm-repository" ||
-    (r.trust.length > 0 && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH"));
+  const trustIgnored = breakdown.trustIgnoredReason !== undefined;
 
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
@@ -178,8 +184,8 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (trustIgnored) {
       const note =
         lang === "zh"
-          ? "  说明：由于该 npm 包声称的仓库链接未经验证，以上信任信号已忽略（实际抵扣 0）。"
-          : "  Note: Trust offset ignored (0 applied) because the npm package's repository link is unverified.";
+          ? "  说明：该包声称的仓库未经验证，所以以上信任信号不计入评分。"
+          : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
       lines.push(paint("dim", note));
     }
   }
@@ -251,7 +257,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (hint) lines.push(paint("yellow", hint));
   }
 
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",
@@ -280,7 +286,7 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
     case "local-only":
       return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh" ? "PyPI 包或容器镜像，暂不支持检查（未检查）" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "容器镜像或暂不支持的启动方式（未检查）" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
     case "no-targets":
@@ -363,7 +369,8 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
       if (r.verdict === "incomplete" || r.verdict === "error") {
-        if (r.error) lines.push(paint("dim", `      ${sanitizeInlineText(r.error, 300)}`));
+        const error = localizeCheckError(r, lang);
+        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
       }
     }
 

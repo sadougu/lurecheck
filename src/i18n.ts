@@ -23,6 +23,8 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   impersonation: { en: "impersonation check", zh: "仿冒检测" },
   mcpRegistry: { en: "MCP Registry", zh: "官方 MCP Registry" },
   npm: { en: "npm registry", zh: "npm 仓库" },
+  pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
+  ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },
   timeout: { en: "timed-out checks", zh: "超时未完成的检查" },
 };
@@ -75,7 +77,7 @@ export const RUN_ANYWAY_LABELS: Record<string, Localized> = {
   },
   "archive-password": {
     en: "providing a password to unlock a downloaded archive",
-    zh: "提供解压密码以绕过安全扫描",
+    zh: "提供密码来解压下载的压缩包",
   },
   "double-click-exe": {
     en: "double-clicking a downloaded executable or script",
@@ -90,86 +92,54 @@ export function formatPatternList(ids: string[], labels: Record<string, Localize
 
 // ---- CheckResult localized errors -----------------------------------------
 
+export type Ecosystem = "npm" | "PyPI";
+
 export function localizedInvalidTargetError(raw: string): Localized {
   return {
-    en: `Not a GitHub repository or npm package: ${raw}`,
-    zh: `不是有效的 GitHub 仓库或 npm 包：${raw}`,
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
+    zh: `不是有效的 GitHub 仓库、npm 包或 PyPI 包：${raw}`,
   };
 }
 
-export function localizedNpmLookupError(pkgName: string, reason: FailureReason, status?: number): Localized {
+export function localizedLookupError(ecosystem: Ecosystem, name: string, reason: FailureReason, status?: number): Localized {
   switch (reason) {
     case "timeout":
       return {
-        en: `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`,
-        zh: `查询 npm 包 "${pkgName}" 超时。请检查网络连接后重试。`,
+        en: `Timed out while looking up ${ecosystem} package "${name}". Check your network connection and retry.`,
+        zh: `查询 ${ecosystem} 包 "${name}" 超时。请检查网络连接后重试。`,
       };
     case "server-error":
       return {
-        en: `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`,
-        zh: `查询 npm 包 "${pkgName}" 时，npm 仓库返回了 HTTP ${status ?? "5xx"} 错误。请稍后重试。`,
+        en: `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${name}". Wait a moment and retry.`,
+        zh: `查询 ${ecosystem} 包 "${name}" 时，${ecosystem} 服务器返回了 HTTP ${status ?? "5xx"} 错误。请稍后重试。`,
       };
     case "rate-limit":
       return {
-        en: `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`,
-        zh: `查询 npm 包 "${pkgName}" 时触发了 npm 仓库限流。请稍后重试。`,
+        en: `${ecosystem} registry rate-limited the lookup for "${name}". Wait a moment and retry.`,
+        zh: `查询 ${ecosystem} 包 "${name}" 时触发了限流。请稍后重试。`,
       };
     default:
       return {
-        en: `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`,
-        zh: `查询 npm 包 "${pkgName}" 时发生网络错误。请检查网络连接或代理设置后重试。`,
+        en: `Network error while looking up ${ecosystem} package "${name}". Check your internet connection or proxy settings and retry.`,
+        zh: `查询 ${ecosystem} 包 "${name}" 时发生网络错误。请检查网络连接或代理设置后重试。`,
       };
   }
 }
 
-export function localizedNpmNotFoundError(): Localized {
+export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
+  return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
+}
+
+export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
   return {
-    en: "npm package not found",
-    zh: "未找到该 npm 包",
+    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
+    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
   };
 }
 
-export function localizedNpmNoRepoError(): Localized {
-  return {
-    en: "The npm package does not name a GitHub repository, so its source cannot be checked.",
-    zh: "该 npm 包未声明关联的 GitHub 仓库，因此无法检查其源码来源。",
-  };
-}
-
-/**
- * Returns a localized error string for a CheckResult.
- * Prefers `r.errorLocalized`, and falls back to translating known English error patterns
- * for synthetic or serialized CheckResults that only carry `r.error`.
- */
+/** The error of a result in the reader's language. */
 export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
-  if (r.errorLocalized) return r.errorLocalized[lang];
-  if (!r.error) return undefined;
-  if (lang === "en") return r.error;
-
-  const raw = r.error;
-  if (raw === "npm package not found") return localizedNpmNotFoundError().zh;
-  if (raw === "The npm package does not name a GitHub repository, so its source cannot be checked.") {
-    return localizedNpmNoRepoError().zh;
-  }
-  const notTarget = raw.match(/^Not a GitHub repository or npm package: (.+)$/);
-  if (notTarget) return localizedInvalidTargetError(notTarget[1]!).zh;
-
-  const npmTimeout = raw.match(/^Timed out while looking up npm package "([^"]+)"/);
-  if (npmTimeout) return localizedNpmLookupError(npmTimeout[1]!, "timeout").zh;
-
-  const npmServer = raw.match(/^npm registry returned HTTP (\d+|5xx) while looking up "([^"]+)"/);
-  if (npmServer) {
-    const status = /^\d+$/.test(npmServer[1]!) ? Number(npmServer[1]) : undefined;
-    return localizedNpmLookupError(npmServer[2]!, "server-error", status).zh;
-  }
-
-  const npmRate = raw.match(/^npm registry rate-limited the lookup for "([^"]+)"/);
-  if (npmRate) return localizedNpmLookupError(npmRate[1]!, "rate-limit").zh;
-
-  const npmNet = raw.match(/^Network error while looking up npm package "([^"]+)"/);
-  if (npmNet) return localizedNpmLookupError(npmNet[1]!, "network").zh;
-
-  return raw;
+  return r.errorLocalized?.[lang] ?? r.error;
 }
 
 // ---- CLI help & usage errors ----------------------------------------------
@@ -180,7 +150,7 @@ export function cliHelpText(version: string, lang: Lang): string {
 
 用法
   lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名> 或裸 npm 包名
+      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
@@ -195,7 +165,7 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -207,10 +177,10 @@ Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk ·
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
 }
 
-export function cliUnknownOptionsError(unknown: string[], lang: Lang): string {
+export function cliUnknownOptionsError(command: string, unknown: string[], lang: Lang): string {
   return lang === "zh"
-    ? `lurecheck check: 未知选项：${unknown.join(", ")}`
-    : `lurecheck check: unknown option(s): ${unknown.join(", ")}`;
+    ? `lurecheck ${command}: 未知选项：${unknown.join(", ")}`
+    : `lurecheck ${command}: unknown option(s): ${unknown.join(", ")}`;
 }
 
 export function cliMissingTargetError(lang: Lang): string {
@@ -219,14 +189,20 @@ export function cliMissingTargetError(lang: Lang): string {
     : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
 
-export function cliMissingLangError(lang: Lang): string {
+export function cliInvalidScopeError(value: string, lang: Lang): string {
   return lang === "zh"
-    ? `lurecheck check: --lang 需要指定语言参数（支持的语言：${SUPPORTED_LANGS.join("、")}）。`
-    : `lurecheck check: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+    ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
+    : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
 }
 
-export function cliUnsupportedLangError(value: string, lang: Lang): string {
+/** `value` is null when `--lang` came without one. */
+export function cliLangError(command: string, value: string | null, lang: Lang): string {
+  if (value === null) {
+    return lang === "zh"
+      ? `lurecheck ${command}: --lang 需要指定语言（支持：${SUPPORTED_LANGS.join("、")}）。`
+      : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+  }
   return lang === "zh"
-    ? `lurecheck check: 不支持的语言 "${value}"（支持的语言：${SUPPORTED_LANGS.join("、")}）。`
-    : `lurecheck check: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+    ? `lurecheck ${command}: 不支持的语言 "${value}"（支持：${SUPPORTED_LANGS.join("、")}）。`
+    : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
 }

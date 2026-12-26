@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-CQCGZOYU.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -14,10 +14,10 @@ import {
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliHelpText,
-  cliMissingLangError,
+  cliInvalidScopeError,
+  cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
-  cliUnsupportedLangError,
   defaultCacheDir,
   githubRefFromString,
   mapLimited,
@@ -25,7 +25,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-5RUIBREE.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -414,17 +414,17 @@ function inferAgentFromPath(filePath) {
   return "MCP Config";
 }
 function targetKey(t) {
-  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 function sanitizeTarget(t) {
   if (t.kind === "github") {
     const clean = `${t.ref.owner}/${t.ref.repo}`;
     return { kind: "github", ref: t.ref, raw: clean };
   }
-  return { kind: "npm", name: t.name, raw: `npm:${t.name}` };
+  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
 }
 function dedupeTargetList(targets) {
   const seen = /* @__PURE__ */ new Set();
@@ -458,9 +458,8 @@ function pickSafeServerSpec(raw) {
   return spec.command || spec.url ? spec : null;
 }
 var UNSUPPORTED_LAUNCHERS = {
-  uvx: /^/,
-  uv: /^(tool|--with|--from)\b/,
-  pipx: /^(run|install)$/,
+  uv: /^--with\b/,
+  // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/
@@ -729,6 +728,7 @@ async function scanLocalConfigs(checker, opts = {}) {
           target: targetLabel(t),
           repo: res.repo,
           ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
+          ...res.pypiPackage ? { pypiPackage: res.pypiPackage } : {},
           verdict: res.verdict,
           score: res.score,
           result: res
@@ -833,14 +833,12 @@ async function cmdCheck(flags) {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      flags.langError.kind === "missing" ? cliMissingLangError(lang) : cliUnsupportedLangError(flags.langError.value, lang)
-    );
+    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError(unknown, lang));
+    console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
   }
   if (flags.positional.length === 0) {
@@ -868,19 +866,17 @@ async function cmdScan(flags) {
     return 0;
   }
   if (flags.langError) {
-    console.error(
-      flags.langError.kind === "missing" ? cliMissingLangError(lang) : cliUnsupportedLangError(flags.langError.value, lang)
-    );
+    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
-    console.error(`lurecheck scan: unknown option(s): ${flags.unknown.join(", ")}`);
+    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
   }
   let scope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope)) {
-      console.error(`lurecheck scan: invalid --scope "${flags.scope}" (expected user, project, or all)`);
+      console.error(cliInvalidScopeError(flags.scope, lang));
       return 1;
     }
     scope = flags.scope;
@@ -956,11 +952,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-YWLLOC5U.mjs");
+      const { runHook } = await import("./hook-EOYQ6VJ5.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-ARKIF43M.mjs");
+      const { runMcpServer } = await import("./mcp-P7MMB3WJ.mjs");
       await runMcpServer();
       return -1;
     }

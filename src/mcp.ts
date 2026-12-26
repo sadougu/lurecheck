@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
+import { localizeCheckError } from "./i18n.js";
 import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
 import { scanLocalConfigs, ScanPathError } from "./scan.js";
@@ -82,13 +83,13 @@ const evidenceSchema = z.object({
   data: z.record(z.string(), z.unknown()).optional(),
 });
 
-const scoreBreakdownSchema = z.object({
+const scoreBreakdownSchema = z.looseObject({
   riskTotal: z.number(),
   trustOffset: z.number(),
   appliedTrustOffset: z.number(),
-  trustIgnoredReason: z.literal("unverified-npm-repository").optional(),
+  trustIgnoredReason: z.string().optional(),
   critical: z.boolean(),
-  thresholds: z.object({
+  thresholds: z.looseObject({
     review: z.number(),
     high: z.number(),
   }),
@@ -98,6 +99,7 @@ const checkResultShape = {
   target: z.string(),
   repo: z.string().nullable(),
   npmPackage: z.string().optional(),
+  pypiPackage: z.string().optional(),
   verdict: verdictSchema,
   score: z.number(),
   scoreBreakdown: scoreBreakdownSchema.optional(),
@@ -139,7 +141,7 @@ const scanReportOutputShape = {
 const MAX_COMMAND_TARGETS = 5;
 
 function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 
 const MAX_DATA_ITEMS = 10;
@@ -177,6 +179,7 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     target: sanitizeInlineText(r.target),
     repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
     ...(r.npmPackage !== undefined ? { npmPackage: sanitizeInlineText(r.npmPackage) } : {}),
+    ...(r.pypiPackage !== undefined ? { pypiPackage: sanitizeInlineText(r.pypiPackage) } : {}),
     verdict: r.verdict,
     score: r.score,
     ...(r.scoreBreakdown !== undefined ? { scoreBreakdown: r.scoreBreakdown } : {}),
@@ -185,7 +188,7 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...(r.error !== undefined ? { error: sanitizeInlineText(r.error, 300) } : {}),
+    ...(r.error !== undefined ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) } : {}),
     ...(r.failureReason !== undefined ? { failureReason: r.failureReason } : {}),
     ...(r.resetAt !== undefined ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {}),
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
@@ -217,8 +220,9 @@ function resolveLang(lang?: Lang): Lang {
 
 function formatEdgeNote(r: CheckResult, lang: Lang): string {
   const label = VERDICT_LABEL[r.verdict][lang];
-  if (r.error) {
-    const cleanErr = sanitizeInlineText(r.error, 300);
+  const error = localizeCheckError(r, lang);
+  if (error) {
+    const cleanErr = sanitizeInlineText(error, 300);
     return lang === "zh" ? `${label}（${cleanErr}）` : cleanErr;
   }
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
@@ -259,7 +263,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
         GUIDANCE,
       inputSchema: {
-        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: checkResultShape,
@@ -280,8 +284,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     {
       title: "Check what a shell command would install",
       description:
-        "Finds every GitHub repo or npm package that a shell command would clone, download or install " +
-        "(git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) " +
+        "Finds every GitHub repo, npm package or PyPI package that a shell command would clone, download or install " +
+        "(git clone, gh repo clone, npx, npm -g, uvx/uv/pip/pipx, curl/wget downloads, claude mcp add, brew tap) " +
         "and checks each one. " +
         GUIDANCE,
       inputSchema: {
@@ -299,8 +303,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       if (targets.length === 0) {
         const emptyText =
           activeLang === "zh"
-            ? "未在该命令中发现 GitHub 仓库或 npm 包。"
-            : "No GitHub repository or npm package found in this command.";
+            ? "未在该命令中发现 GitHub 仓库、npm 包或 PyPI 包。"
+            : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
           structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] },
