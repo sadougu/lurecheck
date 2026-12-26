@@ -2,8 +2,9 @@ import {
   githubRefFromString,
   parseTarget,
   refFromMatch,
-  refKey
-} from "./chunk-UAR4TOPB.mjs";
+  refKey,
+  sanitizeInlineText
+} from "./chunk-EJUCMQON.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -619,7 +620,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
 }
-function dedupeTargets(out, limit) {
+function dedupeTargetsDetailed(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -628,17 +629,31 @@ function dedupeTargets(out, limit) {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets
+  };
 }
-function extractTargets(command, opts = {}) {
+function extractTargetsDetailed(command, opts = {}) {
   const out = [];
   analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
 }
-function extractTargetsFromArgv(argv, opts = {}) {
+function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
   analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+function extractTargets(command, opts = {}) {
+  return extractTargetsDetailed(command, opts).targets;
+}
+function extractTargetsFromArgv(argv, opts = {}) {
+  return extractTargetsFromArgvDetailed(argv, opts).targets;
 }
 
 // src/report.ts
@@ -667,11 +682,15 @@ function verdictColor(v) {
 }
 function evidenceLine(e, lang, paint) {
   const mark = e.severity === "critical" ? paint("red", "\u2716") : e.severity === "trust" ? paint("green", "\u2713") : paint("yellow", "!");
-  return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
+  const title = sanitizeInlineText(e.title[lang], 240);
+  const detail = sanitizeInlineText(e.detail[lang], 600);
+  return [`  ${mark} ${title}`, paint("dim", `    ${detail}`)];
 }
 function resultSubject(r) {
-  if (r.npmPackage) return r.repo ? `${r.npmPackage} \u2192 ${r.repo}` : r.npmPackage;
-  return r.repo ?? r.target;
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  if (npmPackage) return repo ? `${npmPackage} \u2192 ${repo}` : npmPackage;
+  return repo ?? sanitizeInlineText(r.target);
 }
 function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
   switch (reason) {
@@ -700,13 +719,15 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
-  const subject = r.npmPackage ? `${r.npmPackage} \u2192 ${r.repo ?? "?"}` : r.repo ?? r.target;
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  const subject = npmPackage ? `${npmPackage} \u2192 ${repo ?? "?"}` : repo ?? sanitizeInlineText(r.target);
   lines.push(`${paint("bold", "lurecheck")} \xB7 ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `\u98CE\u9669\u5206 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${r.error}`));
+  if (r.error) lines.push(paint("dim", `  ${sanitizeInlineText(r.error, 300)}`));
   lines.push("");
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
@@ -715,16 +736,31 @@ function formatResult(r, lang, color = false) {
   }
   if (r.evidence.length || r.trust.length) lines.push("");
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
+    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missing}` : `missing: ${missing}`;
     lines.push(
       paint("dim", lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`)
     );
   }
   const isStale = Boolean(r.stale || r.coverage.stale);
   if (isStale) {
-    const ts = r.coverage.staleFetchedAt;
+    const ts = r.coverage.staleFetchedAt ? sanitizeInlineText(r.coverage.staleFetchedAt, 80) : void 0;
     const staleMsg = ts ? lang === "zh" ? `\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF08\u6293\u53D6\u4E8E ${ts}\uFF09\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002` : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.` : lang === "zh" ? "\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002" : "Served from stale cache because a live request failed; results may be outdated.";
     lines.push(paint("yellow", staleMsg));
+  }
+  if (r.verdict !== "error") {
+    if (r.coverage.missing.includes("ioc")) {
+      lines.push(
+        paint(
+          "yellow",
+          lang === "zh" ? "\u672A\u80FD\u52A0\u8F7D\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\uFF1B\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u5237\u65B0\u3002" : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it."
+        )
+      );
+    } else if (r.coverage.iocStale) {
+      const iocTs = r.coverage.iocStaleFetchedAt;
+      const iocStaleMsg = iocTs ? lang === "zh" ? `\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF08\u7F13\u5B58\u4E8E ${iocTs}\uFF09\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C \`lurecheck update-ioc\` \u66F4\u65B0\u3002` : `Known-malicious IOC list is stale (cached ${iocTs}) because refresh failed; run \`lurecheck update-ioc\` when online.` : lang === "zh" ? "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u66F4\u65B0\u3002" : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
+      lines.push(paint("yellow", iocStaleMsg));
+    }
   }
   const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
   if (isTokenInvalid) {
@@ -736,7 +772,8 @@ function formatResult(r, lang, color = false) {
     );
   }
   const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : void 0);
-  const resetAt = r.resetAt ?? r.coverage.resetAt;
+  const rawResetAt = r.resetAt ?? r.coverage.resetAt;
+  const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
   if (reason) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));
@@ -807,18 +844,18 @@ function formatScanReport(report, lang, color = false) {
       const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
       const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
-      lines.push(`  \u2022 ${paint("bold", entry.name)} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`);
+      lines.push(`  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`);
       for (const e of r.evidence.slice(0, 3)) {
         const mark = e.severity === "critical" ? paint("red", "\u2716") : paint("yellow", "!");
-        lines.push(`      ${mark} ${e.title[lang]}`);
+        lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
       if (r.verdict === "incomplete" || r.verdict === "error") {
-        if (r.error) lines.push(paint("dim", `      ${r.error}`));
+        if (r.error) lines.push(paint("dim", `      ${sanitizeInlineText(r.error, 300)}`));
       }
     }
     for (const sk of src.skipped) {
       const kindTag = sk.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
-      lines.push(paint("dim", `  \xB7 ${sk.name} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
+      lines.push(paint("dim", `  \xB7 ${sanitizeInlineText(sk.name)} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
     }
   }
   const rateLimitedEntry = report.results.find(
@@ -832,7 +869,8 @@ function formatScanReport(report, lang, color = false) {
     );
   }
   if (rateLimitedEntry) {
-    const resetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
+    const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
+    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
     const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
     if (hint) warnings.push(hint);
   }
@@ -853,6 +891,8 @@ function formatScanReport(report, lang, color = false) {
 }
 
 export {
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   extractTargets,
   extractTargetsFromArgv,
   detectLang,

@@ -182,4 +182,24 @@ describe("cli", () => {
     expect(await main(["check", "--scope", "user", "owner/repo"])).toBe(1);
     expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
   });
+
+  it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+    try {
+      const code = await main(["update-ioc"]);
+      expect(code).toBe(1);
+      expect(err).toHaveBeenCalledWith(expect.stringContaining("HTTP 503"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC entries: 0"));
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -113,7 +113,8 @@ The hook automatically inspects `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm
 
 | Verdict | Hook behavior |
 |---|---|
-| `known-malicious`, `high` | Denies the command and explains why (set `LURECHECK_HIGH_ACTION=ask` to prompt instead) |
+| `known-malicious` | Always denies the command and explains why (cannot be bypassed with `LURECHECK_ALLOW` or `LURECHECK_HIGH_ACTION`) |
+| `high` | Denies the command and explains why (set `LURECHECK_ALLOW=<target>` to allow specific targets, or `LURECHECK_HIGH_ACTION=ask` to prompt instead) |
 | `review` | Prompts you to confirm and displays the triggered signals |
 | `incomplete` | Lets the command through and adds context explaining the check could not finish |
 | `no-lure-signals`, `not-found` | Stays silent |
@@ -172,7 +173,8 @@ Output automatically switches to JSON when stdout is not a TTY.
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API authentication (60 → 5,000 req/hr) |
 | `LURECHECK_LANG` | System locale (`en` / `zh`) | Output language for CLI and hook messages |
-| `LURECHECK_HIGH_ACTION` | `deny` | Set to `ask` to prompt instead of blocking on `high` |
+| `LURECHECK_ALLOW` | *(none)* | Comma-separated list of targets (`owner/repo`, GitHub URL, or npm package) to bypass heuristic `high` hook blocks (never bypasses `known-malicious`) |
+| `LURECHECK_HIGH_ACTION` | `deny` | Set to `ask` to prompt instead of blocking on heuristic `high` (never downgrades `known-malicious`) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Hook timeout in milliseconds before failing open |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directory for cached HTTP & IOC responses |
 | `LURECHECK_IOC_FILE` | *(none)* | Optional local blocklist (one `owner/repo` or URL per line) |

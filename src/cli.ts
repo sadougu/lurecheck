@@ -172,7 +172,8 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
 }

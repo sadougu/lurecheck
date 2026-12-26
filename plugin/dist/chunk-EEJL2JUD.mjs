@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-RNEITTQW.mjs";
+} from "./chunk-A3J6TJ3S.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -18,7 +18,7 @@ import {
   mapLimited,
   parseTarget,
   refKey
-} from "./chunk-UAR4TOPB.mjs";
+} from "./chunk-EJUCMQON.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -896,7 +896,8 @@ async function cmdUpdateIoc(args) {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -910,11 +911,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-L2SSD4YZ.mjs");
+      const { runHook } = await import("./hook-XLDJTDVY.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-ZVZQK3KF.mjs");
+      const { runMcpServer } = await import("./mcp-7I5QEB6N.mjs");
       await runMcpServer();
       return -1;
     }
