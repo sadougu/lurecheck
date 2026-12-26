@@ -184,6 +184,9 @@ var DATA_FLAGS = {
   "invoke-webrequest": PS_WEB_DATA_FLAGS,
   "invoke-restmethod": PS_WEB_DATA_FLAGS
 };
+var PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
+var PYTHON_INSTALL_MODULES = /* @__PURE__ */ new Set(["pip", "pipx", "uv"]);
+var WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
 var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 function tokenize(command) {
   const segments = [];
@@ -432,6 +435,34 @@ function pushGithubUrls(verb, args, out) {
     if (ref) out.push({ kind: "github", ref, raw: a });
   }
 }
+function pythonModule(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--check-hash-based-pycs") {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-") || a === "-" || a === "--") return null;
+    if (/^-(?:-|\d|V:)/.test(a)) continue;
+    const at = a.search(/[cmWX]/);
+    if (at === -1) continue;
+    const inline = a.slice(at + 1);
+    if (a[at] === "c") return null;
+    if (a[at] === "m") return inline ? [inline, ...args.slice(i + 1)] : args.slice(i + 1);
+    if (!inline) i++;
+  }
+  return null;
+}
+function analyzeScript(script, out, opts, depth = 0) {
+  const segments = tokenize(script);
+  segments.forEach((seg, i) => {
+    analyzeSegment(seg, out, opts, depth);
+    if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1])) return;
+    const url = segments[i + 1]?.[0];
+    const ref = url ? githubRefFromString(url) : null;
+    if (ref) out.push({ kind: "github", ref, raw: url });
+  });
+}
 function analyzeSegment(tokens, out, opts, depth = 0) {
   const t = stripWrappers(tokens);
   if (!t.length) return;
@@ -440,9 +471,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   if (verb === "eval" && depth < 3) {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) {
-      for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
-    }
+    if (script) analyzeScript(script, out, opts, depth + 1);
     return;
   }
   if (SHELLS.has(verb) && depth < 3) {
@@ -450,9 +479,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       if (a === "<<<") {
-        if (args[i + 1]) {
-          for (const seg of tokenize(args[i + 1])) analyzeSegment(seg, out, opts, depth + 1);
-        }
+        if (args[i + 1]) analyzeScript(args[i + 1], out, opts, depth + 1);
         return;
       }
       if (a === "--") break;
@@ -462,7 +489,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
           const script = isPs ? args.slice(next).join(" ") : args[next];
-          for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+          analyzeScript(script, out, opts, depth + 1);
         }
         return;
       }
@@ -474,9 +501,14 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      for (const seg of tokenize(args[hsIdx + 1])) analyzeSegment(seg, out, opts, depth + 1);
+      analyzeScript(args[hsIdx + 1], out, opts, depth + 1);
       return;
     }
+  }
+  if (PYTHON.test(verb)) {
+    const module = pythonModule(args);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, depth);
+    return;
   }
   if (!INSTALL_VERBS.has(verb)) return;
   if (!mayFetch(verb, args)) return;
@@ -593,7 +625,7 @@ function dedupeTargets(out, limit) {
 }
 function extractTargets(command, opts = {}) {
   const out = [];
-  for (const seg of tokenize(command)) analyzeSegment(seg, out, { skipCommon: opts.skipCommon ?? false });
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
   return dedupeTargets(out, opts.limit ?? 5);
 }
 function extractTargetsFromArgv(argv, opts = {}) {
