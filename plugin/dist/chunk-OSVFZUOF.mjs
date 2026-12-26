@@ -2,8 +2,9 @@ import {
   githubRefFromString,
   parseTarget,
   refFromMatch,
-  refKey
-} from "./chunk-WXPUCC2W.mjs";
+  refKey,
+  sanitizeInlineText
+} from "./chunk-SRJFVUUS.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -667,11 +668,15 @@ function verdictColor(v) {
 }
 function evidenceLine(e, lang, paint) {
   const mark = e.severity === "critical" ? paint("red", "\u2716") : e.severity === "trust" ? paint("green", "\u2713") : paint("yellow", "!");
-  return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
+  const title = sanitizeInlineText(e.title[lang], 240);
+  const detail = sanitizeInlineText(e.detail[lang], 600);
+  return [`  ${mark} ${title}`, paint("dim", `    ${detail}`)];
 }
 function resultSubject(r) {
-  if (r.npmPackage) return r.repo ? `${r.npmPackage} \u2192 ${r.repo}` : r.npmPackage;
-  return r.repo ?? r.target;
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  if (npmPackage) return repo ? `${npmPackage} \u2192 ${repo}` : npmPackage;
+  return repo ?? sanitizeInlineText(r.target);
 }
 function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
   switch (reason) {
@@ -700,13 +705,15 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
-  const subject = r.npmPackage ? `${r.npmPackage} \u2192 ${r.repo ?? "?"}` : r.repo ?? r.target;
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : void 0;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  const subject = npmPackage ? `${npmPackage} \u2192 ${repo ?? "?"}` : repo ?? sanitizeInlineText(r.target);
   lines.push(`${paint("bold", "lurecheck")} \xB7 ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `\u98CE\u9669\u5206 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${r.error}`));
+  if (r.error) lines.push(paint("dim", `  ${sanitizeInlineText(r.error, 300)}`));
   lines.push("");
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
@@ -715,14 +722,15 @@ function formatResult(r, lang, color = false) {
   }
   if (r.evidence.length || r.trust.length) lines.push("");
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
+    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missing}` : `missing: ${missing}`;
     lines.push(
       paint("dim", lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`)
     );
   }
   const isStale = Boolean(r.stale || r.coverage.stale);
   if (isStale) {
-    const ts = r.coverage.staleFetchedAt;
+    const ts = r.coverage.staleFetchedAt ? sanitizeInlineText(r.coverage.staleFetchedAt, 80) : void 0;
     const staleMsg = ts ? lang === "zh" ? `\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF08\u6293\u53D6\u4E8E ${ts}\uFF09\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002` : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.` : lang === "zh" ? "\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002" : "Served from stale cache because a live request failed; results may be outdated.";
     lines.push(paint("yellow", staleMsg));
   }
@@ -736,7 +744,8 @@ function formatResult(r, lang, color = false) {
     );
   }
   const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : void 0);
-  const resetAt = r.resetAt ?? r.coverage.resetAt;
+  const rawResetAt = r.resetAt ?? r.coverage.resetAt;
+  const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
   if (reason) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));

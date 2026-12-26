@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Checker } from "../src/check.js";
-import { compareCandidates, createServer } from "../src/mcp.js";
+import { compact, compareCandidates, createServer } from "../src/mcp.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
 import { isDomainNamespace, lookupMcpRegistry, lookupNpm } from "../src/sources/registries.js";
 import type { CheckResult } from "../src/types.js";
@@ -324,5 +324,56 @@ describe("MCP server diagnostics", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("sanitizes ANSI, OSC, bidi, and newline payloads in compact() without changing schema keys", () => {
+    const poisoned = makeResult({
+      target: "acme/\x1b[31mbad\x1b[0m\nLINE",
+      repo: "acme/\x1b]0;title\x07repo\u202e\r\nLINE",
+      verdict: "review",
+      score: 45,
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "signal",
+          weight: 15,
+          title: { en: "Badge \x1b[32mGREEN\x1b[0m\nBREAK", zh: "徽章" },
+          detail: { en: "downloads-10k\x1b[32mANSI_MARKER\x1b[0m\nINJECTED_LINE\u2066", zh: "详情" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "Verified\x1b[31mORG\x1b[0m", zh: "认证" },
+          detail: { en: "org (\x1b]8;;https://evil\x07blog\x1b]8;;\x07\nLINE)", zh: "详情" },
+        },
+      ],
+      error: "err\x1b[31m\nNEXT",
+    });
+
+    const c = compact(poisoned);
+    expect(Object.keys(c)).toEqual([
+      "target",
+      "repo",
+      "npmPackage",
+      "verdict",
+      "score",
+      "signals",
+      "trust",
+      "coverage",
+      "error",
+    ]);
+    const serialized = JSON.stringify(c);
+    expect(serialized).not.toContain("\\u001b");
+    expect(serialized).not.toContain("\u202e");
+    expect(serialized).not.toContain("\u2066");
+    expect(c.target).toBe("acme/bad LINE");
+    expect(c.repo).toBe("acme/repo LINE");
+    expect(c.signals[0]!.title).toBe("Badge GREEN BREAK");
+    expect(c.signals[0]!.detail).toBe("downloads-10kANSI_MARKER INJECTED_LINE");
+    expect(c.trust[0]!.detail).toBe("org (blog LINE)");
+    expect(c.error).toBe("err NEXT");
   });
 });

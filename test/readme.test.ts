@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyLink, extractLinks } from "../src/readme.js";
+import { classifyLink, extractLinks, fakeMetricBadges } from "../src/readme.js";
 
 const REF = { owner: "someone", repo: "tool" };
 
@@ -66,5 +66,36 @@ describe("extractLinks and classifyLink alias handling", () => {
         ...(linkOwner !== undefined ? { linkOwner } : {}),
       });
     }
+  });
+});
+
+describe("fakeMetricBadges and extractLinks sanitization", () => {
+  it("strips ANSI escapes, OSC sequences, bidi overrides, and newlines from decoded badge payloads", () => {
+    const md = [
+      "![downloads](https://img.shields.io/badge/downloads-10k%1b%5b32mANSI_MARKER%1b%5b0m%0aINJECTED_LINE)",
+      "![users](https://img.shields.io/static/v1?label=users&message=5k%1b%5d0%3btitle%07%e2%80%ae%0d%0aNEXT)",
+      "![rating](https://badgen.net/badge/rating/5.0%1b%5b31mRED%1b%5b0m%0aSPOOF)",
+    ].join("\n");
+    const badges = fakeMetricBadges(md);
+    expect(badges).toHaveLength(3);
+    for (const b of badges) {
+      expect(b).not.toContain("\x1b");
+      expect(b).not.toContain("\n");
+      expect(b).not.toContain("\r");
+      expect(b).not.toContain("\u202e");
+    }
+    expect(badges[0]).toBe("downloads-10kANSI_MARKER INJECTED_LINE");
+    expect(badges[1]).toBe("users-5k NEXT");
+    expect(badges[2]).toBe("rating/5.0RED SPOOF");
+  });
+
+  it("strips raw control bytes from extracted URLs without breaking link classification", () => {
+    const md = "Download https://raw.githubusercontent.com/someone/tool/main/\x1b[31mpayload\x1b[0m.zip";
+    const links = extractLinks(md, REF);
+    expect(links).toHaveLength(1);
+    expect(links[0]!.kind).toBe("archive");
+    expect(links[0]!.location).toBe("repo-tree");
+    expect(links[0]!.url).not.toContain("\x1b");
+    expect(links[0]!.url).toBe("https://raw.githubusercontent.com/someone/tool/main/payload.zip");
   });
 });

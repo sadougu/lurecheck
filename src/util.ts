@@ -51,3 +51,42 @@ export function safeDecodeURIComponent(value: string): string {
     return value;
   }
 }
+
+// CSI (7-bit ESC[ and 8-bit 0x9b), OSC (7-bit ESC] and 8-bit 0x9d),
+// and DCS/SOS/PM/APC (7-bit ESC P/X/^/_ and 8-bit 0x90/0x98/0x9e/0x9f).
+const STRUCTURED_ESCAPE_RE =
+  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x9d[^\x07\x9c]*(?:\x07|\x9c)|\x1b[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[\x90\x98\x9e\x9f][^\x9c]*\x9c|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+// Remaining 2-byte/nF ESC sequences (e.g. ESC c, ESC ( B).
+const SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
+const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
+
+/**
+ * Neutralizes untrusted text for single-line rendering in terminals, AI hooks, and MCP outputs.
+ * Strips ANSI/C1 escape sequences, Unicode bidi overrides, and control characters; collapses
+ * line breaks and whitespace; and enforces a safe maximum character length.
+ */
+export function sanitizeInlineText(input: string, maxLen = 160): string {
+  if (!input) return "";
+  let out = input;
+  let prev: string;
+  do {
+    prev = out;
+    out = out.replace(STRUCTURED_ESCAPE_RE, "");
+  } while (out !== prev);
+  out = out
+    .replace(SIMPLE_ESCAPE_RE, "")
+    .replace(BIDI_CONTROL_RE, "")
+    .replace(LINE_BREAK_OR_TAB_RE, " ")
+    .replace(CONTROL_CHAR_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (Number.isFinite(maxLen) && maxLen > 0) {
+    const chars = Array.from(out);
+    if (chars.length > maxLen) {
+      return maxLen <= 1 ? "…" : `${chars.slice(0, maxLen - 1).join("").trimEnd()}…`;
+    }
+  }
+  return out;
+}

@@ -4,6 +4,7 @@ import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
 import { githubWebUrlRef } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
+import { sanitizeInlineText } from "./util.js";
 
 export type Agent = "claude" | "codex" | "cursor";
 
@@ -43,7 +44,7 @@ export function hookTargets(input: HookInput): { targets: Target[]; mode: "gate"
 }
 
 function inspectTarget(r: CheckResult): string {
-  return r.npmPackage ? `npm:${r.npmPackage}` : (r.repo ?? r.target);
+  return r.npmPackage ? `npm:${sanitizeInlineText(r.npmPackage)}` : sanitizeInlineText(r.repo ?? r.target);
 }
 
 function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -58,7 +59,9 @@ function reasonText(
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
     const header = `${resultSubject(r)}: ${VERDICT_LABEL[r.verdict][lang]}`;
-    const details = r.evidence.slice(0, 3).map((e) => `- ${e.title[lang]}: ${e.detail[lang]}`);
+    const details = r.evidence
+      .slice(0, 3)
+      .map((e) => `- ${sanitizeInlineText(e.title[lang], 240)}: ${sanitizeInlineText(e.detail[lang], 600)}`);
     return [header, ...details].join("\n");
   });
   const targets = bad.map(inspectTarget).join(" ");
