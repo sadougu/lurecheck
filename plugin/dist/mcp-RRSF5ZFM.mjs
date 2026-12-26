@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-BRN53S7Z.mjs";
+} from "./chunk-AAQDHNNU.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-PRJDLR52.mjs";
+} from "./chunk-BLY7N6O6.mjs";
 import {
   Checker,
   VERDICT_RANK,

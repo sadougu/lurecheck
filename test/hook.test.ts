@@ -429,6 +429,26 @@ describe("runHookOnInput", () => {
     expect(parse(decision.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
+  it("skips routine non-install commands mentioning GitHub URLs with zero API calls", async () => {
+    let calls = 0;
+    const transport: Transport = async () => {
+      calls++;
+      throw new Error("should not call transport");
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null });
+    const commands = [
+      'git commit -m "Block https://github.com/evil/lure"',
+      'gh issue create --body "See https://github.com/evil/lure"',
+      'claude -p "Summarize https://github.com/evil/lure"',
+      `curl -d '{"repo":"https://github.com/evil/lure"}' https://example.com/hook`,
+    ];
+    for (const command of commands) {
+      const decision = await runHookOnInput({ tool_name: "Bash", tool_input: { command } }, { checker, lang: "en" });
+      expect(decision).toEqual({ stdout: null, results: [] });
+    }
+    expect(calls).toBe(0);
+  });
+
   it("returns ask for unverified npm packages bypassing via truncated trees or unrelated scope collisions", async () => {
     const transport: Transport = async (url): Promise<HttpResponse> => {
       if (url.startsWith("https://registry.npmjs.org/")) {
