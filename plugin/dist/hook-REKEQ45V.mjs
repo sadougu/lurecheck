@@ -1,18 +1,16 @@
-#!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargets,
   extractTargetsFromArgv,
   oneLineReason
-} from "./chunk-3OWNYGLS.mjs";
+} from "./chunk-RCHEX4MM.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubRefFromString
-} from "./chunk-JPKBT7O7.mjs";
+} from "./chunk-6FW7WYE4.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
