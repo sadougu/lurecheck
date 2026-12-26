@@ -169,8 +169,11 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
   const coaching = cachedRunAnywayHits(ctx);
-  const maxSameSuspicious = maxSameUrlCount(links);
-  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
+  // Sample code may name one external file again and again without sending anybody there. A file on GitHub still
+  // counts: lures copy a README and point every URL in it, sample code included, at their own archive.
+  const isSample = (l: ReadmeLink) => l.codeString === true && l.location === "external";
+  const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
+  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
 
   const funnelShare = links.length >= 2 && share >= 0.5;
