@@ -34,12 +34,8 @@ export function parseMeta(j: Json): RepoMeta {
     openIssues: j.open_issues_count ?? 0,
     hasIssues: j.has_issues !== false,
     topics: Array.isArray(j.topics) ? j.topics : [],
-    language: j.language ?? null,
     createdAt: j.created_at,
-    pushedAt: j.pushed_at,
-    homepage: j.homepage || null,
     defaultBranch: j.default_branch ?? "HEAD",
-    sizeKb: j.size ?? 0,
   };
 }
 
@@ -52,8 +48,6 @@ export function parseOwner(j: Json): OwnerInfo {
     publicRepos: typeof j.public_repos === "number" ? j.public_repos : null,
     isVerified: typeof j.is_verified === "boolean" ? j.is_verified : null,
     blog: j.blog || null,
-    name: j.name || null,
-    bio: j.bio || null,
   };
 }
 
@@ -74,24 +68,17 @@ export function parseCommits(list: Json[]): CommitInfo[] {
   return list.map((c) => ({
     sha: c.sha,
     authorLogin: c.author?.login ?? null,
-    committerLogin: c.committer?.login ?? null,
     authorName: c.commit?.author?.name ?? null,
-    date: c.commit?.author?.date ?? null,
     message: String(c.commit?.message ?? "").split("\n")[0] ?? "",
   }));
 }
 
 export function parseReleases(list: Json[]): ReleaseInfo[] {
   return list.map((r) => ({
-    tag: r.tag_name,
-    author: r.author?.login ?? null,
     draft: Boolean(r.draft),
-    prerelease: Boolean(r.prerelease),
     assets: (r.assets ?? []).map((a: Json) => ({
       name: a.name,
-      size: a.size ?? 0,
       uploader: a.uploader?.login ?? null,
-      downloads: a.download_count ?? 0,
     })),
   }));
 }

@@ -21,12 +21,8 @@ function meta(over: Partial<RepoMeta> = {}): RepoMeta {
     openIssues: 2,
     hasIssues: true,
     topics: [],
-    language: "TypeScript",
     createdAt: "2024-01-01T00:00:00Z",
-    pushedAt: "2026-11-01T00:00:00Z",
-    homepage: null,
     defaultBranch: "main",
-    sizeKb: 100,
     ...over,
   };
 }
@@ -36,7 +32,7 @@ function data(over: Partial<RepoData> = {}, m: Partial<RepoMeta> = {}): RepoData
   return {
     ref: { owner: md.owner, repo: md.name },
     meta: md,
-    owner: { login: md.owner, type: "User", createdAt: "2020-01-01T00:00:00Z", followers: 12, publicRepos: 20, isVerified: null, blog: null, name: "S", bio: null },
+    owner: { login: md.owner, type: "User", createdAt: "2020-01-01T00:00:00Z", followers: 12, publicRepos: 20, isVerified: null, blog: null },
     readme: "# tool\n\nRun `npm i -g tool`.",
     commits: [],
     releases: [],
@@ -107,8 +103,8 @@ describe("copied history", () => {
   const imp = { original: "real/tool", originalStars: 50_000, method: "copied-history" as const, copiedSha: "abc123def456", ownerDistance: 6 };
   it("is decisive when the copier only edits the README", () => {
     const commits = [
-      { sha: "1", authorLogin: "someone", committerLogin: "someone", authorName: "someone", date: null, message: "Update README.md" },
-      { sha: "abc123def456", authorLogin: "real", committerLogin: "real", authorName: "Real", date: null, message: "fix bug" },
+      { sha: "1", authorLogin: "someone", authorName: "someone", message: "Update README.md" },
+      { sha: "abc123def456", authorLogin: "real", authorName: "Real", message: "fix bug" },
     ];
     const d = data({ impersonation: imp, commits });
     expect(rulesOf(d)).toContain("CLONED_HISTORY_IMPERSONATION");
@@ -117,8 +113,8 @@ describe("copied history", () => {
 
   it("an active mirror with real changes is only a signal", () => {
     const commits = [
-      { sha: "1", authorLogin: "someone", committerLogin: "someone", authorName: "someone", date: null, message: "Port to Windows" },
-      { sha: "abc123def456", authorLogin: "real", committerLogin: "real", authorName: "Real", date: null, message: "fix bug" },
+      { sha: "1", authorLogin: "someone", authorName: "someone", message: "Port to Windows" },
+      { sha: "abc123def456", authorLogin: "real", authorName: "Real", message: "fix bug" },
     ];
     const ids = rulesOf(data({ impersonation: imp, commits }));
     expect(ids).toContain("COPIED_HISTORY");
@@ -195,7 +191,7 @@ describe("rules added after the first evaluation", () => {
 
   it("weighs a sibling repo of an established owner much less (MelonLoader.Installer case)", () => {
     const rel = "https://github.com/someone/tool.installer/releases";
-    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null, name: null, bio: null };
+    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null };
     const w = (owner: RepoData["owner"]) => runRules(data({ owner, readme: `${rel} ${rel}` }), NOW).find((e) => e.ruleId === "README_REDIRECTS_TO_OTHER_REPO")!.weight;
     expect(w(established)).toBe(10);
     expect(w({ ...established, createdAt: "2026-10-01T00:00:00Z", followers: 0 })).toBe(25);
@@ -214,7 +210,7 @@ describe("rules added after the first evaluation", () => {
   it("allows an established owner to link release files from a sibling repo", () => {
     const zip = "https://github.com/someone/tool-desktop/releases/download/v2/tool-windows.zip";
     const readme = `${zip} ${zip} ${zip}`;
-    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null, name: null, bio: null };
+    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null };
     expect(rulesOf(data({ readme, owner: established }))).not.toContain("README_ARCHIVE_LURE");
     expect(rulesOf(data({ readme, owner: { ...established, createdAt: "2026-11-01T00:00:00Z", followers: 0 } }))).toContain("README_ARCHIVE_LURE");
   });
@@ -239,7 +235,7 @@ describe("rules added after the first evaluation", () => {
 
 describe("trust signals", () => {
   it("a verified org cancels weak signals but never a decisive one", () => {
-    const owner = { login: "acme", type: "Organization", createdAt: "2015-01-01T00:00:00Z", followers: 5000, publicRepos: 80, isVerified: true, blog: "https://acme.com", name: null, bio: null };
+    const owner = { login: "acme", type: "Organization", createdAt: "2015-01-01T00:00:00Z", followers: 5000, publicRepos: 80, isVerified: true, blog: "https://acme.com" };
     const weak = data({ owner }, { owner: "acme", hasIssues: false, ownerType: "Organization" });
     expect(verdictOf(weak)).toBe("no-lure-signals");
     const zip = "https://raw.githubusercontent.com/acme/tool/main/a.zip";
@@ -284,13 +280,10 @@ describe("hardening rules & evasion fixes", () => {
       readme,
       releases: [
         {
-          tag: "v1",
-          author: "github-actions[bot]",
           draft: false,
-          prerelease: false,
           assets: [
-            { name: "app.zip", size: 1_000_000, uploader: "github-actions[bot]", downloads: 50 },
-            { name: "SHA256SUMS", size: 500, uploader: "github-actions[bot]", downloads: 10 },
+            { name: "app.zip", uploader: "github-actions[bot]" },
+            { name: "SHA256SUMS", uploader: "github-actions[bot]" },
           ],
         },
       ],
@@ -339,8 +332,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 500,
       isVerified: true,
       blog: "https://github.com/about",
-      name: "GitHub",
-      bio: null,
     };
     const spoofed = data(
       {
@@ -375,8 +366,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 20,
       isVerified: null,
       blog: null,
-      name: "LostRuins",
-      bio: null,
     };
     const docs = Array.from({ length: 20 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
     const exe = "https://github.com/LostRuins/koboldcpp/releases/latest/download/koboldcpp.exe";
@@ -433,8 +422,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 20,
       isVerified: null,
       blog: null,
-      name: "LostRuins",
-      bio: null,
     };
     const establishedMeta = {
       fullName: "LostRuins/koboldcpp",
@@ -557,13 +544,10 @@ describe("hardening rules & evasion fixes", () => {
         readme,
         releases: [
           {
-            tag: "v1",
-            author: "github-actions[bot]",
             draft: false,
-            prerelease: false,
             assets: [
-              { name: "app.zip", size: 1_000_000, uploader: "github-actions[bot]", downloads: 50 },
-              { name: "SHA256SUMS.txt", size: 200, uploader: "github-actions[bot]", downloads: 10 },
+              { name: "app.zip", uploader: "github-actions[bot]" },
+              { name: "SHA256SUMS.txt", uploader: "github-actions[bot]" },
             ],
           },
         ],
@@ -605,8 +589,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 10,
       isVerified: null,
       blog: null,
-      name: null,
-      bio: null,
     };
     const oldOwnerSibling = data(
       {
@@ -624,13 +606,10 @@ describe("hardening rules & evasion fixes", () => {
     const readme = "Source: https://github.com/someone/tool/archive/refs/heads/main.zip";
     const ciRel = [
       {
-        tag: "v1",
-        author: "github-actions[bot]",
         draft: false,
-        prerelease: false,
         assets: [
-          { name: "tool.zip", size: 500_000, uploader: "github-actions[bot]", downloads: 10 },
-          { name: "SHA256SUMS", size: 120, uploader: "github-actions[bot]", downloads: 5 },
+          { name: "tool.zip", uploader: "github-actions[bot]" },
+          { name: "SHA256SUMS", uploader: "github-actions[bot]" },
         ],
       },
     ];

@@ -144,16 +144,12 @@ describe("findImpersonation for organization-owned originals", () => {
       openIssues: 0,
       hasIssues: false,
       topics: [],
-      language: "Go",
       createdAt: "2026-11-01T00:00:00Z",
-      pushedAt: "2026-11-02T00:00:00Z",
-      homepage: null,
       defaultBranch: "main",
-      sizeKb: 100,
     };
     const commits: CommitInfo[] = [
-      { sha: "1111", authorLogin: "faker", committerLogin: "faker", authorName: "faker", date: null, message: "Update README.md" },
-      { sha: "deadbeef1234", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "feat: real commit" },
+      { sha: "1111", authorLogin: "faker", authorName: "faker", message: "Update README.md" },
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
     ];
     const imp = await findImpersonation(gh, meta, commits);
     expect(imp).toMatchObject({
@@ -181,15 +177,11 @@ describe("findImpersonation for organization-owned originals", () => {
       openIssues: 5_000,
       hasIssues: true,
       topics: [],
-      language: "TypeScript",
       createdAt: "2015-09-03T00:00:00Z",
-      pushedAt: "2026-11-02T00:00:00Z",
-      homepage: null,
       defaultBranch: "main",
-      sizeKb: 500_000,
     };
     const commits: CommitInfo[] = [
-      { sha: "deadbeef", authorLogin: "alice", committerLogin: "alice", authorName: "Alice", date: null, message: "fix" },
+      { sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "fix" },
     ];
     expect(await findImpersonation(gh, meta, commits)).toBeNull();
     expect(urls).toEqual([]);
