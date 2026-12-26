@@ -1004,6 +1004,16 @@ describe("runHookOnInput", () => {
 });
 
 describe("targets and IOC lists", () => {
+  it("reads hand-written blocklist lines with paths, slashes and notes", () => {
+    for (const line of [
+      "evil/lure", "evil/lure/", "/evil/lure", "evil/lure # stolen copy", "evil/lure  reported 2026-07", "evil/lure/tree/main",
+      "evil/lure?tab=readme", "evil/lure@v1", "evil/lure:", "evil/lure.git", "github:evil/lure", "github.com/evil/lure", '"evil/lure"',
+    ]) {
+      expect(IocStore.fromList([line]).lookup({ owner: "evil", repo: "lure" }), line).toBeTruthy();
+    }
+    expect(IocStore.fromList(["# evil/lure", "evil", "", "settings/tokens"]).size).toBe(0);
+  });
+
   it("parses the supported target forms", () => {
     expect(parseTarget("owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({ kind: "github", ref: { repo: "repo" } });

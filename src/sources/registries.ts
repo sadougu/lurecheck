@@ -51,7 +51,7 @@ export function isDomainNamespace(serverName: string): boolean {
 function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | null {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl);
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 
 interface NpmVersionMeta {

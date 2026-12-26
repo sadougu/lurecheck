@@ -83,14 +83,19 @@ export class IocStore {
     return store;
   }
 
-  /** Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry. */
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
   private addLines(text: string, source: string): void {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubShortRefFromString(first);
+      const ref =
+        githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }
