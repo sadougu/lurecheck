@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { runRules } from "../src/rules.js";
+import { describe, expect, it, vi } from "vitest";
+import { readmeStats, RUN_ANYWAY_PATTERNS } from "../src/readme.js";
+import { RULES, runRules, type RuleContext } from "../src/rules.js";
 import { decide } from "../src/score.js";
 import type { DailyStars, RepoData, RepoMeta } from "../src/types.js";
 
@@ -21,12 +22,8 @@ function meta(over: Partial<RepoMeta> = {}): RepoMeta {
     openIssues: 2,
     hasIssues: true,
     topics: [],
-    language: "TypeScript",
     createdAt: "2024-01-01T00:00:00Z",
-    pushedAt: "2026-11-01T00:00:00Z",
-    homepage: null,
     defaultBranch: "main",
-    sizeKb: 100,
     ...over,
   };
 }
@@ -36,7 +33,7 @@ function data(over: Partial<RepoData> = {}, m: Partial<RepoMeta> = {}): RepoData
   return {
     ref: { owner: md.owner, repo: md.name },
     meta: md,
-    owner: { login: md.owner, type: "User", createdAt: "2020-01-01T00:00:00Z", followers: 12, publicRepos: 20, isVerified: null, blog: null, name: "S", bio: null },
+    owner: { login: md.owner, type: "User", createdAt: "2020-01-01T00:00:00Z", followers: 12, publicRepos: 20, isVerified: null, blog: null },
     readme: "# tool\n\nRun `npm i -g tool`.",
     commits: [],
     releases: [],
@@ -107,8 +104,8 @@ describe("copied history", () => {
   const imp = { original: "real/tool", originalStars: 50_000, method: "copied-history" as const, copiedSha: "abc123def456", ownerDistance: 6 };
   it("is decisive when the copier only edits the README", () => {
     const commits = [
-      { sha: "1", authorLogin: "someone", committerLogin: "someone", authorName: "someone", date: null, message: "Update README.md" },
-      { sha: "abc123def456", authorLogin: "real", committerLogin: "real", authorName: "Real", date: null, message: "fix bug" },
+      { sha: "1", authorLogin: "someone", authorName: "someone", message: "Update README.md" },
+      { sha: "abc123def456", authorLogin: "real", authorName: "Real", message: "fix bug" },
     ];
     const d = data({ impersonation: imp, commits });
     expect(rulesOf(d)).toContain("CLONED_HISTORY_IMPERSONATION");
@@ -117,8 +114,8 @@ describe("copied history", () => {
 
   it("an active mirror with real changes is only a signal", () => {
     const commits = [
-      { sha: "1", authorLogin: "someone", committerLogin: "someone", authorName: "someone", date: null, message: "Port to Windows" },
-      { sha: "abc123def456", authorLogin: "real", committerLogin: "real", authorName: "Real", date: null, message: "fix bug" },
+      { sha: "1", authorLogin: "someone", authorName: "someone", message: "Port to Windows" },
+      { sha: "abc123def456", authorLogin: "real", authorName: "Real", message: "fix bug" },
     ];
     const ids = rulesOf(data({ impersonation: imp, commits }));
     expect(ids).toContain("COPIED_HISTORY");
@@ -195,7 +192,7 @@ describe("rules added after the first evaluation", () => {
 
   it("weighs a sibling repo of an established owner much less (MelonLoader.Installer case)", () => {
     const rel = "https://github.com/someone/tool.installer/releases";
-    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null, name: null, bio: null };
+    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null };
     const w = (owner: RepoData["owner"]) => runRules(data({ owner, readme: `${rel} ${rel}` }), NOW).find((e) => e.ruleId === "README_REDIRECTS_TO_OTHER_REPO")!.weight;
     expect(w(established)).toBe(10);
     expect(w({ ...established, createdAt: "2026-10-01T00:00:00Z", followers: 0 })).toBe(25);
@@ -214,7 +211,7 @@ describe("rules added after the first evaluation", () => {
   it("allows an established owner to link release files from a sibling repo", () => {
     const zip = "https://github.com/someone/tool-desktop/releases/download/v2/tool-windows.zip";
     const readme = `${zip} ${zip} ${zip}`;
-    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null, name: null, bio: null };
+    const established = { login: "someone", type: "User", createdAt: "2018-01-01T00:00:00Z", followers: 900, publicRepos: 40, isVerified: null, blog: null };
     expect(rulesOf(data({ readme, owner: established }))).not.toContain("README_ARCHIVE_LURE");
     expect(rulesOf(data({ readme, owner: { ...established, createdAt: "2026-11-01T00:00:00Z", followers: 0 } }))).toContain("README_ARCHIVE_LURE");
   });
@@ -239,7 +236,7 @@ describe("rules added after the first evaluation", () => {
 
 describe("trust signals", () => {
   it("a verified org cancels weak signals but never a decisive one", () => {
-    const owner = { login: "acme", type: "Organization", createdAt: "2015-01-01T00:00:00Z", followers: 5000, publicRepos: 80, isVerified: true, blog: "https://acme.com", name: null, bio: null };
+    const owner = { login: "acme", type: "Organization", createdAt: "2015-01-01T00:00:00Z", followers: 5000, publicRepos: 80, isVerified: true, blog: "https://acme.com" };
     const weak = data({ owner }, { owner: "acme", hasIssues: false, ownerType: "Organization" });
     expect(verdictOf(weak)).toBe("no-lure-signals");
     const zip = "https://raw.githubusercontent.com/acme/tool/main/a.zip";
@@ -284,13 +281,10 @@ describe("hardening rules & evasion fixes", () => {
       readme,
       releases: [
         {
-          tag: "v1",
-          author: "github-actions[bot]",
           draft: false,
-          prerelease: false,
           assets: [
-            { name: "app.zip", size: 1_000_000, uploader: "github-actions[bot]", downloads: 50 },
-            { name: "SHA256SUMS", size: 500, uploader: "github-actions[bot]", downloads: 10 },
+            { name: "app.zip", uploader: "github-actions[bot]" },
+            { name: "SHA256SUMS", uploader: "github-actions[bot]" },
           ],
         },
       ],
@@ -339,8 +333,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 500,
       isVerified: true,
       blog: "https://github.com/about",
-      name: "GitHub",
-      bio: null,
     };
     const spoofed = data(
       {
@@ -366,6 +358,116 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf(mentioned)).not.toContain("NPM_REPOSITORY_MISMATCH");
   });
 
+  it("hardens npmRepositoryMismatch against truncated trees, unrelated scopes, and generic tree segments", () => {
+    const verifiedOrgOwner = {
+      login: "verified-org",
+      type: "Organization",
+      createdAt: "2015-01-01T00:00:00Z",
+      followers: 50_000,
+      publicRepos: 200,
+      isVerified: true,
+      blog: "https://verified-org.example",
+      name: "Verified Org",
+      bio: null,
+    };
+    const verifiedMeta = {
+      fullName: "verified-org/demo-lib",
+      owner: "verified-org",
+      ownerType: "Organization",
+      name: "demo-lib",
+      stars: 20_000,
+      forks: 2_000,
+    };
+
+    // 1. Truncated tree must not bypass verification.
+    const truncatedUnrelated = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# demo-lib\nOfficial library from Verified Org.",
+        tree: { truncated: true, files: [{ path: "src/index.ts", size: 200 }] },
+        npm: { name: "unrelated-truncated-pkg", repository: { owner: "verified-org", repo: "demo-lib" }, hasProvenance: false, latest: "1.0.0" },
+      },
+      verifiedMeta,
+    );
+    const truncatedRes = decide(truncatedUnrelated, runRules(truncatedUnrelated, NOW));
+    expect(truncatedRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(truncatedRes.verdict).toBe("review");
+    expect(truncatedRes.score).toBe(40);
+
+    // Truncated tree still passes when README explicitly mentions the package or provenance is present.
+    const truncatedMentioned = { ...truncatedUnrelated, readme: "# demo-lib\nInstall `unrelated-truncated-pkg`." };
+    expect(rulesOf(truncatedMentioned)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(verdictOf(truncatedMentioned)).toBe("no-lure-signals");
+
+    const truncatedProvenance = { ...truncatedUnrelated, npm: { ...truncatedUnrelated.npm!, hasProvenance: true } };
+    expect(rulesOf(truncatedProvenance)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(verdictOf(truncatedProvenance)).toBe("no-lure-signals");
+
+    // 2. Scoped package colliding with repo name under an unrelated scope must fire.
+    const scopedNameCollision = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# demo-lib\nOfficial library from Verified Org.",
+        tree: { truncated: false, files: [{ path: "src/index.ts", size: 200 }] },
+        npm: { name: "@untrusted-scope/demo-lib", repository: { owner: "verified-org", repo: "demo-lib" }, hasProvenance: false, latest: "1.0.0" },
+      },
+      verifiedMeta,
+    );
+    const scopedNameRes = decide(scopedNameCollision, runRules(scopedNameCollision, NOW));
+    expect(scopedNameRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(scopedNameRes.verdict).toBe("review");
+    expect(scopedNameRes.score).toBe(40);
+
+    // Scoped package whose scope matches the repo owner AND repo name passes.
+    const alignedScopedName = {
+      ...scopedNameCollision,
+      npm: { ...scopedNameCollision.npm!, name: "@verified-org/demo-lib" },
+    };
+    expect(rulesOf(alignedScopedName)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(verdictOf(alignedScopedName)).toBe("no-lure-signals");
+
+    // 3. Scoped package colliding with generic path segment (src) must fire.
+    const scopedSrcCollision = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# demo-lib\nOfficial library from Verified Org.",
+        tree: { truncated: false, files: [{ path: "src/index.ts", size: 200 }, { path: "docs/guide.md", size: 100 }] },
+        npm: { name: "@untrusted-scope/src", repository: { owner: "verified-org", repo: "demo-lib" }, hasProvenance: false, latest: "1.0.0" },
+      },
+      verifiedMeta,
+    );
+    const scopedSrcRes = decide(scopedSrcCollision, runRules(scopedSrcCollision, NOW));
+    expect(scopedSrcRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(scopedSrcRes.verdict).toBe("review");
+    expect(scopedSrcRes.score).toBe(40);
+
+    // Unscoped generic directory name (src) must not match tree paths even with src/package.json.
+    const unscopedGeneric = {
+      ...scopedSrcCollision,
+      tree: { truncated: false, files: [{ path: "src/package.json", size: 200 }, { path: "lib/index.ts", size: 100 }] },
+      npm: { ...scopedSrcCollision.npm!, name: "src" },
+    };
+    expect(rulesOf(unscopedGeneric)).toContain("NPM_REPOSITORY_MISMATCH");
+
+    // 4. Monorepo package directory matching requires package.json and scope alignment (or README mention).
+    const monorepoBase = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# Verified Monorepo\nCollection of packages.",
+        tree: { truncated: false, files: [{ path: "packages/widget/package.json", size: 300 }, { path: "packages/widget/index.ts", size: 100 }] },
+        npm: { name: "@untrusted-scope/widget", repository: { owner: "verified-org", repo: "monorepo" }, hasProvenance: false, latest: "1.0.0" },
+      },
+      { ...verifiedMeta, fullName: "verified-org/monorepo", name: "monorepo" },
+    );
+    expect(rulesOf(monorepoBase)).toContain("NPM_REPOSITORY_MISMATCH");
+
+    const alignedMonorepoPkg = { ...monorepoBase, npm: { ...monorepoBase.npm!, name: "@verified-org/widget" } };
+    expect(rulesOf(alignedMonorepoPkg)).not.toContain("NPM_REPOSITORY_MISMATCH");
+
+    const readmeMentionedAltScope = { ...monorepoBase, readme: "# Verified Monorepo\nInstall `@untrusted-scope/widget`." };
+    expect(rulesOf(readmeMentionedAltScope)).not.toContain("NPM_REPOSITORY_MISMATCH");
+  });
+
   it("does not turn established binary apps with .bat build scripts and AV FAQs into critical lures (koboldcpp case)", () => {
     const established = {
       login: "LostRuins",
@@ -375,8 +477,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 20,
       isVerified: null,
       blog: null,
-      name: "LostRuins",
-      bio: null,
     };
     const docs = Array.from({ length: 20 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
     const exe = "https://github.com/LostRuins/koboldcpp/releases/latest/download/koboldcpp.exe";
@@ -433,8 +533,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 20,
       isVerified: null,
       blog: null,
-      name: "LostRuins",
-      bio: null,
     };
     const establishedMeta = {
       fullName: "LostRuins/koboldcpp",
@@ -557,13 +655,10 @@ describe("hardening rules & evasion fixes", () => {
         readme,
         releases: [
           {
-            tag: "v1",
-            author: "github-actions[bot]",
             draft: false,
-            prerelease: false,
             assets: [
-              { name: "app.zip", size: 1_000_000, uploader: "github-actions[bot]", downloads: 50 },
-              { name: "SHA256SUMS.txt", size: 200, uploader: "github-actions[bot]", downloads: 10 },
+              { name: "app.zip", uploader: "github-actions[bot]" },
+              { name: "SHA256SUMS.txt", uploader: "github-actions[bot]" },
             ],
           },
         ],
@@ -605,8 +700,6 @@ describe("hardening rules & evasion fixes", () => {
       publicRepos: 10,
       isVerified: null,
       blog: null,
-      name: null,
-      bio: null,
     };
     const oldOwnerSibling = data(
       {
@@ -624,13 +717,10 @@ describe("hardening rules & evasion fixes", () => {
     const readme = "Source: https://github.com/someone/tool/archive/refs/heads/main.zip";
     const ciRel = [
       {
-        tag: "v1",
-        author: "github-actions[bot]",
         draft: false,
-        prerelease: false,
         assets: [
-          { name: "tool.zip", size: 500_000, uploader: "github-actions[bot]", downloads: 10 },
-          { name: "SHA256SUMS", size: 120, uploader: "github-actions[bot]", downloads: 5 },
+          { name: "tool.zip", uploader: "github-actions[bot]" },
+          { name: "SHA256SUMS", uploader: "github-actions[bot]" },
         ],
       },
     ];
@@ -639,5 +729,91 @@ describe("hardening rules & evasion fixes", () => {
     // Without CI releases, a README funneling all links to /archive/ still triggers README_ARCHIVE_LURE.
     const funnel = `${readme} [Download](https://github.com/someone/tool/archive/refs/heads/main.zip)`;
     expect(rulesOf(data({ readme: funnel }))).toContain("README_ARCHIVE_LURE");
+  });
+});
+
+describe("RuleContext memoization", () => {
+  const zip = "https://raw.githubusercontent.com/someone/tool/main/figures/Software_3.2.zip";
+
+  it("scans RUN_ANYWAY_PATTERNS only once per runRules call across readmeArchiveLure, archiveCta, and runAnyway", () => {
+    const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
+    try {
+      // Decisive lure + coaching: readmeArchiveLure, archiveCta, and runAnyway all run.
+      const decisive = data({
+        readme: `Download ${zip}. If Windows protected your PC appears, click More info, then Run anyway.`,
+      });
+      const decisiveIds = runRules(decisive, NOW).map((e) => e.ruleId);
+      expect(decisiveIds).toEqual(expect.arrayContaining(["README_ARCHIVE_LURE", "BYPASS_WARNINGS_COACHING"]));
+      expect(decisiveIds).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      spy.mockClear();
+
+      // Non-decisive single archive link (readmeArchiveLure returns null, archiveCta fires, runAnyway runs).
+      const nonDecisive = data({
+        readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
+      });
+      const nonDecisiveIds = runRules(nonDecisive, NOW).map((e) => e.ruleId);
+      expect(nonDecisiveIds).toContain("ARCHIVE_DOWNLOAD_LINK");
+      expect(nonDecisiveIds).not.toContain("README_ARCHIVE_LURE");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("caches both Evidence and null results for readmeArchiveLure and supports lazy direct rule calls", () => {
+    const readmeArchiveLureRule = RULES.find((r) => r.name === "readmeArchiveLure")!;
+    const archiveCtaRule = RULES.find((r) => r.name === "archiveCta")!;
+    expect(readmeArchiveLureRule).toBeDefined();
+    expect(archiveCtaRule).toBeDefined();
+
+    // 1. Cached null outcome: archiveCta reuses cached null without recomputing.
+    const nonDecisiveData = data({
+      readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
+    });
+    const nonDecisiveCtx: RuleContext = {
+      data: nonDecisiveData,
+      meta: nonDecisiveData.meta!,
+      readme: readmeStats(nonDecisiveData.readme!, nonDecisiveData.ref),
+      now: NOW,
+    };
+    const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
+    try {
+      expect(readmeArchiveLureRule(nonDecisiveCtx)).toBeNull();
+      expect(nonDecisiveCtx._readmeArchiveLure).toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const cta = archiveCtaRule(nonDecisiveCtx);
+      expect(cta?.ruleId).toBe("ARCHIVE_DOWNLOAD_LINK");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 2. Cached Evidence outcome: repeated calls return the exact cached object and archiveCta returns null.
+    const decisiveData = data({
+      readme: `[Download](${zip}) [Mirror](${zip})`,
+    });
+    const decisiveCtx: RuleContext = {
+      data: decisiveData,
+      meta: decisiveData.meta!,
+      readme: readmeStats(decisiveData.readme!, decisiveData.ref),
+      now: NOW,
+    };
+    const first = readmeArchiveLureRule(decisiveCtx);
+    expect(first?.ruleId).toBe("README_ARCHIVE_LURE");
+    expect(readmeArchiveLureRule(decisiveCtx)).toBe(first);
+    expect(archiveCtaRule(decisiveCtx)).toBeNull();
+
+    // 3. Direct call to archiveCta on a plain RuleContext lazily computes missing cache fields.
+    const freshDecisiveCtx: RuleContext = {
+      data: decisiveData,
+      meta: decisiveData.meta!,
+      readme: readmeStats(decisiveData.readme!, decisiveData.ref),
+      now: NOW,
+    };
+    expect(archiveCtaRule(freshDecisiveCtx)).toBeNull();
+    expect(freshDecisiveCtx._readmeArchiveLure?.ruleId).toBe("README_ARCHIVE_LURE");
   });
 });

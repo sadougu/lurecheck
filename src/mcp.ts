@@ -7,6 +7,7 @@ import { extractTargets } from "./parse-command.js";
 import { detectLang, formatResult } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
 import type { CheckResult } from "./types.js";
+import { mapLimited } from "./util.js";
 
 function compact(r: CheckResult) {
   return {
@@ -37,19 +38,6 @@ export function compareCandidates(a: CheckResult, b: CheckResult): number {
     a.score - b.score ||
     trustWeight(a) - trustWeight(b)
   );
-}
-
-async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx]!);
-    }
-  });
-  await Promise.all(workers);
-  return out;
 }
 
 export function createServer(checker = new Checker(checkerOptionsFromEnv())): McpServer {

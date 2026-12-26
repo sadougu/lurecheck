@@ -5,14 +5,16 @@ const REPO = "[A-Za-z0-9._-]{1,100}";
 const OWNER_RE = new RegExp(`^${OWNER}$`);
 const REPO_RE = new RegExp(`^${REPO}$`);
 
-const SCHEME_PREFIX = /^(?:git\+)?[a-z][a-z0-9+.-]*:\/\//i;
-const GIT_PLUS_PREFIX = /^git\+(?=(?:https?|ssh):\/\/)/i;
-const FLAG_VALUE_PREFIX = /^-{1,2}[A-Za-z0-9_-]+=(.+)$/;
+/** Every scheme URL inside a string: a plain URL, `--git=<url>`, `pkg @ git+<url>` (PEP 508), a PowerShell script… */
+const EMBEDDED_URL = /(?:git\+)?(?:https?|ssh|git):\/\/[^\s"'<>`|;(){}]+/gi;
+/** `git+ssh://git@github.com:owner/repo`: npm accepts the scp-style colon, WHATWG URL rejects it as a bad port. */
+const SCP_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?(?:www\.)?github\.com\.?):(?!\d{1,5}\/+[^/]+\/+[^/])/i;
+/** Download mirrors put the whole GitHub URL in their path: `https://ghproxy.example/https://github.com/owner/repo/…`. */
+const PROXIED_URL = /https?:\/\/(?:www\.|codeload\.)?github\.com[.:/].*|https?:\/\/raw\.githubusercontent\.com[.:/].*/i;
 
-const SUPPORTED_PROTOCOLS = new Set(["http:", "https:", "ssh:", "git:"]);
 const HTTP_PROTOCOLS = new Set(["http:", "https:"]);
 const GITHUB_PAGE_HOSTS = new Set(["github.com", "www.github.com"]);
-const GITHUB_ALL_HOSTS = new Set(["github.com", "www.github.com", "raw.githubusercontent.com", "codeload.github.com"]);
+const GITHUB_ALL_HOSTS = new Set([...GITHUB_PAGE_HOSTS, "raw.githubusercontent.com", "codeload.github.com"]);
 
 // Keep subdomains (api.github.com, gist.github.com) and paths on other hosts (example.com/github.com/a/b) from matching.
 const GITHUB_BARE_URL = new RegExp(
@@ -53,23 +55,19 @@ export function refFromMatch(owner: string | undefined, repo: string | undefined
   return { owner, repo: r };
 }
 
-function parseGithubSchemeUrl(
-  raw: string,
-  opts: { protocols: Set<string>; hosts: Set<string>; stripGitPlus: boolean },
-): RepoRef | null {
-  const candidate = opts.stripGitPlus ? raw.replace(GIT_PLUS_PREFIX, "") : raw;
-  let url: URL;
+function parseUrl(raw: string): URL | null {
   try {
-    url = new URL(candidate);
+    return new URL(raw.replace(/^git\+/i, "").replace(SCP_COLON, "$1/"));
   } catch {
     return null;
   }
-  if (!opts.protocols.has(url.protocol)) return null;
-  if (!opts.hosts.has(normalizeHost(url.hostname))) return null;
+}
 
+/** The repository a parsed URL points at, judged by its real host and its first two decoded path segments. */
+function refFromUrl(url: URL, hosts: Set<string>): RepoRef | null {
+  if (!hosts.has(normalizeHost(url.hostname))) return null;
   const segments = url.pathname.split("/").filter(Boolean);
   if (segments.length < 2) return null;
-
   let owner: string;
   let rawRepo: string;
   try {
@@ -78,11 +76,21 @@ function parseGithubSchemeUrl(
   } catch {
     return null;
   }
+  // `repo@ref` (pip, go) and punctuation glued to the end of a URL are not part of the name.
+  const repo = cleanRepoName(rawRepo.replace(/[@,:&=+$!*~)\]].*$/s, ""));
+  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo)) return null;
+  return refFromMatch(owner, repo);
+}
 
-  if (!OWNER_RE.test(owner)) return null;
-  const cleanedRepo = cleanRepoName(rawRepo.replace(/@.*$/, ""));
-  if (!REPO_RE.test(cleanedRepo)) return null;
-  return refFromMatch(owner, cleanedRepo);
+/** A GitHub URL, or a download mirror URL that carries one in its path. */
+function refFromSchemeUrl(raw: string): RepoRef | null {
+  const url = parseUrl(raw);
+  if (!url) return null;
+  const direct = refFromUrl(url, GITHUB_ALL_HOSTS);
+  if (direct || GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) return direct;
+  const proxied = url.pathname.match(PROXIED_URL);
+  const inner = proxied ? parseUrl(proxied[0]) : null;
+  return inner ? refFromUrl(inner, GITHUB_ALL_HOSTS) : null;
 }
 
 /**
@@ -91,30 +99,21 @@ function parseGithubSchemeUrl(
  */
 export function githubWebUrlRef(s: string): RepoRef | null {
   const trimmed = s.trim();
-  if (!SCHEME_PREFIX.test(trimmed)) return null;
-  return parseGithubSchemeUrl(trimmed, {
-    protocols: HTTP_PROTOCOLS,
-    hosts: GITHUB_PAGE_HOSTS,
-    stripGitPlus: false,
-  });
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  const url = parseUrl(trimmed);
+  return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
 }
 
-/** Extracts a GitHub repository reference from any URL-ish string. */
+/** Extracts the first GitHub repository reference found anywhere in a string. */
 export function githubRefFromString(s: string): RepoRef | null {
-  let candidate = s.trim();
-  const flagMatch = candidate.match(FLAG_VALUE_PREFIX);
-  if (flagMatch?.[1]) candidate = flagMatch[1];
-
-  if (SCHEME_PREFIX.test(candidate)) {
-    return parseGithubSchemeUrl(candidate, {
-      protocols: SUPPORTED_PROTOCOLS,
-      hosts: GITHUB_ALL_HOSTS,
-      stripGitPlus: true,
-    });
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const ref = refFromSchemeUrl(m[0]);
+    if (ref) return ref;
   }
-
+  // Scheme-less forms; URLs are blanked out so a path on another host cannot match.
+  const rest = s.replace(EMBEDDED_URL, " ");
   for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
-    const m = candidate.match(re);
+    const m = rest.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
       if (ref) return ref;

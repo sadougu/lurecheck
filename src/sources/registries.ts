@@ -46,9 +46,46 @@ function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | n
   return null;
 }
 
+interface NpmVersionMeta {
+  version?: string;
+  dist?: { attestations?: { url?: string; provenance?: unknown } | null };
+  repository?: string | { url?: string };
+  homepage?: string;
+  bugs?: string | { url?: string };
+}
+
+function extractProvenance(version: NpmVersionMeta | undefined): boolean {
+  const att = version?.dist?.attestations;
+  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+}
+
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
 export async function lookupNpm(http: Http, name: string, signal?: AbortSignal): Promise<NpmInfo | null> {
-  const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
+  const isScoped = name.startsWith("@");
+  const path = isScoped ? name.replace("/", "%2F") : name;
+
+  if (!isScoped) {
+    const { response } = await http.get(`https://registry.npmjs.org/${path}/latest`, { Accept: "application/json" }, DAY / 4, signal);
+    if (response.status === 200) {
+      const version = JSON.parse(response.body) as NpmVersionMeta;
+      const repository =
+        parseRepoField(version.repository) ??
+        parseRepoField(version.bugs) ??
+        parseRepoField(version.homepage);
+      // Without a repository here, fall through: the full packument may still name one at the top level.
+      if (repository) {
+        return {
+          name,
+          repository,
+          hasProvenance: extractProvenance(version),
+          latest: version.version ?? null,
+        };
+      }
+    } else if (response.status !== 404 && response.status !== 405) {
+      throw new Error(`npm registry HTTP ${response.status}`);
+    }
+  }
+
   const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
@@ -57,15 +94,7 @@ export async function lookupNpm(http: Http, name: string, signal?: AbortSignal):
     homepage?: string;
     bugs?: string | { url?: string };
     "dist-tags"?: { latest?: string };
-    versions?: Record<
-      string,
-      {
-        dist?: { attestations?: { url?: string; provenance?: unknown } | null };
-        repository?: string | { url?: string };
-        homepage?: string;
-        bugs?: string | { url?: string };
-      }
-    >;
+    versions?: Record<string, NpmVersionMeta>;
   };
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
@@ -73,7 +102,5 @@ export async function lookupNpm(http: Http, name: string, signal?: AbortSignal):
     parseRepoField(version?.repository ?? data.repository) ??
     parseRepoField(version?.bugs ?? data.bugs) ??
     parseRepoField(version?.homepage ?? data.homepage);
-  const att = version?.dist?.attestations;
-  const hasProvenance = Boolean(att && typeof att === "object" && (att.provenance || att.url));
-  return { name, repository, hasProvenance, latest };
+  return { name, repository, hasProvenance: extractProvenance(version), latest };
 }
