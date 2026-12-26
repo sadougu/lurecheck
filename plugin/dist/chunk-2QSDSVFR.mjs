@@ -532,24 +532,53 @@ function sanitizeInlineText(input, maxLen = 160) {
 }
 
 // src/github/client.ts
-import { execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
-function discoverToken(env = process.env) {
-  for (const key of ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]) {
+var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
+var GH_TOKEN_TIMEOUT_MS = 1500;
+function discoverEnvToken(env = process.env) {
+  for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
-    if (v) return v;
+    if (v) return { token: v, skipGh: true };
   }
-  if (env.LURECHECK_NO_GH === "1") return null;
+  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+}
+function discoverToken(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return token;
   try {
     const out = execFileSync("gh", ["auth", "token"], {
-      timeout: 1500,
+      timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"]
     }).toString().trim();
     return out || null;
   } catch {
     return null;
   }
+}
+function discoverTokenAsync(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve(token);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "gh",
+        ["auth", "token"],
+        { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const trimmed = String(stdout ?? "").trim();
+          resolve(trimmed || null);
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -571,7 +600,6 @@ var sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 var GitHubClient = class _GitHubClient {
   http;
-  token;
   budget;
   calls = 0;
   stale = false;
@@ -581,18 +609,43 @@ var GitHubClient = class _GitHubClient {
   state;
   constructor(opts = {}, shared) {
     this.http = shared?.http ?? new Http(opts);
-    this.token = shared ? shared.token : opts.token === void 0 ? discoverToken() : opts.token;
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
-    this.state = shared?.state ?? { limited: /* @__PURE__ */ new Set(), remainingBy: {}, resetBy: {}, tokenInvalid: false };
+    if (shared) {
+      this.state = shared.state;
+    } else {
+      let token = null;
+      let tokenResolved = false;
+      if (opts.token !== void 0) {
+        token = opts.token;
+        tokenResolved = true;
+      } else {
+        const env = discoverEnvToken();
+        token = env.token;
+        tokenResolved = env.token !== null || env.skipGh;
+      }
+      this.state = {
+        limited: /* @__PURE__ */ new Set(),
+        remainingBy: {},
+        resetBy: {},
+        token,
+        tokenResolved,
+        tokenPromise: null,
+        tokenInvalid: false
+      };
+    }
     this.signal = shared?.signal;
   }
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal) {
     return new _GitHubClient(
       { budget, waitOnSearchLimit: this.waitOnSearchLimit },
-      { http: this.http, token: this.token, state: this.state, signal: signal ?? this.signal }
+      { http: this.http, state: this.state, signal: signal ?? this.signal }
     );
+  }
+  /** Cached GitHub token, or null if none is configured or async discovery has not completed yet. */
+  get token() {
+    return this.state.token;
   }
   /** True once the main (core) quota is used up. */
   get rateLimited() {
@@ -608,7 +661,7 @@ var GitHubClient = class _GitHubClient {
   }
   /** True when requests currently carry a valid GitHub token. */
   get hasActiveToken() {
-    return this.activeToken() !== null;
+    return !this.state.tokenInvalid && this.state.token !== null;
   }
   /** Forgets known limits after a reset (batch runs). */
   resetLimits() {
@@ -626,8 +679,19 @@ var GitHubClient = class _GitHubClient {
     this.stale = false;
     this.staleFetchedAt = null;
   }
-  activeToken() {
-    return this.state.tokenInvalid ? null : this.token;
+  async activeToken() {
+    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenResolved) return this.state.token;
+    if (!this.state.tokenPromise) {
+      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+        this.state.token = tok;
+        this.state.tokenResolved = true;
+        this.state.tokenPromise = null;
+        return tok;
+      });
+    }
+    await this.state.tokenPromise;
+    return this.state.tokenInvalid ? null : this.state.token;
   }
   recordStale(fetchedAt) {
     this.stale = true;
@@ -673,7 +737,7 @@ var GitHubClient = class _GitHubClient {
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = this.activeToken();
+    const token = await this.activeToken();
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
