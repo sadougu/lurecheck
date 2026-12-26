@@ -54,9 +54,10 @@ const IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|e
 
 function treeArchives(ctx: RuleContext): { path: string; size: number }[] {
   if (ctx._treeArchives !== undefined) return ctx._treeArchives;
-  return (ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
+  ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path),
-  ));
+  );
+  return ctx._treeArchives;
 }
 
 function hasManifest(ctx: RuleContext): boolean {
@@ -64,14 +65,18 @@ function hasManifest(ctx: RuleContext): boolean {
 }
 
 function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
-  if (ctx._ciBuiltReleases !== undefined) return ctx._ciBuiltReleases;
+  if (ctx._ciBuiltReleases === undefined) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
+  return ctx._ciBuiltReleases;
+}
+
+function computeCiBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return (ctx._ciBuiltReleases = { ci: false, checksums: false });
+  if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some((a) =>
     /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name),
   );
-  return (ctx._ciBuiltReleases = { ci, checksums });
+  return { ci, checksums };
 }
 
 /** Owner commits made after the copied history, or simply the owner's commits. */
@@ -84,12 +89,16 @@ const README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 
 /** Verified organization, or an account at least 3 years old with 100+ followers. */
 function isEstablished(ctx: RuleContext): boolean {
-  if (ctx._isEstablished !== undefined) return ctx._isEstablished;
+  if (ctx._isEstablished === undefined) ctx._isEstablished = computeEstablished(ctx);
+  return ctx._isEstablished;
+}
+
+function computeEstablished(ctx: RuleContext): boolean {
   const o = ctx.data.owner;
-  if (!o) return (ctx._isEstablished = false);
-  if (o.type === "Organization" && o.isVerified) return (ctx._isEstablished = true);
-  if (!o.createdAt || o.followers === null) return (ctx._isEstablished = false);
-  return (ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100);
+  if (!o) return false;
+  if (o.type === "Organization" && o.isVerified) return true;
+  if (!o.createdAt || o.followers === null) return false;
+  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 
 /** Real community activity: forks proportional to stars, watchers, and open issues/PRs. */
@@ -120,8 +129,8 @@ function isSelfBlobTextScript(l: ReadmeLink): boolean {
 }
 
 function cachedRunAnywayHits(ctx: RuleContext): string[] {
-  if (ctx._runAnywayHits !== undefined) return ctx._runAnywayHits;
-  return (ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? ""));
+  if (ctx._runAnywayHits === undefined) ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  return ctx._runAnywayHits;
 }
 
 /**
@@ -136,13 +145,14 @@ function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return (ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
-  }));
+  });
+  return ctx._suspiciousArchiveLinks;
 }
 
 // ---------------------------------------------------------------- critical
@@ -208,8 +218,8 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
 }
 
 const readmeArchiveLure: Rule = (ctx) => {
-  if (ctx._readmeArchiveLure !== undefined) return ctx._readmeArchiveLure;
-  return (ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx));
+  if (ctx._readmeArchiveLure === undefined) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  return ctx._readmeArchiveLure;
 };
 
 const obfuscatedInstall: Rule = (ctx) => {
@@ -233,7 +243,7 @@ const obfuscatedInstall: Rule = (ctx) => {
 
 const clonedHistory: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "copied-history") return null;
+  if (imp?.method !== "copied-history") return null;
   const owned = ownerCommits(ctx);
   const readmeOnly = owned.length > 0 && owned.every((c) => README_ONLY_MSG.test(c.message.trim()));
   const original = imp.original.toLowerCase();
@@ -678,7 +688,7 @@ const lookalikeOwner: Rule = (ctx) => {
 
 const sameNameAsPopular: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "same-name") return null;
+  if (imp?.method !== "same-name") return null;
   if (imp.ownerDistance !== undefined && imp.ownerDistance >= 1 && imp.ownerDistance <= 2) return null;
   const origDisplay = sanitizeInlineText(imp.original);
   return ev(

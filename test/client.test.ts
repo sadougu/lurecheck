@@ -1260,7 +1260,7 @@ describe("response body and README size caps", () => {
   });
 
   it("rejects an oversized body that must arrive whole instead of cutting it", async () => {
-    await expect(readResponseBody(new Response('{"a":"' + "x".repeat(5000) + '"}'), 1000, true)).rejects.toThrow("exceeds 1000 bytes");
+    await expect(readResponseBody(new Response(`{"a":"${"x".repeat(5000)}"}`), 1000, true)).rejects.toThrow("exceeds 1000 bytes");
     expect(await readResponseBody(new Response('{"a":1}'), 1000, true)).toBe('{"a":1}');
   });
 

@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-36NVMUPB.mjs";
+} from "./chunk-MKG36245.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -25,7 +25,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-VFE2ET7S.mjs";
+} from "./chunk-GFEXUN32.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -92,8 +92,9 @@ var TomlReader = class {
         this.expect("]]");
         const parent = this.descend(root, path.slice(0, -1));
         const name = path[path.length - 1];
-        const list = Array.isArray(parent[name]) ? parent[name] : parent[name] = [];
-        list.push(table = /* @__PURE__ */ Object.create(null));
+        if (!Array.isArray(parent[name])) parent[name] = [];
+        table = /* @__PURE__ */ Object.create(null);
+        parent[name].push(table);
       } else if (this.take("[")) {
         const path = this.key();
         this.expect("]");
@@ -214,7 +215,9 @@ var TomlReader = class {
     const known = TOML_ESCAPES[c];
     if (known !== void 0) return known;
     if (c === "u" || c === "U") {
-      const hex = this.s.slice(this.i, this.i += c === "u" ? 4 : 8);
+      const start = this.i;
+      this.i += c === "u" ? 4 : 8;
+      const hex = this.s.slice(start, this.i);
       const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
       if (code > 1114111) this.fail();
       return String.fromCodePoint(code);
@@ -952,11 +955,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-EOYQ6VJ5.mjs");
+      const { runHook } = await import("./hook-JWSATEFS.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-USCENR54.mjs");
+      const { runMcpServer } = await import("./mcp-YKKEZ6VD.mjs");
       await runMcpServer();
       return -1;
     }

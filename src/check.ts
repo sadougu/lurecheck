@@ -12,7 +12,7 @@ import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, RepoData, Target } from "./types.js";
+import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -122,7 +122,7 @@ export class Checker {
     let npmInfo: RepoData["npm"];
     let pypiInfo: RepoData["pypi"];
     let registryStaleFetchedAt: number | null = null;
-    let ref;
+    let ref: RepoRef;
     if (target.kind === "npm") {
       try {
         npmInfo = (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {

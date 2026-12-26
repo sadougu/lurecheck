@@ -65,8 +65,9 @@ class TomlReader {
         this.expect("]]");
         const parent = this.descend(root, path.slice(0, -1));
         const name = path[path.length - 1]!;
-        const list = (Array.isArray(parent[name]) ? parent[name] : (parent[name] = [])) as unknown[];
-        list.push((table = Object.create(null)));
+        if (!Array.isArray(parent[name])) parent[name] = [];
+        table = Object.create(null) as TomlTable;
+        (parent[name] as unknown[]).push(table);
       } else if (this.take("[")) {
         const path = this.key();
         this.expect("]");
@@ -199,7 +200,9 @@ class TomlReader {
     const known = TOML_ESCAPES[c];
     if (known !== undefined) return known;
     if (c === "u" || c === "U") {
-      const hex = this.s.slice(this.i, (this.i += c === "u" ? 4 : 8));
+      const start = this.i;
+      this.i += c === "u" ? 4 : 8;
+      const hex = this.s.slice(start, this.i);
       const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
       if (code > 0x10ffff) this.fail();
       return String.fromCodePoint(code);

@@ -18,6 +18,8 @@
     "build": "tsup && node scripts/copy-plugin-dist.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "lint": "biome ci --error-on-warnings .",
+    "format": "biome check --write --linter-enabled=false .",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "eval": "node dist/eval.mjs"
   },
@@ -45,6 +47,7 @@
   ],
   "license": "MIT",
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^26.6.6",
     "tsup": "^9.0.0",

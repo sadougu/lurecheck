@@ -16,7 +16,7 @@ import type {
   TreeInfo,
 } from "./types.js";
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+// biome-ignore lint/suspicious/noExplicitAny: raw API responses, narrowed by the parse functions below
 type Json = any;
 
 /** Maximum README size (bytes/characters) retained for rule evaluation. */

@@ -578,7 +578,7 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -665,7 +665,10 @@ function safeDecodeURIComponent(value) {
     return value;
   }
 }
-var STRUCTURED_ESCAPE_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+var STRUCTURED_ESCAPE_RE = (
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g
+);
 var SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
 var INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
 var LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
@@ -2054,22 +2057,26 @@ var MANIFESTS = /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml|s
 var IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
 function treeArchives(ctx) {
   if (ctx._treeArchives !== void 0) return ctx._treeArchives;
-  return ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
+  ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path)
   );
+  return ctx._treeArchives;
 }
 function hasManifest(ctx) {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
 function ciBuiltReleases(ctx) {
-  if (ctx._ciBuiltReleases !== void 0) return ctx._ciBuiltReleases;
+  if (ctx._ciBuiltReleases === void 0) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
+  return ctx._ciBuiltReleases;
+}
+function computeCiBuiltReleases(ctx) {
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return ctx._ciBuiltReleases = { ci: false, checksums: false };
+  if (!rel) return { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some(
     (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name)
   );
-  return ctx._ciBuiltReleases = { ci, checksums };
+  return { ci, checksums };
 }
 function ownerCommits(ctx) {
   const owner = ctx.meta.owner.toLowerCase();
@@ -2077,12 +2084,15 @@ function ownerCommits(ctx) {
 }
 var README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 function isEstablished(ctx) {
-  if (ctx._isEstablished !== void 0) return ctx._isEstablished;
+  if (ctx._isEstablished === void 0) ctx._isEstablished = computeEstablished(ctx);
+  return ctx._isEstablished;
+}
+function computeEstablished(ctx) {
   const o = ctx.data.owner;
-  if (!o) return ctx._isEstablished = false;
-  if (o.type === "Organization" && o.isVerified) return ctx._isEstablished = true;
-  if (!o.createdAt || o.followers === null) return ctx._isEstablished = false;
-  return ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
+  if (!o) return false;
+  if (o.type === "Organization" && o.isVerified) return true;
+  if (!o.createdAt || o.followers === null) return false;
+  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 function hasOrganicEngagement(meta) {
   return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
@@ -2104,8 +2114,8 @@ function isSelfBlobTextScript(l) {
   return !/^(true|1)$/i.test(raw);
 }
 function cachedRunAnywayHits(ctx) {
-  if (ctx._runAnywayHits !== void 0) return ctx._runAnywayHits;
-  return ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  if (ctx._runAnywayHits === void 0) ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+  return ctx._runAnywayHits;
 }
 function suspiciousArchiveLinks(ctx) {
   if (ctx._suspiciousArchiveLinks !== void 0) return ctx._suspiciousArchiveLinks;
@@ -2113,13 +2123,14 @@ function suspiciousArchiveLinks(ctx) {
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
   });
+  return ctx._suspiciousArchiveLinks;
 }
 var knownMalicious = ({ data }) => {
   if (!data.ioc) return null;
@@ -2169,8 +2180,8 @@ function computeReadmeArchiveLure(ctx) {
   );
 }
 var readmeArchiveLure = (ctx) => {
-  if (ctx._readmeArchiveLure !== void 0) return ctx._readmeArchiveLure;
-  return ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  if (ctx._readmeArchiveLure === void 0) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
+  return ctx._readmeArchiveLure;
 };
 var obfuscatedInstall = (ctx) => {
   const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
@@ -2192,7 +2203,7 @@ var obfuscatedInstall = (ctx) => {
 };
 var clonedHistory = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "copied-history") return null;
+  if (imp?.method !== "copied-history") return null;
   const owned = ownerCommits(ctx);
   const readmeOnly = owned.length > 0 && owned.every((c) => README_ONLY_MSG.test(c.message.trim()));
   const original = imp.original.toLowerCase();
@@ -2590,7 +2601,7 @@ var lookalikeOwner = (ctx) => {
 };
 var sameNameAsPopular = (ctx) => {
   const imp = ctx.data.impersonation;
-  if (!imp || imp.method !== "same-name") return null;
+  if (imp?.method !== "same-name") return null;
   if (imp.ownerDistance !== void 0 && imp.ownerDistance >= 1 && imp.ownerDistance <= 2) return null;
   const origDisplay = sanitizeInlineText(imp.original);
   return ev(

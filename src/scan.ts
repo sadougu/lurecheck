@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
@@ -137,7 +137,7 @@ function isSkillDirectory(dir: string): boolean {
 function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<string>, out: DiscoveredSource[]): void {
   const st = safeStat(rootDir);
   if (!st?.isDirectory()) return;
-  let entries;
+  let entries: Dirent[];
   try {
     entries = readdirSync(rootDir, { withFileTypes: true });
   } catch {
@@ -201,7 +201,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
 
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
-    let st;
+    let st: Stats;
     try {
       st = statSync(full);
     } catch {

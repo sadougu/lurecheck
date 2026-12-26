@@ -167,7 +167,7 @@ describe("extractTargets (hook mode)", () => {
   });
 
   it("enforces recursion depth bounds on deeply nested eval and shell commands", () => {
-    const nested = `eval 'bash -c "eval \\"bash -c '\''git clone https://github.com/a/b'\''\\""'`;
+    const nested = `eval 'bash -c "eval \\"bash -c '''git clone https://github.com/a/b'''\\""'`;
     expect(fmt(nested)).toEqual([]);
   });
 

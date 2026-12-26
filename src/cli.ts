@@ -13,7 +13,7 @@ import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanScope } from "./types.js";
+import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.5";
@@ -147,7 +147,7 @@ async function cmdScan(flags: Flags): Promise<number> {
   }
 
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  let report;
+  let report: ScanReport;
   try {
     report = await scanLocalConfigs(checker, {
       paths: flags.positional.length > 0 ? flags.positional : undefined,
