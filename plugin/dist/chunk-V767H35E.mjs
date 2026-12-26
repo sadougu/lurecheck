@@ -600,8 +600,29 @@ function parseRepoField(raw) {
   if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
   return null;
 }
+function extractProvenance(version) {
+  const att = version?.dist?.attestations;
+  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+}
 async function lookupNpm(http, name, signal) {
-  const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
+  const isScoped = name.startsWith("@");
+  const path = isScoped ? name.replace("/", "%2F") : name;
+  if (!isScoped) {
+    const { response: response2 } = await http.get(`https://registry.npmjs.org/${path}/latest`, { Accept: "application/json" }, DAY / 4, signal);
+    if (response2.status === 200) {
+      const version2 = JSON.parse(response2.body);
+      const repository2 = parseRepoField(version2.repository) ?? parseRepoField(version2.bugs) ?? parseRepoField(version2.homepage);
+      return {
+        name,
+        repository: repository2,
+        hasProvenance: extractProvenance(version2),
+        latest: version2.version ?? null
+      };
+    }
+    if (response2.status !== 404 && response2.status !== 405) {
+      throw new Error(`npm registry HTTP ${response2.status}`);
+    }
+  }
   const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
@@ -609,9 +630,7 @@ async function lookupNpm(http, name, signal) {
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : void 0;
   const repository = parseRepoField(version?.repository ?? data.repository) ?? parseRepoField(version?.bugs ?? data.bugs) ?? parseRepoField(version?.homepage ?? data.homepage);
-  const att = version?.dist?.attestations;
-  const hasProvenance = Boolean(att && typeof att === "object" && (att.provenance || att.url));
-  return { name, repository, hasProvenance, latest };
+  return { name, repository, hasProvenance: extractProvenance(version), latest };
 }
 
 // src/util.ts
@@ -730,7 +749,7 @@ async function findImpersonation(gh, meta, commits) {
   if (foreign?.authorLogin) {
     const orig = await gh.json(`/repos/${foreign.authorLogin}/${meta.name}`);
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`);
+      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
       if (commit) {
         return {
           original: orig.full_name,
@@ -751,7 +770,7 @@ async function findImpersonation(gh, meta, commits) {
     if (hit) {
       if (foreign) {
         try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`);
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
           if (commit) {
             return {
               original: hit.full_name,
@@ -807,7 +826,7 @@ async function collectRepo(ref, deps) {
       data.readme = await gh.text(`${base}/readme`, "application/vnd.github.raw") ?? "";
     },
     commits: async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
+      const list = await gh.json(`${base}/commits?per_page=30`);
       data.commits = list ? parseCommits(list) : [];
     },
     tree: async () => {

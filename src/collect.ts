@@ -128,7 +128,7 @@ export async function findImpersonation(
   if (foreign?.authorLogin) {
     const orig = await gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`);
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`);
+      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
       if (commit) {
         return {
           original: orig.full_name,
@@ -154,7 +154,7 @@ export async function findImpersonation(
       // Organization-owned originals have human commit authors, so step 1 misses them; verify the foreign commit SHA here.
       if (foreign) {
         try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`);
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
           if (commit) {
             return {
               original: hit.full_name,
@@ -226,7 +226,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";
     },
     commits: async () => {
-      const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
+      const list = await gh.json<Json[]>(`${base}/commits?per_page=30`);
       data.commits = list ? parseCommits(list) : [];
     },
     tree: async () => {
