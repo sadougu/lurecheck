@@ -226,7 +226,7 @@ var Http = class {
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
     if (opts?.beforeNetwork) {
       try {
         await opts.beforeNetwork();
@@ -258,7 +258,7 @@ var Http = class {
       this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
-    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+    if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
@@ -734,10 +734,13 @@ var IOC_SOURCES = [
   }
 ];
 var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
+var LOCAL_SOURCE = "local";
 var IocStore = class _IocStore {
   entries = /* @__PURE__ */ new Map();
   loaded = [];
+  stale = [];
   failed = [];
+  staleFetchedAt = null;
   /** Builds a store from known `owner/repo` strings (tests, local lists). */
   static fromList(list, sourceId = "local") {
     const store = new _IocStore();
@@ -745,17 +748,30 @@ var IocStore = class _IocStore {
     store.loaded.push(sourceId);
     return store;
   }
-  /** Loads every public source (cached for 24h) plus an optional local file. */
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
     const store = new _IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
     await Promise.all(
       sources.map(async (src) => {
         try {
-          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS, opts.signal);
+          const { response, stale, fetchedAt } = await http.get(
+            src.url,
+            { Accept: "text/plain" },
+            IOC_TTL_MS,
+            opts.signal,
+            { staleIfError: true }
+          );
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
-          store.loaded.push(src.id);
+          if (stale) {
+            store.stale.push(src.id);
+            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
+              store.staleFetchedAt = fetchedAt;
+            }
+          } else {
+            store.loaded.push(src.id);
+          }
         } catch {
           store.failed.push(src.id);
         }
@@ -765,9 +781,9 @@ var IocStore = class _IocStore {
     if (local) {
       try {
         store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
-        store.loaded.push("local");
+        store.loaded.push(LOCAL_SOURCE);
       } catch {
-        store.failed.push("local");
+        store.failed.push(LOCAL_SOURCE);
       }
     }
     return store;
@@ -782,6 +798,14 @@ var IocStore = class _IocStore {
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
+  }
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic() {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry() {
+    return this.missingPublic || this.stale.length > 0;
   }
   get size() {
     return this.entries.size;
@@ -830,6 +854,8 @@ function coverageOf(data) {
     ...data.resetAt ? { resetAt: data.resetAt } : {},
     ...data.stale ? { stale: true } : {},
     ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
+    ...data.iocStale ? { iocStale: true } : {},
+    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
     ...data.tokenInvalid ? { tokenInvalid: true } : {}
   };
 }
@@ -1086,7 +1112,27 @@ async function collectRepo(ref, deps) {
   const failures = [];
   let extraStale = false;
   let extraStaleFetchedAt = null;
+  const iocDisabled = deps.iocDisabled ?? deps.ioc === null;
   const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+  const applyIoc = (store, ...refs) => {
+    data.ioc = null;
+    for (const r of refs) {
+      const hit = store?.lookup(r);
+      if (hit) {
+        data.ioc = hit;
+        break;
+      }
+    }
+    if (iocDisabled) return;
+    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
+      data.missing.push("ioc");
+    } else if (store.stale.length > 0) {
+      data.iocStale = true;
+      if (store.staleFetchedAt) {
+        data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
+      }
+    }
+  };
   const recordExtraStale = (fetchedAt) => {
     extraStale = true;
     if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
@@ -1123,12 +1169,12 @@ async function collectRepo(ref, deps) {
     metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   const meta = parseMeta(metaJson);
@@ -1149,7 +1195,7 @@ async function collectRepo(ref, deps) {
   };
   const parallelTasks = [
     iocPromise.then((store) => {
-      data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
+      applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
       const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
@@ -2224,35 +2270,66 @@ function checkerOptionsFromEnv(env = process.env) {
 }
 var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
 var IOC_RETRY_MS = 60 * 1e3;
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      resolve(null);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(null);
+      }
+    );
+  });
+}
 var Checker = class {
   gh;
   iocPromise;
   iocLoadedAt = 0;
-  iocFailedOnly = false;
+  iocNeedsRetry = false;
   fixedIoc;
+  iocDisabled;
+  /** Shared loads outlive any single caller; only `dispose` cancels them. */
+  iocAbort = new AbortController();
   opts;
   constructor(opts = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
     this.fixedIoc = opts.ioc !== void 0;
+    this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
+    if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
-    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocFailedOnly && age > IOC_RETRY_MS);
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
-      this.iocFailedOnly = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal }).then((store) => {
-        this.iocFailedOnly = store.loaded.length === 0 && store.failed.length > 0;
+      this.iocNeedsRetry = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
         return store;
       }).catch(() => {
-        this.iocFailedOnly = true;
+        this.iocNeedsRetry = true;
+        this.iocLoadedAt = Date.now();
         return null;
       });
     }
-    return this.iocPromise;
+    return raceWithSignal(this.iocPromise, signal);
+  }
+  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  dispose() {
+    this.iocAbort.abort();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
@@ -2330,6 +2407,7 @@ var Checker = class {
     const data = await collectRepo(ref, {
       gh,
       ioc: iocPromise,
+      iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now()
     });

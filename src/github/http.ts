@@ -230,6 +230,8 @@ export interface HttpGetOptions {
   maxStaleMs?: number;
   /** Maximum response body bytes to read from the network before truncating. */
   maxBodyBytes?: number;
+  /** Opt-in stale-if-error mode: return an expired cached 200 response on transport failure or any non-200 status. */
+  staleIfError?: boolean;
 }
 
 export interface HttpGetResult {
@@ -302,7 +304,12 @@ export class Http {
     }
 
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError
+      ? ttlMs > 0 &&
+        cached !== null &&
+        cached.status === 200 &&
+        (opts.maxStaleMs === undefined || (opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs))
+      : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
 
     if (opts?.beforeNetwork) {
       try {
@@ -339,7 +346,7 @@ export class Http {
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
 
-    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+    if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
