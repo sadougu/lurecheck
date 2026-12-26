@@ -18,7 +18,8 @@ export function levenshtein(a: string, b: string): number {
 }
 
 // Deliberately narrow: lures stuff topics with generic words like "plugin", so those do not count.
-const AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
+const AGENT_WORDS =
+  /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
 
 /** True when the repo presents itself as an agent skill, MCP server or agent plugin. */
 export function looksLikeAgentArtifact(meta: Pick<RepoMeta, "name" | "description" | "topics">): boolean {
@@ -92,7 +93,12 @@ export function sanitizeInlineText(input: string, maxLen = 160): string {
   if (Number.isFinite(maxLen) && maxLen > 0) {
     const chars = Array.from(out);
     if (chars.length > maxLen) {
-      return maxLen <= 1 ? "…" : `${chars.slice(0, maxLen - 1).join("").trimEnd()}…`;
+      return maxLen <= 1
+        ? "…"
+        : `${chars
+            .slice(0, maxLen - 1)
+            .join("")
+            .trimEnd()}…`;
     }
   }
   return out;

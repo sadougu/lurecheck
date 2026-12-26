@@ -82,7 +82,14 @@ export function coverageOf(data: RepoData): Coverage {
 export function decide(
   data: RepoData,
   evidence: Evidence[],
-): { verdict: Verdict; score: number; scoreBreakdown: ScoreBreakdown; risk: Evidence[]; trust: Evidence[]; coverage: Coverage } {
+): {
+  verdict: Verdict;
+  score: number;
+  scoreBreakdown: ScoreBreakdown;
+  risk: Evidence[];
+  trust: Evidence[];
+  coverage: Coverage;
+} {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);

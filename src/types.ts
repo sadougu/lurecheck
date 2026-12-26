@@ -18,14 +18,7 @@ export interface Evidence {
   data?: Record<string, unknown>;
 }
 
-export type Verdict =
-  | "known-malicious"
-  | "high"
-  | "review"
-  | "no-lure-signals"
-  | "incomplete"
-  | "not-found"
-  | "error";
+export type Verdict = "known-malicious" | "high" | "review" | "no-lure-signals" | "incomplete" | "not-found" | "error";
 
 export interface RepoRef {
   owner: string;

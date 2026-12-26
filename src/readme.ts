@@ -25,9 +25,12 @@ export const LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$
 /** Other binaries: plausible for real apps, still worth noting. */
 const OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|svg|webp|avif|bmp|ico)$/i;
-const IMAGE_HOSTS = /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images\.githubusercontent\.com|private-user-images\.githubusercontent\.com|camo\.githubusercontent\.com|forthebadge\.com|readme-typing-svg\.demolab\.com|skillicons\.dev)$/i;
-const DIRECT_FILE_HOSTS = /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|anonfiles\.com|pixeldrain\.com|workupload\.com|sendspace\.com)$/i;
-const SHORTENER_HOSTS = /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su|rebrand\.ly|clck\.ru)$/i;
+const IMAGE_HOSTS =
+  /(^|\.)(img\.shields\.io|shields\.io|badgen\.net|user-images\.githubusercontent\.com|private-user-images\.githubusercontent\.com|camo\.githubusercontent\.com|forthebadge\.com|readme-typing-svg\.demolab\.com|skillicons\.dev)$/i;
+const DIRECT_FILE_HOSTS =
+  /(^|\.)(mediafire\.com|mega\.nz|gofile\.io|anonfiles\.com|pixeldrain\.com|workupload\.com|sendspace\.com)$/i;
+const SHORTENER_HOSTS =
+  /(^|\.)(bit\.ly|tinyurl\.com|cutt\.ly|t\.ly|is\.gd|rb\.gy|shorturl\.at|goo\.su|rebrand\.ly|clck\.ru)$/i;
 const CLOUD_DRIVE_HOSTS = /(^|\.)(dropbox\.com|drive\.google\.com)$/i;
 const NON_RESOURCE_FILEHOST_PATH =
   /^\/(index\.html?|home|about|pricing|plans?|pro|business|enterprise|features?|login|signin|sign-in|signup|sign-up|register|account|help|support|docs?|developers?|api|blog|news|press|careers?|contact|privacy|terms|legal|security|status|start|sync|desktop|mobile|apps?)(\/|$)/i;
@@ -138,7 +141,8 @@ function hasFilehostResource(
   const hasPayloadHash = u.hash.length > 2 && /^#[!F]/i.test(u.hash);
   if (opts.requirePath && !hasPath) return false;
   if (!hasPath && !hasQuery && !hasPayloadHash) return false;
-  if (opts.checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash) return false;
+  if (opts.checkGenericPages && hasPath && NON_RESOURCE_FILEHOST_PATH.test(path) && !hasQuery && !hasPayloadHash)
+    return false;
   if (!hasPayloadHash) {
     if (/(^|\.)drive\.google\.com$/i.test(host) && DRIVE_NON_RESOURCE_PATH.test(path)) return false;
     if (/(^|\.)mega\.nz$/i.test(host) && MEGA_NON_RESOURCE_PATH.test(path)) return false;
@@ -175,7 +179,8 @@ function classifyLinkWithPrefixes(
   const isGithub = host === "github.com" || host === "www.github.com";
   const path = safeDecodeURIComponent(u.pathname);
   const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
-  const isSelfSubpath = (lowerPath: string, suffix: string) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
+  const isSelfSubpath = (lowerPath: string, suffix: string) =>
+    selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
   const linkOwner =
     isGithub || host === "raw.githubusercontent.com" || host === "nightly.link" || host === "codeload.github.com"
@@ -227,7 +232,10 @@ function classifyLinkWithPrefixes(
   if (DIRECT_FILE_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: true })) {
     return { kind: "filehost", filehostKind: "direct" };
   }
-  if (SHORTENER_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: false, requirePath: true })) {
+  if (
+    SHORTENER_HOSTS.test(host) &&
+    hasFilehostResource(u, host, path, { checkGenericPages: false, requirePath: true })
+  ) {
     return { kind: "filehost", filehostKind: "shortener" };
   }
   if (CLOUD_DRIVE_HOSTS.test(host) && hasFilehostResource(u, host, path, { checkGenericPages: true })) {
@@ -277,7 +285,13 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
     const codeString = CODE_STRING_PREFIX.test(contextIndex <= 80 ? `\n${context}` : context);
     found.push({
       index,
-      link: { url: cleanUrl, context, ...classified, ...(otherRepo ? { otherRepo } : {}), ...(codeString ? { codeString } : {}) },
+      link: {
+        url: cleanUrl,
+        context,
+        ...classified,
+        ...(otherRepo ? { otherRepo } : {}),
+        ...(codeString ? { codeString } : {}),
+      },
     });
   };
 
@@ -298,7 +312,9 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
 }
 
 /** The other repository the README sends people to most, if any. */
-export function dominantOtherRepo(stats: ReadmeStats): { repo: string; count: number; releaseLinks: number; share: number } | null {
+export function dominantOtherRepo(
+  stats: ReadmeStats,
+): { repo: string; count: number; releaseLinks: number; share: number } | null {
   const counts = new Map<string, { count: number; releaseLinks: number }>();
   for (const l of stats.clickable) {
     if (!l.otherRepo) continue;
@@ -344,9 +360,15 @@ export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] =
 export const RUN_ANYWAY_PATTERNS: { id: string; re: RegExp }[] = [
   { id: "run-anyway", re: /\b(click|select|press)\s+["“]?(more info|run anyway)/i },
   { id: "smartscreen", re: /windows protected your pc|smartscreen/i },
-  { id: "disable-av", re: /\b(disable|turn off|deactivate|pause)\s+(your\s+)?(antivirus|anti-virus|windows defender|defender|real-time protection|firewall)/i },
+  {
+    id: "disable-av",
+    re: /\b(disable|turn off|deactivate|pause)\s+(your\s+)?(antivirus|anti-virus|windows defender|defender|real-time protection|firewall)/i,
+  },
   { id: "av-exclusion", re: /\badd (an )?exclusion\b|\bwhitelist (it|the file|the folder)\b/i },
-  { id: "no-tech-skill", re: /\b(no|without any|do not need any|don't need any)\s+(technical|programming|coding)\s+(knowledge|skills|experience)/i },
+  {
+    id: "no-tech-skill",
+    re: /\b(no|without any|do not need any|don't need any)\s+(technical|programming|coding)\s+(knowledge|skills|experience)/i,
+  },
   { id: "archive-password", re: /\b(archive|zip|rar)\s+password\b|\bpassword\s*[:：]\s*\S{3,}/i },
   { id: "double-click-exe", re: /double[- ]click\s+(the\s+)?[\w.-]*\.(exe|cmd|bat|msi|scr)\b/i },
 ];
@@ -383,7 +405,9 @@ export const OBFUSCATED_INSTALL_PATTERNS: { id: string; test: (markdown: string)
   {
     id: "base64-pipe-shell",
     test: (md) =>
-      /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(md),
+      /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
+        md,
+      ),
   },
   {
     id: "base64-herestring-shell",
@@ -410,12 +434,18 @@ export function fakeMetricBadges(markdown: string): string[] {
   }
   for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
     const params = new URLSearchParams(m[1] ?? "");
-    const label = sanitizeInlineText(params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const label = sanitizeInlineText(params.get("label") ?? "")
+      .toLowerCase()
+      .replace(/_/g, " ")
+      .trim();
     const message = sanitizeInlineText(params.get("message") ?? "");
     if (FAKE_METRIC_LABEL.test(label) && message) out.push(sanitizeInlineText(`${label}-${message}`));
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? "")).toLowerCase().replace(/_/g, " ").trim();
+    const label = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? ""))
+      .toLowerCase()
+      .replace(/_/g, " ")
+      .trim();
     const value = sanitizeInlineText(safeDecodeURIComponent(m[2] ?? ""));
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(sanitizeInlineText(`${label}/${value}`));
   }

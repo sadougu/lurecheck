@@ -4,7 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-MKG36245.mjs";
+} from "./chunk-T62ADRR6.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-GFEXUN32.mjs";
+} from "./chunk-HN4AOXI3.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -150,7 +150,13 @@ ${userHint}` : reason;
       return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
     }
     if (opts.agent === "codex") {
-      return isKnownMalicious || isHeuristicHigh || isTruncated ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
+      return isKnownMalicious || isHeuristicHigh || isTruncated ? JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: reason
+        }
+      }) : null;
     }
     return JSON.stringify({
       ...userHint ? { systemMessage: userHint } : {},
@@ -163,7 +169,13 @@ ${userHint}` : reason;
       return JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason });
     }
     if (opts.agent === "codex") {
-      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      return JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: reason
+        }
+      });
     }
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason }

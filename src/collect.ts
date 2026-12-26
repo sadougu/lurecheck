@@ -2,7 +2,6 @@ import type { GitHubClient } from "./github/client.js";
 import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
-import { levenshtein, looksLikeAgentArtifact } from "./util.js";
 import type {
   CommitInfo,
   DailyStars,
@@ -15,6 +14,7 @@ import type {
   RepoRef,
   TreeInfo,
 } from "./types.js";
+import { levenshtein, looksLikeAgentArtifact } from "./util.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: raw API responses, narrowed by the parse functions below
 type Json = any;
@@ -90,7 +90,9 @@ export function parseReleases(list: Json[]): ReleaseInfo[] {
 export function parseTree(j: Json): TreeInfo {
   return {
     truncated: Boolean(j.truncated),
-    files: (j.tree ?? []).filter((t: Json) => t.type === "blob").map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
+    files: (j.tree ?? [])
+      .filter((t: Json) => t.type === "blob")
+      .map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
   };
 }
 
@@ -103,7 +105,8 @@ async function nullIfBlocked<T>(probe: Promise<T | null>): Promise<T | null> {
   try {
     return await probe;
   } catch (err) {
-    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable")) return null;
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable"))
+      return null;
     throw err;
   }
 }
@@ -125,11 +128,19 @@ export async function findImpersonation(
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
-  const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
+  const foreign = commits?.find(
+    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin),
+  );
   if (foreign?.authorLogin) {
     const orig = await nullIfBlocked(gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`));
-    if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await nullIfBlocked(gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"));
+    if (
+      orig &&
+      String(orig.full_name).toLowerCase() !== self &&
+      (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)
+    ) {
+      const commit = await nullIfBlocked(
+        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"),
+      );
       if (commit) {
         return {
           original: orig.full_name,
@@ -278,7 +289,9 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
 
   const createdMs = Date.parse(meta.createdAt);
-  const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000 : Number.NaN;
+  const ageDays = Number.isFinite(createdMs)
+    ? ((deps.now ?? new Date()).getTime() - createdMs) / 86_400_000
+    : Number.NaN;
   // starBurst only fires when total stars >= 100 and the 30-week history covers repo creation (<= 203 days).
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
   const needsMcpRegistry =

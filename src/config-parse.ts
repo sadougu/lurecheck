@@ -47,7 +47,16 @@ export function parseJsonConfig(content: string): unknown {
 
 type TomlTable = { [key: string]: unknown };
 
-const TOML_ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b", '"': '"', "\\": "\\" };
+const TOML_ESCAPES: Record<string, string> = {
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  '"': '"',
+  "\\": "\\",
+};
 const TOML_MAX_DEPTH = 50;
 
 /** Reads TOML tables, dotted keys, strings, arrays and inline tables. Numbers, dates and booleans stay raw text. */

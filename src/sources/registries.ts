@@ -1,4 +1,4 @@
-import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
+import { type Http, type HttpResponse, HttpStatusError, isRateLimitResponse } from "../github/http.js";
 import { githubRefFromString, githubShortRefFromString, normalizePypiName, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, PypiInfo, RepoRef } from "../types.js";
 
@@ -77,7 +77,12 @@ export async function lookupNpm(
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
   const fetchMeta = async (suffix = "") => {
-    const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    const { response, stale, fetchedAt } = await http.get(
+      `https://registry.npmjs.org/${path}${suffix}`,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal,
+    );
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
     return response;
   };
@@ -87,9 +92,7 @@ export async function lookupNpm(
     if (response.status === 200) {
       const version = JSON.parse(response.body) as NpmVersionMeta;
       const repository =
-        parseRepoField(version.repository) ??
-        parseRepoField(version.bugs) ??
-        parseRepoField(version.homepage);
+        parseRepoField(version.repository) ?? parseRepoField(version.bugs) ?? parseRepoField(version.homepage);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repository) {
         return {

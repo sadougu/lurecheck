@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Checker } from "../src/check.js";
 import { discoverToken } from "../src/github/client.js";
-import { Http, defaultCacheDir } from "../src/github/http.js";
+import { defaultCacheDir, Http } from "../src/github/http.js";
 import { IOC_SOURCES } from "../src/sources/ioc.js";
 import { githubRefFromString } from "../src/target.js";
 import type { CheckResult } from "../src/types.js";
@@ -57,7 +57,11 @@ async function sample(): Promise<void> {
   // --exclude <samples.json>: keep a held-out set disjoint from a sample the rules were tuned on.
   const excludeFile = arg("exclude");
   const excluded = new Set<string>(
-    excludeFile ? (JSON.parse(readFileSync(excludeFile, "utf8")) as { samples: Sample[] }).samples.map((s) => s.target.toLowerCase()) : [],
+    excludeFile
+      ? (JSON.parse(readFileSync(excludeFile, "utf8")) as { samples: Sample[] }).samples.map((s) =>
+          s.target.toLowerCase(),
+        )
+      : [],
   );
   const seed = Number(arg("seed", "42"));
   const out = arg("out", "eval/samples.json")!;
@@ -68,7 +72,9 @@ async function sample(): Promise<void> {
   ];
   mkdirSync("eval", { recursive: true });
   writeFileSync(out, JSON.stringify({ nLures, seed, samples }, null, 1));
-  console.log(`wrote ${out}: ${samples.length} candidates (${nLures} live lures wanted, ${legit.length} legit, ${excluded.size} excluded)`);
+  console.log(
+    `wrote ${out}: ${samples.length} candidates (${nLures} live lures wanted, ${legit.length} legit, ${excluded.size} excluded)`,
+  );
 }
 
 async function run(): Promise<void> {
@@ -114,7 +120,8 @@ async function run(): Promise<void> {
     );
   }
   const pick = (label: Sample["label"]) => rows.filter((r) => r.sample.label === label);
-  const rate = (xs: typeof rows, f: (r: CheckResult) => boolean) => (xs.length ? (100 * xs.filter((x) => f(x.result)).length) / xs.length : 0);
+  const rate = (xs: typeof rows, f: (r: CheckResult) => boolean) =>
+    xs.length ? (100 * xs.filter((x) => f(x.result)).length) / xs.length : 0;
   const L = pick("lure");
   const G = pick("legit");
   const flagged = (r: CheckResult) => r.verdict === "high" || r.verdict === "review";
@@ -133,7 +140,8 @@ async function run(): Promise<void> {
     }
   }
   console.log("\nrule hits (lure / legit):");
-  for (const [id, c] of [...ruleCounts].sort((a, b) => b[1].lure - a[1].lure)) console.log(`  ${id.padEnd(30)} ${c.lure} / ${c.legit}`);
+  for (const [id, c] of [...ruleCounts].sort((a, b) => b[1].lure - a[1].lure))
+    console.log(`  ${id.padEnd(30)} ${c.lure} / ${c.legit}`);
   mkdirSync("eval/results", { recursive: true });
   writeFileSync(`eval/results/${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(rows, null, 1));
 }

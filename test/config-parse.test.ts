@@ -9,7 +9,8 @@ describe("parseJsonConfig", () => {
   });
 
   it("still rejects broken JSON", () => {
-    for (const bad of ["", "{", '{"a" 1}', "[1,,2]", '{"a":1}}', "/* open"]) expect(() => parseJsonConfig(bad), bad).toThrow(ConfigSyntaxError);
+    for (const bad of ["", "{", '{"a" 1}', "[1,,2]", '{"a":1}}', "/* open"])
+      expect(() => parseJsonConfig(bad), bad).toThrow(ConfigSyntaxError);
   });
 });
 

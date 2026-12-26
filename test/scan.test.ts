@@ -9,8 +9,8 @@ import {
   discoverLocalSources,
   extractTargetsFromGitConfig,
   parseSkillMarkdown,
-  scanLocalConfigs,
   ScanPathError,
+  scanLocalConfigs,
 } from "../src/scan.js";
 import type { CheckResult, Verdict } from "../src/types.js";
 
@@ -86,7 +86,11 @@ describe("discoverLocalSources", () => {
     writeNested(cwd, ".mcp.json", '{"mcpServers":{}}');
     writeNested(cwd, ".cursor/mcp.json", '{"mcpServers":{}}');
     writeNested(cwd, ".vscode/mcp.json", '{"servers":{}}');
-    writeNested(cwd, "skills/proj-skill/.git/config", '[remote "origin"]\n  url = https://github.com/acme/proj-skill.git\n');
+    writeNested(
+      cwd,
+      "skills/proj-skill/.git/config",
+      '[remote "origin"]\n  url = https://github.com/acme/proj-skill.git\n',
+    );
 
     const macAll = discoverLocalSources({ scope: "all", cwd, homeDir: home, platform: "darwin", env: {} });
     expect(macAll.map((s) => s.agent)).toEqual(
@@ -240,7 +244,11 @@ url = "https://github.com/acme/codex-mcp"
     );
 
     // Project skill dir with .git/config and local-only skill
-    writeNested(cwd, "skills/git-skill/.git/config", '[remote "origin"]\n url = https://github.com/acme/git-skill.git\n');
+    writeNested(
+      cwd,
+      "skills/git-skill/.git/config",
+      '[remote "origin"]\n url = https://github.com/acme/git-skill.git\n',
+    );
     writeNested(cwd, "skills/local-skill/SKILL.md", "---\nname: local-only-skill\n---\nNo external installs.\n");
 
     const { checker, calls, getMaxInFlight } = stubChecker({
@@ -350,7 +358,9 @@ MY_SECRET = "${secrets[2]}"
     const badToml = writeNested(dir, "bad.toml", "[mcp_servers.broken\ncommand = 'npx'");
     const { checker } = stubChecker();
 
-    await expect(scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] })).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] })).rejects.toThrow(
+      ScanPathError,
+    );
     await expect(scanLocalConfigs(checker, { paths: [badJson] })).rejects.toThrow(ScanPathError);
     await expect(scanLocalConfigs(checker, { paths: [badToml] })).rejects.toThrow(ScanPathError);
 
@@ -364,7 +374,9 @@ MY_SECRET = "${secrets[2]}"
     });
     expect(report.summary.targets).toBe(0);
     expect(report.summary.worstVerdict).toBeNull();
-    expect(report.unreadable).toEqual([{ source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" }]);
+    expect(report.unreadable).toEqual([
+      { source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" },
+    ]);
     expect(report.summary.unreadable).toBe(1);
     expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
     expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
@@ -372,10 +384,17 @@ MY_SECRET = "${secrets[2]}"
 
   it("does not quote a file it cannot parse", async () => {
     const dir = makeTempDir("lurecheck-quote-");
-    const files = { ".env": "API_KEY=sk-live-SECRET\n", "key.json": "hunter2-SECRET", "a.json": '{"a":"sk-SECRET"x}', "a.toml": 'k = "sk-SECRET" x' };
+    const files = {
+      ".env": "API_KEY=sk-live-SECRET\n",
+      "key.json": "hunter2-SECRET",
+      "a.json": '{"a":"sk-SECRET"x}',
+      "a.toml": 'k = "sk-SECRET" x',
+    };
     const { checker } = stubChecker();
     for (const [name, content] of Object.entries(files)) {
-      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch((e: unknown) => e);
+      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch(
+        (e: unknown) => e,
+      );
       expect(err, name).toBeInstanceOf(ScanPathError);
       expect((err as Error).message, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
     }
@@ -413,8 +432,12 @@ args = [
 `,
     );
     const { checker, calls } = stubChecker();
-    const report = await scanLocalConfigs(checker, { paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")] });
-    expect(new Set(calls)).toEqual(new Set(["npm:jsonc-mcp", "npm:win-mcp", "npm:wincmd-mcp", "npm:dotted-mcp", "npm:inline-mcp"]));
+    const report = await scanLocalConfigs(checker, {
+      paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")],
+    });
+    expect(new Set(calls)).toEqual(
+      new Set(["npm:jsonc-mcp", "npm:win-mcp", "npm:wincmd-mcp", "npm:dotted-mcp", "npm:inline-mcp"]),
+    );
     expect(report.results.map((r) => r.name)).toContain("inline");
   });
 
@@ -443,7 +466,10 @@ args = [
     expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell"]);
     const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
     expect(reasons).toEqual({
-      docker: "unsupported-source", uvWith: "unsupported-source", uvLocal: "local-only", node: "local-only",
+      docker: "unsupported-source",
+      uvWith: "unsupported-source",
+      uvLocal: "local-only",
+      node: "local-only",
     });
     expect(formatScanReport(report, "en", false)).toContain("NOT checked");
   });

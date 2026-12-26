@@ -101,7 +101,12 @@ export function localizedInvalidTargetError(raw: string): Localized {
   };
 }
 
-export function localizedLookupError(ecosystem: Ecosystem, name: string, reason: FailureReason, status?: number): Localized {
+export function localizedLookupError(
+  ecosystem: Ecosystem,
+  name: string,
+  reason: FailureReason,
+  status?: number,
+): Localized {
   switch (reason) {
     case "timeout":
       return {

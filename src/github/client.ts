@@ -2,11 +2,11 @@ import { execFile, execFileSync } from "node:child_process";
 import {
   BudgetError,
   Http,
+  type HttpOptions,
+  type HttpResponse,
   HttpStatusError,
   isRateLimitResponse,
   RateLimitError,
-  type HttpOptions,
-  type HttpResponse,
 } from "./http.js";
 
 export const API = "https://api.github.com";
@@ -218,7 +218,11 @@ export class GitHubClient {
     }
   }
 
-  private recordResponseHeaders(response: HttpResponse, pool: "core" | "search", countCall: boolean): "core" | "search" {
+  private recordResponseHeaders(
+    response: HttpResponse,
+    pool: "core" | "search",
+    countCall: boolean,
+  ): "core" | "search" {
     if (countCall) this.calls++;
     const reported = response.headers["x-ratelimit-resource"];
     const resource = reported === "core" || reported === "search" ? reported : pool;

@@ -6,7 +6,7 @@ import { VERSION } from "./cli.js";
 import { localizeCheckError } from "./i18n.js";
 import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
-import { scanLocalConfigs, ScanPathError } from "./scan.js";
+import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
 import type { CheckResult, Evidence, Lang, ScanReport, Target } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
@@ -132,9 +132,18 @@ const rankCandidatesOutputShape = {
 const scanReportOutputShape = {
   scope: z.string(),
   scannedAt: z.string(),
-  summary: z.looseObject({ sources: z.number(), targets: z.number(), skipped: z.number(), worstVerdict: verdictSchema.nullable() }),
-  results: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape })),
-  skipped: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() })),
+  summary: z.looseObject({
+    sources: z.number(),
+    targets: z.number(),
+    skipped: z.number(),
+    worstVerdict: verdictSchema.nullable(),
+  }),
+  results: z.array(
+    z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape }),
+  ),
+  skipped: z.array(
+    z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() }),
+  ),
   unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
 };
 
@@ -242,11 +251,7 @@ function trustWeight(r: CheckResult): number {
 
 /** Orders candidates from most to least trustworthy: cleaner verdict, lower risk score, stronger trust signals. */
 export function compareCandidates(a: CheckResult, b: CheckResult): number {
-  return (
-    VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] ||
-    a.score - b.score ||
-    trustWeight(a) - trustWeight(b)
-  );
+  return VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score || trustWeight(a) - trustWeight(b);
 }
 
 export function createServer(checker = new Checker(checkerOptionsFromEnv())): McpServer {
@@ -264,7 +269,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         GUIDANCE,
       inputSchema: {
         target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
-        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema
+          .optional()
+          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: checkResultShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -290,7 +297,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         GUIDANCE,
       inputSchema: {
         command: z.string().describe("The shell command you are about to run"),
-        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema
+          .optional()
+          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: checkInstallCommandOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -342,7 +351,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         GUIDANCE,
       inputSchema: {
         targets: z.array(z.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
-        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema
+          .optional()
+          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: rankCandidatesOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -353,11 +364,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
         const isEdge = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
-        const scorePart = isEdge
-          ? ""
-          : activeLang === "zh"
-            ? ` (风险分 ${r.score})`
-            : ` (score ${r.score})`;
+        const scorePart = isEdge ? "" : activeLang === "zh" ? ` (风险分 ${r.score})` : ` (score ${r.score})`;
         const flags: string[] = [];
         if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "过期缓存" : "stale cache");
         if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "过期 IOC" : "stale ioc");
@@ -403,7 +410,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           .enum(["user", "project", "all"])
           .optional()
           .describe("Discovery scope when paths is omitted (default: all)"),
-        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+        lang: langSchema
+          .optional()
+          .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
       },
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -420,7 +429,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           structuredContent: serializeScanReport(report, activeLang),
         };
       } catch (err) {
-        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
+        if (err instanceof ScanPathError)
+          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
         throw err;
       }
     },

@@ -80,11 +80,12 @@ function truncationLine(checkedCount: number, uncheckedTargets: Target[], lang: 
   const total = checkedCount + uncheckedTargets.length;
   const shown = uncheckedTargets.slice(0, 5).map(formatTargetId);
   const extra = uncheckedTargets.length - shown.length;
-  const list = extra > 0
-    ? lang === "zh"
-      ? `${shown.join("、")} 等 ${uncheckedTargets.length} 个`
-      : `${shown.join(", ")} (+${extra} more)`
-    : shown.join(lang === "zh" ? "、" : ", ");
+  const list =
+    extra > 0
+      ? lang === "zh"
+        ? `${shown.join("、")} 等 ${uncheckedTargets.length} 个`
+        : `${shown.join(", ")} (+${extra} more)`
+      : shown.join(lang === "zh" ? "、" : ", ");
   return lang === "zh"
     ? `命令包含 ${total} 个独立目标，仅检查了前 ${checkedCount} 个。未检查的目标（${uncheckedTargets.length} 个）：${list}。`
     : `Command contains ${total} unique targets; only the first ${checkedCount} were checked. Unchecked targets (${uncheckedTargets.length}): ${list}.`;
@@ -204,9 +205,10 @@ export function decideHook(
   if (effective.length === 0 && !isTruncated) {
     return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
   }
-  const worst = effective.length > 0
-    ? effective.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w))
-    : null;
+  const worst =
+    effective.length > 0
+      ? effective.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w))
+      : null;
   const v = worst?.verdict;
   const reasonOpts = { plugin: opts.plugin, uncheckedTargets: unchecked, checkedCount: results.length };
   const lang = opts.lang;
@@ -216,9 +218,10 @@ export function decideHook(
 
   if (opts.mode === "context") {
     if (!isKnownMalicious && !isHeuristicHigh && !isReview && !isTruncated) return null;
-    const ctx = isKnownMalicious || isHeuristicHigh || isReview
-      ? reasonText(effective, lang, reasonOpts)
-      : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+    const ctx =
+      isKnownMalicious || isHeuristicHigh || isReview
+        ? reasonText(effective, lang, reasonOpts)
+        : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
     return opts.agent === "claude"
       ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } })
       : null;
@@ -239,7 +242,13 @@ export function decideHook(
       // Codex hooks only support deny; a review result is left to Codex's own approval flow
       // unless targets were truncated and remain unchecked.
       return isKnownMalicious || isHeuristicHigh || isTruncated
-        ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })
+        ? JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          })
         : null;
     }
     // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
@@ -255,7 +264,13 @@ export function decideHook(
       return JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason });
     }
     if (opts.agent === "codex") {
-      return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      return JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: reason,
+        },
+      });
     }
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
