@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyLink } from "../src/readme.js";
+import { classifyLink, extractLinks } from "../src/readme.js";
 
 const REF = { owner: "someone", repo: "tool" };
 
@@ -27,5 +27,44 @@ describe("classifyLink filehost handling", () => {
     // Non-resource path regex must keep segment boundary so /profile and /products stay filehost.
     expect(classifyLink("https://www.mediafire.com/profile/abc123", REF)).toEqual({ kind: "filehost", filehostKind: "direct" });
     expect(classifyLink("https://www.mediafire.com/products/abc123", REF)).toEqual({ kind: "filehost", filehostKind: "direct" });
+  });
+});
+
+describe("extractLinks and classifyLink alias handling", () => {
+  const canonical = { owner: "New-Org", repo: "App" };
+  const aliases = [{ owner: "Old-Owner", repo: "App" }];
+
+  it("matches canonical and alias URLs case-insensitively while flagging third-party repos", () => {
+    const urls = [
+      "https://github.com/new-org/app/releases/download/v1/app.zip",
+      "https://github.com/OLD-OWNER/app/raw/main/payload.zip",
+      "https://github.com/old-owner/app/releases",
+      "https://github.com/third-party/other/releases/download/v1/other.zip",
+    ];
+    const markdown = urls.map((u, i) => `[Link ${i}](${u})`).join(" ");
+    const links = extractLinks(markdown, canonical, aliases);
+    expect(links).toHaveLength(4);
+
+    expect(links[0]).toMatchObject({ kind: "archive", location: "repo-release", linkOwner: "new-org" });
+    expect(links[0]!.otherRepo).toBeUndefined();
+
+    expect(links[1]).toMatchObject({ kind: "archive", location: "repo-tree", linkOwner: "old-owner" });
+    expect(links[1]!.otherRepo).toBeUndefined();
+
+    expect(links[2]).toMatchObject({ kind: "releases-page" });
+    expect(links[2]!.otherRepo).toBeUndefined();
+
+    expect(links[3]).toMatchObject({ kind: "archive", location: "other-github", linkOwner: "third-party", otherRepo: "third-party/other" });
+
+    // Exported classifyLink produces identical classification for every URL.
+    for (let i = 0; i < urls.length; i++) {
+      const { kind, location, filehostKind, linkOwner } = links[i]!;
+      expect(classifyLink(urls[i]!, canonical, aliases)).toEqual({
+        kind,
+        ...(location !== undefined ? { location } : {}),
+        ...(filehostKind !== undefined ? { filehostKind } : {}),
+        ...(linkOwner !== undefined ? { linkOwner } : {}),
+      });
+    }
   });
 });

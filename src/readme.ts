@@ -74,10 +74,15 @@ function repoPrefixes(ref: RepoRef, aliases: RepoRef[]): string[] {
   return out;
 }
 
-export function classifyLink(
+function repoSelfKeys(ref: RepoRef, aliases: RepoRef[]): Set<string> {
+  const keys = new Set<string>([`${ref.owner}/${ref.repo}`.toLowerCase()]);
+  for (const a of aliases) keys.add(`${a.owner}/${a.repo}`.toLowerCase());
+  return keys;
+}
+
+function classifyLinkWithPrefixes(
   rawUrl: string,
-  ref: RepoRef,
-  aliases: RepoRef[] = [],
+  selfPrefixes: string[],
 ): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
   let u: URL;
   try {
@@ -88,7 +93,6 @@ export function classifyLink(
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
   const path = pathOf(u);
-  const selfPrefixes = repoPrefixes(ref, aliases);
   const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath: string, suffix: string) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
@@ -151,11 +155,18 @@ export function classifyLink(
   return { kind: "other" };
 }
 
-function otherRepoOf(rawUrl: string, ref: RepoRef, aliases: RepoRef[] = []): string | undefined {
+export function classifyLink(
+  rawUrl: string,
+  ref: RepoRef,
+  aliases: RepoRef[] = [],
+): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
+  return classifyLinkWithPrefixes(rawUrl, repoPrefixes(ref, aliases));
+}
+
+function otherRepoOf(rawUrl: string, selfKeys: Set<string>): string | undefined {
   const m = rawUrl.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)/i);
   if (!m) return undefined;
   const key = `${m[1]}/${m[2]!.replace(/\.git$/i, "")}`.toLowerCase();
-  const selfKeys = new Set([`${ref.owner}/${ref.repo}`.toLowerCase(), ...aliases.map((a) => `${a.owner}/${a.repo}`.toLowerCase())]);
   return selfKeys.has(key) ? undefined : key;
 }
 
@@ -173,11 +184,13 @@ function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false
 
 /** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
 export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
+  const selfPrefixes = repoPrefixes(ref, aliases);
+  const selfKeys = repoSelfKeys(ref, aliases);
   const found: { index: number; link: ReadmeLink }[] = [];
   const push = (index: number, url: string, contextIndex = index) => {
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref, aliases);
-    found.push({ index, link: { url, context, ...classifyLink(url, ref, aliases), ...(otherRepo ? { otherRepo } : {}) } });
+    const otherRepo = otherRepoOf(url, selfKeys);
+    found.push({ index, link: { url, context, ...classifyLinkWithPrefixes(url, selfPrefixes), ...(otherRepo ? { otherRepo } : {}) } });
   };
 
   for (const m of markdown.matchAll(URL_RE)) {

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { runRules } from "../src/rules.js";
+import { describe, expect, it, vi } from "vitest";
+import { readmeStats, RUN_ANYWAY_PATTERNS } from "../src/readme.js";
+import { RULES, runRules, type RuleContext } from "../src/rules.js";
 import { decide } from "../src/score.js";
 import type { DailyStars, RepoData, RepoMeta } from "../src/types.js";
 
@@ -639,5 +640,91 @@ describe("hardening rules & evasion fixes", () => {
     // Without CI releases, a README funneling all links to /archive/ still triggers README_ARCHIVE_LURE.
     const funnel = `${readme} [Download](https://github.com/someone/tool/archive/refs/heads/main.zip)`;
     expect(rulesOf(data({ readme: funnel }))).toContain("README_ARCHIVE_LURE");
+  });
+});
+
+describe("RuleContext memoization", () => {
+  const zip = "https://raw.githubusercontent.com/someone/tool/main/figures/Software_3.2.zip";
+
+  it("scans RUN_ANYWAY_PATTERNS only once per runRules call across readmeArchiveLure, archiveCta, and runAnyway", () => {
+    const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
+    try {
+      // Decisive lure + coaching: readmeArchiveLure, archiveCta, and runAnyway all run.
+      const decisive = data({
+        readme: `Download ${zip}. If Windows protected your PC appears, click More info, then Run anyway.`,
+      });
+      const decisiveIds = runRules(decisive, NOW).map((e) => e.ruleId);
+      expect(decisiveIds).toEqual(expect.arrayContaining(["README_ARCHIVE_LURE", "BYPASS_WARNINGS_COACHING"]));
+      expect(decisiveIds).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      spy.mockClear();
+
+      // Non-decisive single archive link (readmeArchiveLure returns null, archiveCta fires, runAnyway runs).
+      const nonDecisive = data({
+        readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
+      });
+      const nonDecisiveIds = runRules(nonDecisive, NOW).map((e) => e.ruleId);
+      expect(nonDecisiveIds).toContain("ARCHIVE_DOWNLOAD_LINK");
+      expect(nonDecisiveIds).not.toContain("README_ARCHIVE_LURE");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("caches both Evidence and null results for readmeArchiveLure and supports lazy direct rule calls", () => {
+    const readmeArchiveLureRule = RULES.find((r) => r.name === "readmeArchiveLure")!;
+    const archiveCtaRule = RULES.find((r) => r.name === "archiveCta")!;
+    expect(readmeArchiveLureRule).toBeDefined();
+    expect(archiveCtaRule).toBeDefined();
+
+    // 1. Cached null outcome: archiveCta reuses cached null without recomputing.
+    const nonDecisiveData = data({
+      readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
+    });
+    const nonDecisiveCtx: RuleContext = {
+      data: nonDecisiveData,
+      meta: nonDecisiveData.meta!,
+      readme: readmeStats(nonDecisiveData.readme!, nonDecisiveData.ref),
+      now: NOW,
+    };
+    const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
+    try {
+      expect(readmeArchiveLureRule(nonDecisiveCtx)).toBeNull();
+      expect(nonDecisiveCtx._readmeArchiveLure).toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const cta = archiveCtaRule(nonDecisiveCtx);
+      expect(cta?.ruleId).toBe("ARCHIVE_DOWNLOAD_LINK");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 2. Cached Evidence outcome: repeated calls return the exact cached object and archiveCta returns null.
+    const decisiveData = data({
+      readme: `[Download](${zip}) [Mirror](${zip})`,
+    });
+    const decisiveCtx: RuleContext = {
+      data: decisiveData,
+      meta: decisiveData.meta!,
+      readme: readmeStats(decisiveData.readme!, decisiveData.ref),
+      now: NOW,
+    };
+    const first = readmeArchiveLureRule(decisiveCtx);
+    expect(first?.ruleId).toBe("README_ARCHIVE_LURE");
+    expect(readmeArchiveLureRule(decisiveCtx)).toBe(first);
+    expect(archiveCtaRule(decisiveCtx)).toBeNull();
+
+    // 3. Direct call to archiveCta on a plain RuleContext lazily computes missing cache fields.
+    const freshDecisiveCtx: RuleContext = {
+      data: decisiveData,
+      meta: decisiveData.meta!,
+      readme: readmeStats(decisiveData.readme!, decisiveData.ref),
+      now: NOW,
+    };
+    expect(archiveCtaRule(freshDecisiveCtx)).toBeNull();
+    expect(freshDecisiveCtx._readmeArchiveLure?.ruleId).toBe("README_ARCHIVE_LURE");
   });
 });

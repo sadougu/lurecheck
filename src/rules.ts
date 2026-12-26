@@ -21,6 +21,13 @@ export interface RuleContext {
   now: Date;
   /** Lower-cased canonical owner plus any GitHub-confirmed redirect alias owner (from data.ref). */
   selfOwners?: string[];
+  /** Lazy per-context caches for derived helpers (internal). */
+  _runAnywayHits?: string[];
+  _suspiciousArchiveLinks?: ReadmeLink[];
+  _treeArchives?: { path: string; size: number }[];
+  _ciBuiltReleases?: { ci: boolean; checksums: boolean };
+  _isEstablished?: boolean;
+  _readmeArchiveLure?: Evidence | null;
 }
 
 type Rule = (ctx: RuleContext) => Evidence | null;
@@ -44,9 +51,10 @@ const MANIFESTS = /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml
 const IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
 
 function treeArchives(ctx: RuleContext): { path: string; size: number }[] {
-  return (ctx.data.tree?.files ?? []).filter(
+  if (ctx._treeArchives !== undefined) return ctx._treeArchives;
+  return (ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path),
-  );
+  ));
 }
 
 function hasManifest(ctx: RuleContext): boolean {
@@ -54,13 +62,14 @@ function hasManifest(ctx: RuleContext): boolean {
 }
 
 function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
+  if (ctx._ciBuiltReleases !== undefined) return ctx._ciBuiltReleases;
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
+  if (!rel) return (ctx._ciBuiltReleases = { ci: false, checksums: false });
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some((a) =>
     /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name),
   );
-  return { ci, checksums };
+  return (ctx._ciBuiltReleases = { ci, checksums });
 }
 
 /** Owner commits made after the copied history, or simply the owner's commits. */
@@ -73,11 +82,12 @@ const README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 
 /** Verified organization, or an account at least 3 years old with 100+ followers. */
 function isEstablished(ctx: RuleContext): boolean {
+  if (ctx._isEstablished !== undefined) return ctx._isEstablished;
   const o = ctx.data.owner;
-  if (!o) return false;
-  if (o.type === "Organization" && o.isVerified) return true;
-  if (!o.createdAt || o.followers === null) return false;
-  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
+  if (!o) return (ctx._isEstablished = false);
+  if (o.type === "Organization" && o.isVerified) return (ctx._isEstablished = true);
+  if (!o.createdAt || o.followers === null) return (ctx._isEstablished = false);
+  return (ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100);
 }
 
 /** Real community activity: forks proportional to stars, watchers, and open issues/PRs. */
@@ -112,24 +122,30 @@ function isSelfBlobTextScript(l: ReadmeLink): boolean {
   return !/^(true|1)$/i.test(raw);
 }
 
+function cachedRunAnywayHits(ctx: RuleContext): string[] {
+  if (ctx._runAnywayHits !== undefined) return ctx._runAnywayHits;
+  return (ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? ""));
+}
+
 /**
  * Lure archive links, minus the ordinary ways real projects distribute builds:
  * CI-built release downloads of this repo, CI artifacts of the same owner (nightly.link, Actions),
  * release downloads from a sibling repo of an established owner, and plain-text .bat/.cmd build
  * scripts viewed via /blob/ on established, organically-engaged repositories.
  */
-function suspiciousArchiveLinks(ctx: RuleContext) {
+function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
+  if (ctx._suspiciousArchiveLinks !== undefined) return ctx._suspiciousArchiveLinks;
   const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  return (ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
     if (strongTrust && isSelfBlobTextScript(l)) return false;
     return true;
-  });
+  }));
 }
 
 // ---------------------------------------------------------------- critical
@@ -149,14 +165,14 @@ const knownMalicious: Rule = ({ data }) =>
 /** Warning notes that legitimate unsigned desktop/ML apps routinely include in a FAQ. */
 const MILD_BINARY_FAQ_COACHING = new Set(["av-exclusion", "smartscreen"]);
 
-const readmeArchiveLure: Rule = (ctx) => {
+function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
   if (!ctx.readme) return null;
   const links = suspiciousArchiveLinks(ctx);
   const clickable = ctx.readme.clickable.length || 1;
   const share = links.length / clickable;
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
-  const coaching = runAnywayHits(ctx.data.readme ?? "");
+  const coaching = cachedRunAnywayHits(ctx);
   const maxSameSuspicious = maxSameUrlCount(links);
   const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
@@ -188,6 +204,11 @@ const readmeArchiveLure: Rule = (ctx) => {
     },
     { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching },
   );
+}
+
+const readmeArchiveLure: Rule = (ctx) => {
+  if (ctx._readmeArchiveLure !== undefined) return ctx._readmeArchiveLure;
+  return (ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx));
 };
 
 const obfuscatedInstall: Rule = (ctx) => {
@@ -504,7 +525,7 @@ const pagesRedirect: Rule = (ctx) => {
 };
 
 const runAnyway: Rule = (ctx) => {
-  const hits = runAnywayHits(ctx.data.readme ?? "");
+  const hits = cachedRunAnywayHits(ctx);
   if (hits.length === 0) return null;
   return ev(
     "BYPASS_WARNINGS_COACHING",
