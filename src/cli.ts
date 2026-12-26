@@ -6,7 +6,7 @@ import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { mapLimited } from "./util.js";
 
-const VERSION = "0.1.3";
+const VERSION = "0.1.4";
 
 const HELP = `lurecheck ${VERSION} — is this repo, skill or MCP server what it claims to be?
 
