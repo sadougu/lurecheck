@@ -22,6 +22,24 @@ const RAW_URL = new RegExp(
 );
 const SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
 
+const GITHUB_SCHEME_TOKEN = new RegExp(
+  String.raw`^(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`,
+  "i",
+);
+const GITHUB_BARE_TOKEN = new RegExp(
+  String.raw`^(?:www\.)?github\.com/(${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`,
+  "i",
+);
+const CODELOAD_TOKEN = new RegExp(
+  String.raw`^(?:https?://)?codeload\.github\.com/(${OWNER})/(${REPO})/[^\s"']*$`,
+  "i",
+);
+const RAW_TOKEN = new RegExp(
+  String.raw`^(?:https?://)?raw\.githubusercontent\.com/(${OWNER})/(${REPO})/[^\s"']*$`,
+  "i",
+);
+const SSH_TOKEN = new RegExp(String.raw`^git@github\.com:(${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`, "i");
+
 /** Paths on github.com that are not owners. */
 const RESERVED_OWNERS = new Set([
   "orgs", "organizations", "settings", "marketplace", "topics", "collections", "trending", "search", "sponsors",
@@ -45,6 +63,19 @@ export function refFromMatch(owner: string | undefined, repo: string | undefined
 /** Extracts a GitHub repository reference from any URL-ish string. */
 export function githubRefFromString(s: string): RepoRef | null {
   for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
+    const m = s.match(re);
+    if (m) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) return ref;
+    }
+  }
+  return null;
+}
+
+/** Extracts a GitHub repository reference only when the entire token is a standalone GitHub URL. */
+export function githubRefFromToken(s: string): RepoRef | null {
+  if (!s || /\s/.test(s)) return null;
+  for (const re of [SSH_TOKEN, RAW_TOKEN, CODELOAD_TOKEN, GITHUB_SCHEME_TOKEN, GITHUB_BARE_TOKEN]) {
     const m = s.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);

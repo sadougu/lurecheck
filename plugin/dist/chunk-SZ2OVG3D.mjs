@@ -191,6 +191,23 @@ var RAW_URL = new RegExp(
   "i"
 );
 var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com:(${OWNER})/(${REPO})`, "i");
+var GITHUB_SCHEME_TOKEN = new RegExp(
+  String.raw`^(?:(?:git\+)?(?:https?|ssh)|git)://(?:[^/\s@]+@)?(?:www\.)?github\.com[/:](${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`,
+  "i"
+);
+var GITHUB_BARE_TOKEN = new RegExp(
+  String.raw`^(?:www\.)?github\.com/(${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`,
+  "i"
+);
+var CODELOAD_TOKEN = new RegExp(
+  String.raw`^(?:https?://)?codeload\.github\.com/(${OWNER})/(${REPO})/[^\s"']*$`,
+  "i"
+);
+var RAW_TOKEN = new RegExp(
+  String.raw`^(?:https?://)?raw\.githubusercontent\.com/(${OWNER})/(${REPO})/[^\s"']*$`,
+  "i"
+);
+var SSH_TOKEN = new RegExp(String.raw`^git@github\.com:(${OWNER})/(${REPO})(?:[/?#@][^\s"']*)?$`, "i");
 var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "orgs",
   "organizations",
@@ -242,6 +259,17 @@ function refFromMatch(owner, repo) {
 }
 function githubRefFromString(s) {
   for (const re of [SSH_URL, RAW_URL, CODELOAD_URL, GITHUB_SCHEME_URL, GITHUB_BARE_URL]) {
+    const m = s.match(re);
+    if (m) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) return ref;
+    }
+  }
+  return null;
+}
+function githubRefFromToken(s) {
+  if (!s || /\s/.test(s)) return null;
+  for (const re of [SSH_TOKEN, RAW_TOKEN, CODELOAD_TOKEN, GITHUB_SCHEME_TOKEN, GITHUB_BARE_TOKEN]) {
     const m = s.match(re);
     if (m) {
       const ref = refFromMatch(m[1], m[2]);
@@ -1850,6 +1878,7 @@ export {
   Http,
   refFromMatch,
   githubRefFromString,
+  githubRefFromToken,
   parseTarget,
   refKey,
   discoverToken,
