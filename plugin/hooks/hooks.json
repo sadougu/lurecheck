@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs\" hook",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs\" hook --plugin",
             "timeout": 30
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs\" hook",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs\" hook --plugin",
             "timeout": 30
           }
         ]

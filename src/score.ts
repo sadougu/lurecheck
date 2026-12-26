@@ -63,11 +63,12 @@ export function decide(
 
   let verdict: Verdict;
   if (data.ioc) verdict = "known-malicious";
-  else if (data.notFound) verdict = "not-found";
+  // Expired cache can still prove a risk, but it cannot clear a repository: it may have changed since.
+  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
   else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
   return { verdict, score, risk, trust, coverage };

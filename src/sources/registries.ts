@@ -1,4 +1,4 @@
-import { HttpStatusError, isRateLimitResponse, type Http } from "../github/http.js";
+import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
 import { githubRefFromString, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
 
@@ -11,6 +11,13 @@ interface RegistryEntry {
   repository?: { url?: string };
 }
 
+function registryError(registry: string, { status, ...rest }: HttpResponse): Error {
+  const message = `${registry} HTTP ${status}`;
+  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
+  if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
+  return new Error(message);
+}
+
 /** Looks the repository up in the official MCP Registry (search by repo name, match by URL). */
 export async function lookupMcpRegistry(
   http: Http,
@@ -21,15 +28,7 @@ export async function lookupMcpRegistry(
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
   const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
-  if (response.status !== 200) {
-    if (isRateLimitResponse(response)) {
-      throw new HttpStatusError(response.status, "rate-limit", `MCP registry HTTP ${response.status}`);
-    }
-    if (response.status >= 500 && response.status < 600) {
-      throw new HttpStatusError(response.status, "server-error", `MCP registry HTTP ${response.status}`);
-    }
-    throw new Error(`MCP registry HTTP ${response.status}`);
-  }
+  if (response.status !== 200) throw registryError("MCP registry", response);
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
   const want = refKey(ref);
   const names: string[] = [];
@@ -60,6 +59,19 @@ function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | n
   return null;
 }
 
+interface NpmVersionMeta {
+  version?: string;
+  dist?: { attestations?: { url?: string; provenance?: unknown } | null };
+  repository?: string | { url?: string };
+  homepage?: string;
+  bugs?: string | { url?: string };
+}
+
+function extractProvenance(version: NpmVersionMeta | undefined): boolean {
+  const att = version?.dist?.attestations;
+  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+}
+
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
 export async function lookupNpm(
   http: Http,
@@ -67,33 +79,45 @@ export async function lookupNpm(
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
 ): Promise<NpmInfo | null> {
-  const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
-  const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
-  if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
-  if (response.status === 404) return null;
-  if (response.status !== 200) {
-    if (isRateLimitResponse(response)) {
-      throw new HttpStatusError(response.status, "rate-limit", `npm registry HTTP ${response.status}`);
+  const isScoped = name.startsWith("@");
+  const path = isScoped ? name.replace("/", "%2F") : name;
+  const fetchMeta = async (suffix = "") => {
+    const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+    return response;
+  };
+
+  if (!isScoped) {
+    const response = await fetchMeta("/latest");
+    if (response.status === 200) {
+      const version = JSON.parse(response.body) as NpmVersionMeta;
+      const repository =
+        parseRepoField(version.repository) ??
+        parseRepoField(version.bugs) ??
+        parseRepoField(version.homepage);
+      // Without a repository here, fall through: the full packument may still name one at the top level.
+      if (repository) {
+        return {
+          name,
+          repository,
+          hasProvenance: extractProvenance(version),
+          latest: version.version ?? null,
+        };
+      }
+    } else if (response.status !== 404 && response.status !== 405) {
+      throw registryError("npm registry", response);
     }
-    if (response.status >= 500 && response.status < 600) {
-      throw new HttpStatusError(response.status, "server-error", `npm registry HTTP ${response.status}`);
-    }
-    throw new Error(`npm registry HTTP ${response.status}`);
   }
+
+  const response = await fetchMeta();
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("npm registry", response);
   const data = JSON.parse(response.body) as {
     repository?: string | { url?: string };
     homepage?: string;
     bugs?: string | { url?: string };
     "dist-tags"?: { latest?: string };
-    versions?: Record<
-      string,
-      {
-        dist?: { attestations?: { url?: string; provenance?: unknown } | null };
-        repository?: string | { url?: string };
-        homepage?: string;
-        bugs?: string | { url?: string };
-      }
-    >;
+    versions?: Record<string, NpmVersionMeta>;
   };
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
@@ -101,7 +125,5 @@ export async function lookupNpm(
     parseRepoField(version?.repository ?? data.repository) ??
     parseRepoField(version?.bugs ?? data.bugs) ??
     parseRepoField(version?.homepage ?? data.homepage);
-  const att = version?.dist?.attestations;
-  const hasProvenance = Boolean(att && typeof att === "object" && (att.provenance || att.url));
-  return { name, repository, hasProvenance, latest };
+  return { name, repository, hasProvenance: extractProvenance(version), latest };
 }

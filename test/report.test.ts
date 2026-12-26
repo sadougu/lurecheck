@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
+import { runHookOnInput } from "../src/hook.js";
 import { formatResult } from "../src/report.js";
 import type { CheckResult, FailureReason } from "../src/types.js";
 
@@ -255,7 +256,8 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
 
         const checker = new Checker({ transport: sc.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
         const r = await checker.check("acme/demo");
-        expect(r.verdict, sc.name).toBe("no-lure-signals");
+        // Expired data cannot clear a repository.
+        expect(r.verdict, sc.name).toBe("incomplete");
         expect(r.stale, sc.name).toBe(true);
         expect(r.coverage.stale, sc.name).toBe(true);
         expect(r.coverage.staleFetchedAt, sc.name).toBeTruthy();
@@ -264,6 +266,39 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         expect(reportEn, sc.name).toContain("stale cache");
         const reportZh = formatResult(r, "zh");
         expect(reportZh, sc.name).toContain("过期缓存");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("never lets an expired cache clear a repository, but keeps the risks it shows", async () => {
+    const down: Transport = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const zip = "https://raw.githubusercontent.com/acme/demo/main/app.zip";
+    const cases: { readme?: string; missing?: boolean; warm: string; stale: string; hook: RegExp }[] = [
+      { warm: "no-lure-signals", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
+      { missing: true, warm: "not-found", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
+      { readme: `${zip} ${zip}`, warm: "high", stale: "high", hook: /"permissionDecision":"deny"/ },
+    ];
+    for (const c of cases) {
+      const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-hook-"));
+      try {
+        const mock = makeRepoTransport({
+          onUrl: (url) => {
+            if (c.missing) return { status: 404, headers: {}, body: "{}" };
+            return c.readme && url.includes("/readme") ? { status: 200, headers: {}, body: c.readme } : null;
+          },
+        });
+        const opts = { cacheDir: dir, token: null, ioc: null, skipRegistry: true };
+        const input = { tool_name: "Bash", tool_input: { command: "git clone https://github.com/acme/demo" } };
+        const warm = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: mock.transport }), lang: "en" });
+        expect(warm.results[0]?.verdict).toBe(c.warm);
+        ageCacheFiles(dir, 20 * 60 * 60 * 1000);
+        const stale = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: down }), lang: "en" });
+        expect(stale.results[0]).toMatchObject({ verdict: c.stale, stale: true });
+        expect(stale.stdout).toMatch(c.hook);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -362,6 +397,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     try {
       const repoMock = makeRepoTransport({
         onUrl: (url) => {
+          if (url === "https://registry.npmjs.org/demo/latest") return { status: 404, headers: {}, body: "{}" };
           if (url === "https://registry.npmjs.org/demo") {
             return {
               status: 200,
@@ -383,7 +419,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
 
       const offline = new Checker({ transport: failTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
       const rStale = await offline.check("npm:demo");
-      expect(rStale.verdict).toBe("no-lure-signals");
+      expect(rStale.verdict).toBe("incomplete");
       expect(rStale.stale).toBe(true);
       expect(rStale.coverage.stale).toBe(true);
       expect(formatResult(rStale, "en")).toContain("stale cache");

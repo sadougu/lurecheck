@@ -23,6 +23,7 @@ const INSTALL_VERBS = new Set([
 
 const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
@@ -37,6 +38,72 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--registry", "--cache", "--prefix", "--userconfig", "--workspace", "-w", "-C", "--cwd", "--dir", "--config",
   "--node-options", "--shell", "--location", "--filter", "-F",
 ]);
+
+const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
+const phrases = (group: string, subs: string): string[] => [...words(subs)].map((w) => `${group} ${w}`);
+
+/**
+ * Subcommands that never fetch or install code, so a GitHub URL in their arguments is only text.
+ * Deliberately a deny-list: anything not named here is still checked, so a new or rare way to
+ * install something costs one extra lookup instead of a missed lure.
+ */
+const NPM_NON_FETCH = words(
+  "test t tst run run-script start stop restart publish unpublish info view show list ls ll la why explain outdated version whoami login logout config search docs repo bugs help",
+);
+const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
+  git: words(
+    "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree",
+  ),
+  gh: new Set([
+    ...words("issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"),
+    ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
+    ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
+    ...phrases("release", "create view list edit delete upload delete-asset"),
+    ...phrases("run", "view list watch rerun cancel delete"),
+  ]),
+  npm: NPM_NON_FETCH,
+  pnpm: NPM_NON_FETCH,
+  yarn: NPM_NON_FETCH,
+  bun: NPM_NON_FETCH,
+  pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
+  pip3: words("list show freeze check config search index cache inspect hash debug help uninstall"),
+  pipx: words("list uninstall environment help"),
+  uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
+  go: words("test vet fmt doc list version env clean help"),
+  cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
+  brew: words("info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"),
+  deno: words("fmt lint doc info task help"),
+};
+
+/** Flags before the subcommand that take a separate value (npm-style runners fall back to RUNNER_VALUE_FLAGS). */
+const GLOBAL_VALUE_FLAGS: Record<string, Set<string>> = {
+  git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
+  gh: words("-R --repo"),
+  go: words("-C"),
+  cargo: words("-C --config --color --manifest-path"),
+};
+
+/** AI CLIs take a free-text prompt; only these subcommands install something. */
+const AGENT_CLIS = new Set(["claude", "codex", "gemini"]);
+const AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+
+/** Download-tool flags whose value is request data, never something that is fetched. */
+const CURL_DATA_FLAGS = words(
+  "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out",
+);
+/** Every short curl option that takes a value; the first one in a cluster (`-sSLd`, `-ofile`) claims the rest. */
+const CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+const WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
+const PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
+const DATA_FLAGS: Record<string, Set<string>> = {
+  curl: CURL_DATA_FLAGS,
+  wget: WGET_DATA_FLAGS,
+  aria2c: WGET_DATA_FLAGS,
+  iwr: PS_WEB_DATA_FLAGS,
+  irm: PS_WEB_DATA_FLAGS,
+  "invoke-webrequest": PS_WEB_DATA_FLAGS,
+  "invoke-restmethod": PS_WEB_DATA_FLAGS,
+};
 
 const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 
@@ -93,6 +160,11 @@ export function tokenize(command: string): string[][] {
       } else {
         push();
       }
+      if (c === "<" && command.slice(i, i + 3) === "<<<") {
+        cur.push("<<<");
+        i += 2;
+        continue;
+      }
       if (c === "<" && command[i + 1] === "<") {
         i++;
         continue;
@@ -131,12 +203,14 @@ function basename(p: string): string {
 }
 
 function stripVersion(spec: string): string {
-  if (spec.startsWith("@")) {
-    const at = spec.indexOf("@", 1);
-    return at === -1 ? spec : spec.slice(0, at);
+  const aliasMatch = /^.+@npm:(.+)$/i.exec(spec);
+  const effective = aliasMatch ? aliasMatch[1]! : spec;
+  if (effective.startsWith("@")) {
+    const at = effective.indexOf("@", 1);
+    return at === -1 ? effective : effective.slice(0, at);
   }
-  const at = spec.indexOf("@");
-  return at === -1 ? spec : spec.slice(0, at);
+  const at = effective.indexOf("@");
+  return at === -1 ? effective : effective.slice(0, at);
 }
 
 function isLocalPath(s: string): boolean {
@@ -179,7 +253,9 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
       explicit.push(a.slice(10));
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
-    } else if (RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
     } else if (a === "--") {
       i++;
@@ -228,7 +304,7 @@ function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_F
       afterDoubleDash = true;
       continue;
     }
-    if (valueFlags.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -241,7 +317,7 @@ function findFirstPositional(args: string[]): { value: string; index: number } |
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
-    if (RUNNER_VALUE_FLAGS.has(a)) {
+    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
       continue;
     }
@@ -250,40 +326,129 @@ function findFirstPositional(args: string[]): { value: string; index: number } |
   return null;
 }
 
+/** False only when the subcommand is known not to fetch or install anything. */
+function mayFetch(verb: string, args: string[]): boolean {
+  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
+  if (!nonFetch) return true;
+  const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  let path = "";
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (valueFlags.has(a)) {
+      i++;
+    } else if (a.startsWith("-")) {
+      // `npm --loglevel info install <url>`: the next word may be this flag's value, so do not trust it.
+      if (!a.includes("=")) return true;
+    } else if (!(verb === "cargo" && a.startsWith("+"))) {
+      if (nonFetch.has(path ? `${path} ${a}` : a)) return false;
+      if (path) return true;
+      path = a;
+    }
+  }
+  return true;
+}
+
+/** Whether a flag carries request data: in the next argument, in this one, or not at all. */
+function dataFlagValue(verb: string, arg: string): "next" | "inline" | null {
+  const flags = DATA_FLAGS[verb];
+  if (!flags || !arg.startsWith("-")) return null;
+  const name = flags === PS_WEB_DATA_FLAGS ? arg.toLowerCase() : arg;
+  if (flags.has(name)) return "next";
+  const cut = name.search(/[=:]/);
+  if (cut > 0 && flags.has(name.slice(0, cut))) return "inline";
+  if (verb === "curl" && /^-[A-Za-z]{2}/.test(arg)) {
+    const at = [...arg].findIndex((c, i) => i > 0 && CURL_SHORT_VALUE.has(c));
+    if (at > 0 && flags.has(`-${arg[at]}`)) return at === arg.length - 1 ? "next" : "inline";
+  }
+  return null;
+}
+
+/** Any GitHub URL handed to an install/download command, except inside request data. */
+function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    const ref = githubRefFromString(a);
+    if (ref) out.push({ kind: "github", ref, raw: a });
+  }
+}
+
 function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
   const t = stripWrappers(tokens);
   if (!t.length) return;
   const verb = basename(t[0]!);
   const args = t.slice(1);
 
-  // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."` (and Codex argv arrays).
+  // `eval` executes its non-option arguments as a shell script.
+  if (verb === "eval" && depth < 3) {
+    const scriptArgs = args[0] === "--" ? args.slice(1) : args;
+    const script = scriptArgs.join(" ").trim();
+    if (script) {
+      for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+    }
+    return;
+  }
+
+  // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c$/i.test(a);
-      if (isCmdFlag && args[i + 1]) {
-        const script = isPs ? args.slice(i + 1).join(" ") : args[i + 1]!;
-        for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+      if (a === "<<<") {
+        if (args[i + 1]) {
+          for (const seg of tokenize(args[i + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
+        }
         return;
       }
-      if (!a.startsWith("-")) break;
+      if (a === "--") break;
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
+      if (isCmdFlag) {
+        let next = i + 1;
+        if (!isPs && args[next] === "--") next++;
+        if (args[next]) {
+          const script = isPs ? args.slice(next).join(" ") : args[next]!;
+          for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+        }
+        return;
+      }
+      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
+        i++;
+        continue;
+      }
+      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
+    }
+    const hsIdx = args.indexOf("<<<");
+    if (hsIdx !== -1 && args[hsIdx + 1]) {
+      for (const seg of tokenize(args[hsIdx + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
+      return;
     }
   }
 
   if (!INSTALL_VERBS.has(verb)) return;
 
-  // Any GitHub URL handed to an install/download command.
-  for (const a of args) {
-    const ref = githubRefFromString(a);
-    if (ref) out.push({ kind: "github", ref, raw: a });
-  }
+  if (!mayFetch(verb, args)) return;
+  pushGithubUrls(verb, args, out);
 
   const sub = positionalArgs(args);
 
-  if (verb === "gh" && sub[0] === "repo" && (sub[1] === "clone" || sub[1] === "fork") && sub[2]) {
-    const tg = parseTarget(sub[2]);
-    if (tg?.kind === "github") out.push(tg);
+  if (verb === "gh") {
+    const ghSub = positionalArgs(args, GLOBAL_VALUE_FLAGS.gh);
+    const specs: (string | undefined)[] = [];
+    if (ghSub[0] === "repo" && (ghSub[1] === "clone" || ghSub[1] === "fork")) specs.push(ghSub[2]);
+    if (/^ext(ensions?)?$/.test(ghSub[0] ?? "") && ghSub[1] === "install") specs.push(ghSub[2]);
+    if (["release download", "run download", "pr checkout"].includes(`${ghSub[0]} ${ghSub[1]}`)) {
+      args.forEach((a, i) => {
+        if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
+        else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
+      });
+    }
+    for (const spec of specs) {
+      const tg = spec ? parseTarget(spec) : null;
+      if (tg?.kind === "github") out.push(tg);
+    }
   }
 
   if (verb === "brew" && (sub[0] === "tap" || sub[0] === "install" || sub[0] === "reinstall")) {
@@ -301,7 +466,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
   }
 
-  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install")) {
+  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
       if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
     }
@@ -313,7 +478,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
       ? args
       : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx"
         ? args.slice(firstPos.index + 1)
-        : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")
+        : (verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")) || (verb === "bun" && firstPos?.value === "x")
           ? args.slice(firstPos.index + 1)
           : null;
   if (runner) {
@@ -334,13 +499,15 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
 
   const installSubs = new Set(["install", "i", "add", "a", "isntall", "global"]);
   if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
-    const locIdx = args.indexOf("--location");
+    const ddIdx = args.indexOf("--");
+    const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
+    const locIdx = flagArgs.indexOf("--location");
     const global =
       sub[0] === "global" ||
-      args.includes("-g") ||
-      args.includes("--global") ||
-      args.includes("--location=global") ||
-      (locIdx !== -1 && args[locIdx + 1] === "global");
+      flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||
+      flagArgs.includes("--global") ||
+      flagArgs.includes("--location=global") ||
+      (locIdx !== -1 && flagArgs[locIdx + 1] === "global");
     const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
     // Project dependencies are a package-scanner's job; in hook mode only check global installs,
     // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
