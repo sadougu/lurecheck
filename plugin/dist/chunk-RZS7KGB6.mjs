@@ -1456,22 +1456,52 @@ var filehostDownload = (ctx) => {
     { urls, count: qualifying.length, share: Number(share.toFixed(2)) }
   );
 };
+var GENERIC_TREE_NAMES = /* @__PURE__ */ new Set([
+  "src",
+  "dist",
+  "lib",
+  "test",
+  "tests",
+  "docs",
+  "doc",
+  "build",
+  "bin",
+  "scripts",
+  "node_modules"
+]);
+var PACKAGE_ROOT_DIRS = /* @__PURE__ */ new Set([
+  "packages",
+  "apps",
+  "libs",
+  "modules",
+  "plugins",
+  "servers",
+  "workspaces",
+  "sdks",
+  "tools",
+  "src"
+]);
 var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
   if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
-  if (ctx.data.tree.truncated) return null;
   const pkg = npm.name.toLowerCase();
   const slash = pkg.indexOf("/");
   const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
   const unscoped = slash !== -1 ? pkg.slice(slash + 1) : pkg;
+  const owner = ctx.meta.owner.toLowerCase();
   const repoName = ctx.meta.name.toLowerCase();
   const readmeL = ctx.data.readme.toLowerCase();
-  const matchesName = repoName === pkg || repoName === unscoped;
-  const matchesReadme = readmeL.includes(pkg) || scope !== null && readmeL.includes(scope) && readmeL.includes(unscoped);
-  const matchesTree = ctx.data.tree.files.some(
-    (f) => f.path.toLowerCase().split("/").some((seg) => seg === unscoped)
-  );
+  const scopeMatchesOwner = scope === null || scope === owner;
+  const matchesName = scopeMatchesOwner && repoName === unscoped;
+  const matchesReadme = readmeL.includes(pkg);
+  const matchesTree = scopeMatchesOwner && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && ctx.data.tree.files.some((f) => {
+    const parts = f.path.toLowerCase().split("/");
+    if (parts[parts.length - 1] !== "package.json") return false;
+    if (parts.length === 2) return parts[0] === unscoped;
+    if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && parts[1] === unscoped;
+    return false;
+  });
   if (matchesName || matchesReadme || matchesTree) return null;
   return ev(
     "NPM_REPOSITORY_MISMATCH",
