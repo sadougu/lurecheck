@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {
   main
-} from "./chunk-3R22ZDDU.mjs";
+} from "./chunk-2XRDABWS.mjs";
 import "./chunk-FMBEK2LV.mjs";
 import "./chunk-K7YVSSVU.mjs";
 
