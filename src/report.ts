@@ -1,4 +1,4 @@
-import type { CheckResult, Evidence, FailureReason, Lang, Verdict } from "./types.js";
+import type { CheckResult, Evidence, FailureReason, Lang, ScanReport, SkipReason, Verdict } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
@@ -201,5 +201,144 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
       ),
     );
   }
+  return lines.join("\n");
+}
+
+function skipReasonLabel(reason: SkipReason, lang: Lang): string {
+  switch (reason) {
+    case "local-only":
+      return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
+    case "unsupported-source":
+      return lang === "zh" ? "PyPI 包或容器镜像，暂不支持检查（未检查）" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
+    case "non-github-url":
+      return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
+    case "no-targets":
+      return lang === "zh" ? "未发现可检查目标（已跳过）" : "no checkable targets (skipped)";
+  }
+}
+
+export function formatScanReport(report: ScanReport, lang: Lang, color = false): string {
+  const paint = painter(color);
+  const lines: string[] = [];
+
+  const scopeText =
+    report.scope === "explicit"
+      ? lang === "zh" ? "指定路径" : "explicit paths"
+      : report.scope;
+  lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
+
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+      ),
+    );
+  }
+
+  if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "未发现本地 MCP 配置文件或技能目录。"
+          : "No local MCP config files or skill directories found.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  const s = report.summary;
+  const summaryLine =
+    lang === "zh"
+      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 个本地项`
+      : `Scanned ${s.sources} source(s) · ${s.targets} target(s) (${s.uniqueTargets} unique) · ${s.skipped} skipped`;
+  lines.push(paint("dim", summaryLine));
+
+  if (s.targets === 0 && s.skipped === 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "已扫描的配置文件中未发现可检查的 GitHub 仓库或 npm 包。"
+          : "No GitHub repositories or npm packages were found in the scanned configs.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  for (const src of report.sources) {
+    if (src.entries.length === 0 && src.skipped.length === 0) continue;
+    lines.push("");
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
+
+    for (const entry of src.entries) {
+      const r = entry.result;
+      const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+      const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+      const scorePart = hideScore
+        ? ""
+        : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
+      const subject = resultSubject(r);
+      const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(`  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`);
+
+      for (const e of r.evidence.slice(0, 3)) {
+        const mark = e.severity === "critical" ? paint("red", "✖") : paint("yellow", "!");
+        lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
+      }
+      if (r.verdict === "incomplete" || r.verdict === "error") {
+        if (r.error) lines.push(paint("dim", `      ${sanitizeInlineText(r.error, 300)}`));
+      }
+    }
+
+    for (const sk of src.skipped) {
+      const kindTag = sk.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(paint("dim", `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`));
+    }
+  }
+
+  // Surface shared rate-limit / token-invalid warnings once at the bottom of the scan report.
+  const rateLimitedEntry = report.results.find(
+    (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit",
+  );
+  const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
+  const warnings: string[] = [];
+
+  if (tokenInvalid) {
+    warnings.push(
+      lang === "zh"
+        ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
+        : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
+    );
+  }
+  if (rateLimitedEntry) {
+    const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
+    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
+    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+    if (hint) warnings.push(hint);
+  }
+
+  if (warnings.length > 0) {
+    lines.push("");
+    for (const w of warnings) lines.push(paint("yellow", w));
+  }
+
+  if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "lurecheck 检查的是来源和诱饵信号，不扫描代码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
+          : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.",
+      ),
+    );
+  }
+
   return lines.join("\n");
 }

@@ -4,9 +4,10 @@ import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
 import { extractTargetsDetailed } from "./parse-command.js";
-import { detectLang, formatResult, VERDICT_LABEL } from "./report.js";
+import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
+import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult, Evidence, Lang, Target } from "./types.js";
+import type { CheckResult, Evidence, Lang, ScanReport, Target } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
 const READ_ONLY_ANNOTATIONS = {
@@ -113,6 +114,15 @@ const rankCandidatesOutputShape = {
   results: z.array(checkResultSchema),
 };
 
+const scanReportOutputShape = {
+  scope: z.string(),
+  scannedAt: z.string(),
+  summary: z.looseObject({ sources: z.number(), targets: z.number(), skipped: z.number(), worstVerdict: verdictSchema.nullable() }),
+  results: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape })),
+  skipped: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() })),
+  unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
+};
+
 const MAX_COMMAND_TARGETS = 5;
 
 function formatTargetId(t: Target): string {
@@ -167,6 +177,23 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
     ...(r.tokenInvalid !== undefined ? { tokenInvalid: r.tokenInvalid } : {}),
     ...(r.unauthenticated !== undefined ? { unauthenticated: r.unauthenticated } : {}),
+  };
+}
+
+function serializeScanReport(report: ScanReport, lang: Lang) {
+  return {
+    scope: report.scope,
+    scannedAt: report.scannedAt,
+    summary: { ...report.summary },
+    results: report.results.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1000),
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      ...serializeResult(entry.result, lang),
+    })),
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
   };
 }
 
@@ -335,6 +362,48 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           results: results.map((r) => serializeResult(r, activeLang)),
         },
       };
+    },
+  );
+
+  server.registerTool(
+    "scan_local_config",
+    {
+      title: "Scan local MCP configs and installed skill directories",
+      description:
+        "Audits locally configured MCP servers and installed agent skill directories across coding agents " +
+        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands " +
+        "or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit " +
+        "config files or skill directories. " +
+        GUIDANCE,
+      inputSchema: {
+        paths: z
+          .array(z.string())
+          .optional()
+          .describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+        scope: z
+          .enum(["user", "project", "all"])
+          .optional()
+          .describe("Discovery scope when paths is omitted (default: all)"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
+      },
+      outputSchema: scanReportOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ paths, scope, lang }) => {
+      const activeLang = resolveLang(lang);
+      try {
+        const report = await scanLocalConfigs(checker, {
+          paths: paths && paths.length > 0 ? paths : undefined,
+          scope: scope ?? "all",
+        });
+        return {
+          content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
+          structuredContent: serializeScanReport(report, activeLang),
+        };
+      } catch (err) {
+        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
+        throw err;
+      }
     },
   );
 

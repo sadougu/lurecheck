@@ -1,0 +1,961 @@
+import {
+  detectLang,
+  extractTargets,
+  extractTargetsFromArgv,
+  formatResult,
+  formatScanReport
+} from "./chunk-F2B525L5.mjs";
+import {
+  Checker,
+  EXIT_CODES,
+  Http,
+  IOC_SOURCES,
+  IocStore,
+  VERDICT_RANK,
+  checkerOptionsFromEnv,
+  defaultCacheDir,
+  githubRefFromString,
+  mapLimited,
+  parseTarget,
+  refKey,
+  sanitizeInlineText
+} from "./chunk-K7YVSSVU.mjs";
+
+// src/scan.ts
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { homedir } from "os";
+import { basename, dirname, extname, join, resolve } from "path";
+
+// src/config-parse.ts
+var ConfigSyntaxError = class extends Error {
+  constructor(line) {
+    super(line === null ? "syntax error" : `syntax error at line ${line}`);
+    this.line = line;
+    this.name = "ConfigSyntaxError";
+  }
+  line;
+};
+function stripJsonExtras(s) {
+  const out = s.split("");
+  let last = -1;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === "\\") i++;
+      last = i;
+    } else if (c === "/" && (s[i + 1] === "/" || s[i + 1] === "*")) {
+      const line = s[i + 1] === "/";
+      const found = s.indexOf(line ? "\n" : "*/", i + 2);
+      const end = found === -1 ? s.length : line ? found : found + 2;
+      for (; i < end; i++) if (s[i] !== "\n") out[i] = " ";
+      i--;
+    } else if (!/\s/.test(c)) {
+      if ((c === "]" || c === "}") && out[last] === ",") out[last] = " ";
+      last = i;
+    }
+  }
+  return out.join("");
+}
+function parseJsonConfig(content) {
+  const text = content.replace(/^\ufeff/, "");
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(stripJsonExtras(text));
+    } catch (err) {
+      const at = /position (\d+)/.exec(err instanceof Error ? err.message : "")?.[1];
+      throw new ConfigSyntaxError(at ? text.slice(0, Number(at)).split("\n").length : null);
+    }
+  }
+}
+var TOML_ESCAPES = { b: "\b", t: "	", n: "\n", f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
+var TOML_MAX_DEPTH = 50;
+var TomlReader = class {
+  constructor(s) {
+    this.s = s;
+  }
+  s;
+  i = 0;
+  read() {
+    const root = /* @__PURE__ */ Object.create(null);
+    let table = root;
+    for (this.skipBlank(); this.i < this.s.length; this.skipBlank()) {
+      if (this.take("[[")) {
+        const path = this.key();
+        this.expect("]]");
+        const parent = this.descend(root, path.slice(0, -1));
+        const name = path[path.length - 1];
+        const list = Array.isArray(parent[name]) ? parent[name] : parent[name] = [];
+        list.push(table = /* @__PURE__ */ Object.create(null));
+      } else if (this.take("[")) {
+        const path = this.key();
+        this.expect("]");
+        table = this.descend(root, path);
+      } else {
+        this.pair(table, 0);
+      }
+      this.skipSpace();
+      if (this.i < this.s.length && !/[\r\n#]/.test(this.s[this.i])) this.fail();
+    }
+    return root;
+  }
+  fail() {
+    throw new ConfigSyntaxError(this.s.slice(0, this.i).split("\n").length);
+  }
+  take(token) {
+    if (!this.s.startsWith(token, this.i)) return false;
+    this.i += token.length;
+    return true;
+  }
+  expect(token) {
+    this.skipSpace();
+    if (!this.take(token)) this.fail();
+  }
+  skipSpace() {
+    while (this.s[this.i] === " " || this.s[this.i] === "	") this.i++;
+  }
+  skipBlank() {
+    for (; this.i < this.s.length; this.i++) {
+      if (this.s[this.i] === "#") {
+        const end = this.s.indexOf("\n", this.i);
+        this.i = end === -1 ? this.s.length : end;
+      }
+      if (this.i < this.s.length && !/\s/.test(this.s[this.i])) return;
+    }
+  }
+  descend(from, path) {
+    let t = from;
+    for (const part of path) {
+      let next = t[part];
+      if (Array.isArray(next)) next = next[next.length - 1];
+      if (next === void 0) next = t[part] = /* @__PURE__ */ Object.create(null);
+      if (next === null || typeof next !== "object") this.fail();
+      t = next;
+    }
+    return t;
+  }
+  key() {
+    const path = [];
+    do {
+      this.skipSpace();
+      const c = this.s[this.i];
+      if (c === '"' || c === "'") {
+        path.push(this.string());
+      } else {
+        const start = this.i;
+        while (/[\w-]/.test(this.s[this.i] ?? "")) this.i++;
+        if (this.i === start) this.fail();
+        path.push(this.s.slice(start, this.i));
+      }
+      this.skipSpace();
+    } while (this.take("."));
+    return path;
+  }
+  pair(table, depth) {
+    const path = this.key();
+    this.expect("=");
+    this.skipSpace();
+    this.descend(table, path.slice(0, -1))[path[path.length - 1]] = this.value(depth);
+  }
+  value(depth) {
+    if (depth > TOML_MAX_DEPTH) this.fail();
+    const c = this.s[this.i];
+    if (c === '"' || c === "'") return this.string();
+    if (this.take("[")) {
+      const items = [];
+      for (this.skipBlank(); !this.take("]"); this.skipBlank()) {
+        items.push(this.value(depth + 1));
+        this.skipBlank();
+        if (!this.take(",") && this.s[this.i] !== "]") this.fail();
+      }
+      return items;
+    }
+    if (this.take("{")) {
+      const table = /* @__PURE__ */ Object.create(null);
+      for (this.skipBlank(); !this.take("}"); this.skipBlank()) {
+        this.pair(table, depth + 1);
+        this.skipBlank();
+        if (!this.take(",") && this.s[this.i] !== "}") this.fail();
+      }
+      return table;
+    }
+    const start = this.i;
+    while (this.i < this.s.length && !/[,\]}\r\n#]/.test(this.s[this.i])) this.i++;
+    const raw = this.s.slice(start, this.i).trim();
+    if (!raw) this.fail();
+    return raw;
+  }
+  string() {
+    const quote = this.s[this.i];
+    const multiline = this.s.startsWith(quote.repeat(3), this.i);
+    const close = multiline ? quote.repeat(3) : quote;
+    this.i += close.length;
+    if (multiline && !this.take("\n")) this.take("\r\n");
+    let out = "";
+    while (!this.s.startsWith(close, this.i)) {
+      const c = this.s[this.i];
+      if (c === void 0 || c === "\n" && !multiline) this.fail();
+      this.i++;
+      out += c === "\\" && quote === '"' ? this.escape() : c;
+    }
+    this.i += close.length;
+    for (; multiline && this.s[this.i] === quote; this.i++) out += quote;
+    return out;
+  }
+  escape() {
+    const c = this.s[this.i++] ?? this.fail();
+    const known = TOML_ESCAPES[c];
+    if (known !== void 0) return known;
+    if (c === "u" || c === "U") {
+      const hex = this.s.slice(this.i, this.i += c === "u" ? 4 : 8);
+      const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
+      if (code > 1114111) this.fail();
+      return String.fromCodePoint(code);
+    }
+    if (!/\s/.test(c)) this.fail();
+    while (/\s/.test(this.s[this.i] ?? "")) this.i++;
+    return "";
+  }
+};
+function parseTomlConfig(content) {
+  return new TomlReader(content.replace(/^\ufeff/, "")).read();
+}
+
+// src/scan.ts
+var ScanPathError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ScanPathError";
+  }
+};
+function appConfigBase(home, platform, env) {
+  if (platform === "darwin") return join(home, "Library", "Application Support");
+  if (platform === "win32") return env.APPDATA || join(home, "AppData", "Roaming");
+  return env.XDG_CONFIG_HOME || join(home, ".config");
+}
+function userCandidates(home, platform, env) {
+  const cfgBase = appConfigBase(home, platform, env);
+  const codexHome = env.CODEX_HOME || join(home, ".codex");
+  return [
+    // Claude Code
+    { path: join(home, ".claude.json"), agent: "Claude Code", kind: "mcp-config" },
+    { path: join(home, ".claude", "mcp.json"), agent: "Claude Code", kind: "mcp-config" },
+    { path: join(home, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
+    // Claude Desktop
+    { path: join(cfgBase, "Claude", "claude_desktop_config.json"), agent: "Claude Desktop", kind: "mcp-config" },
+    // Cursor
+    { path: join(home, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
+    { path: join(home, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
+    // VS Code (Stable & Insiders)
+    { path: join(cfgBase, "Code", "User", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
+    { path: join(cfgBase, "Code - Insiders", "User", "mcp.json"), agent: "VS Code Insiders", kind: "mcp-config" },
+    // Codex
+    { path: join(codexHome, "config.toml"), agent: "Codex", kind: "mcp-config" },
+    { path: join(codexHome, "skills"), agent: "Codex", kind: "skills-root" },
+    // Windsurf
+    { path: join(home, ".codeium", "windsurf", "mcp_config.json"), agent: "Windsurf", kind: "mcp-config" },
+    { path: join(home, ".codeium", "windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
+    // Gemini CLI
+    { path: join(home, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
+    { path: join(home, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
+    // Shared cross-agent skills directory
+    { path: join(home, ".agents", "skills"), agent: "Agents", kind: "skills-root" }
+  ];
+}
+function projectCandidates(cwd) {
+  return [
+    { path: join(cwd, ".mcp.json"), agent: "Claude Code", kind: "mcp-config" },
+    { path: join(cwd, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
+    { path: join(cwd, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
+    { path: join(cwd, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
+    { path: join(cwd, ".vscode", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
+    { path: join(cwd, ".codex", "config.toml"), agent: "Codex", kind: "mcp-config" },
+    { path: join(cwd, ".codex", "skills"), agent: "Codex", kind: "skills-root" },
+    { path: join(cwd, ".windsurf", "mcp.json"), agent: "Windsurf", kind: "mcp-config" },
+    { path: join(cwd, ".windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
+    { path: join(cwd, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
+    { path: join(cwd, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
+    { path: join(cwd, ".agents", "skills"), agent: "Agents", kind: "skills-root" },
+    { path: join(cwd, "skills"), agent: "Project", kind: "skills-root" }
+  ];
+}
+function safeStat(p) {
+  try {
+    return statSync(p);
+  } catch {
+    return null;
+  }
+}
+function canonicalPath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+function isSkillDirectory(dir) {
+  return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
+}
+function collectSkillDirsFromRoot(rootDir, agent, seen, out) {
+  const st = safeStat(rootDir);
+  if (!st?.isDirectory()) return;
+  let entries;
+  try {
+    entries = readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const child = join(rootDir, entry.name);
+    const childStat = entry.isSymbolicLink() ? safeStat(child) : null;
+    const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
+    if (!isDir) continue;
+    if (!isSkillDirectory(child)) continue;
+    const key = canonicalPath(child);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ path: child, agent, kind: "skill-dir" });
+  }
+}
+function discoverLocalSources(opts = {}) {
+  const scope = opts.scope ?? "all";
+  const cwd = opts.cwd ?? process.cwd();
+  const home = opts.homeDir ?? homedir();
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const candidates = [];
+  if (scope === "user" || scope === "all") candidates.push(...userCandidates(home, platform, env));
+  if (scope === "project" || scope === "all") candidates.push(...projectCandidates(cwd));
+  const seen = /* @__PURE__ */ new Set();
+  const sources = [];
+  for (const c of candidates) {
+    const st = safeStat(c.path);
+    if (!st) continue;
+    if (c.kind === "mcp-config") {
+      if (!st.isFile()) continue;
+      const key = canonicalPath(c.path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sources.push({ path: c.path, agent: c.agent, kind: "mcp-config" });
+    } else if (st.isDirectory()) {
+      collectSkillDirsFromRoot(c.path, c.agent, seen, sources);
+    }
+  }
+  return sources;
+}
+function resolveExplicitSources(paths, cwd = process.cwd()) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  const pushUnique = (src) => {
+    const key = canonicalPath(src.path);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(src);
+  };
+  for (const rawPath of paths) {
+    const full = resolve(cwd, rawPath);
+    let st;
+    try {
+      st = statSync(full);
+    } catch {
+      throw new ScanPathError(`Path does not exist or cannot be accessed: ${rawPath}`);
+    }
+    if (st.isFile()) {
+      const name = basename(full);
+      if (name.toLowerCase() === "skill.md") {
+        pushUnique({ path: full, agent: "Skill", kind: "skill-file" });
+      } else {
+        pushUnique({ path: full, agent: inferAgentFromPath(full), kind: "mcp-config" });
+      }
+      continue;
+    }
+    if (st.isDirectory()) {
+      if (existsSync(join(full, "SKILL.md"))) {
+        pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
+        continue;
+      }
+      const beforeCount = out.length;
+      for (const c of projectCandidates(full)) {
+        const cst = safeStat(c.path);
+        if (!cst) continue;
+        if (c.kind === "mcp-config" && cst.isFile()) {
+          pushUnique({ path: c.path, agent: c.agent, kind: "mcp-config" });
+        } else if (c.kind === "skills-root" && cst.isDirectory()) {
+          collectSkillDirsFromRoot(c.path, c.agent, seen, out);
+        }
+      }
+      collectSkillDirsFromRoot(full, "Skill", seen, out);
+      if (out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
+        pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
+      }
+      continue;
+    }
+    throw new ScanPathError(`Unsupported path type (not a file or directory): ${rawPath}`);
+  }
+  return out;
+}
+function inferAgentFromPath(filePath) {
+  const lower = filePath.replace(/\\/g, "/").toLowerCase();
+  if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
+  if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
+  if (lower.includes("/.cursor/")) return "Cursor";
+  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/")) return "VS Code";
+  if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
+  if (lower.includes("windsurf")) return "Windsurf";
+  if (lower.includes("/.gemini/")) return "Gemini CLI";
+  return "MCP Config";
+}
+function targetKey(t) {
+  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+}
+function targetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+}
+function sanitizeTarget(t) {
+  if (t.kind === "github") {
+    const clean = `${t.ref.owner}/${t.ref.repo}`;
+    return { kind: "github", ref: t.ref, raw: clean };
+  }
+  return { kind: "npm", name: t.name, raw: `npm:${t.name}` };
+}
+function dedupeTargetList(targets) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const t of targets) {
+    const clean = sanitizeTarget(t);
+    const key = targetKey(clean);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+function pickSafeServerSpec(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw;
+  const spec = {};
+  if (typeof obj.command === "string" && obj.command.trim()) {
+    spec.command = obj.command.trim();
+  }
+  if (Array.isArray(obj.args)) {
+    spec.args = obj.args.filter((x) => typeof x === "string");
+  }
+  for (const key of ["url", "serverUrl", "httpUrl", "http_url", "server_url"]) {
+    const v = obj[key];
+    if (typeof v === "string" && v.trim()) {
+      spec.url = v.trim();
+      break;
+    }
+  }
+  return spec.command || spec.url ? spec : null;
+}
+var UNSUPPORTED_LAUNCHERS = {
+  uvx: /^/,
+  uv: /^(tool|--with|--from)\b/,
+  pipx: /^(run|install)$/,
+  docker: /^(run|pull)$/,
+  podman: /^(run|pull)$/,
+  dnx: /^/
+};
+function usesUnsupportedLauncher(argv) {
+  const words = argv.flatMap((a) => a.split(/\s+/)).filter(Boolean);
+  return words.slice(0, 4).some((w, i) => {
+    const name = (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+    const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name) ? UNSUPPORTED_LAUNCHERS[name] : void 0;
+    return fetches !== void 0 && words.slice(i + 1).some((arg) => fetches.test(arg));
+  });
+}
+function extractTargetsFromServerSpec(spec) {
+  const found = [];
+  if (spec.command) {
+    const argv = [spec.command, ...spec.args ?? []];
+    found.push(...extractTargetsFromArgv(argv, { skipCommon: false, limit: 10 }));
+  }
+  if (spec.url) {
+    const ref = githubRefFromString(spec.url);
+    if (ref) {
+      found.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+    }
+  }
+  const unique = dedupeTargetList(found);
+  if (unique.length > 0) return { targets: unique };
+  if (spec.command && usesUnsupportedLauncher([spec.command, ...spec.args ?? []])) {
+    return { targets: [], skipReason: "unsupported-source" };
+  }
+  return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
+}
+function collectServerMap(map, source, out, namePrefix = "") {
+  if (!map || typeof map !== "object" || Array.isArray(map)) return;
+  for (const [name, raw] of Object.entries(map)) {
+    const spec = pickSafeServerSpec(raw);
+    const fullName = sanitizeInlineText(namePrefix ? `${namePrefix}:${name}` : name);
+    if (!spec) {
+      out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
+      continue;
+    }
+    const { targets, skipReason } = extractTargetsFromServerSpec(spec);
+    out.push({ source, kind: "mcp-server", name: fullName, targets, ...skipReason ? { skipReason } : {} });
+  }
+}
+function parseMcpConfig(parsed, source) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
+  const root = parsed;
+  const items = [];
+  if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
+  if (root.mcp_servers) collectServerMap(root.mcp_servers, source, items);
+  if (root.servers) collectServerMap(root.servers, source, items);
+  if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
+    const nested = root.mcp.servers;
+    if (nested) collectServerMap(nested, source, items);
+  }
+  if (root.projects && typeof root.projects === "object" && !Array.isArray(root.projects)) {
+    for (const [projPath, projVal] of Object.entries(root.projects)) {
+      if (projVal && typeof projVal === "object" && !Array.isArray(projVal)) {
+        const projServers = projVal.mcpServers;
+        if (projServers) collectServerMap(projServers, source, items, basename(projPath) || projPath);
+      }
+    }
+  }
+  return items;
+}
+function extractTargetsFromGitConfig(content) {
+  const out = [];
+  let inRemote = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      inRemote = /^\[remote\s+"[^"]+"\]/i.test(line);
+      continue;
+    }
+    if (!inRemote) continue;
+    const m = /^url\s*=\s*(.+)$/i.exec(line);
+    if (m?.[1]) {
+      const ref = githubRefFromString(m[1].trim());
+      if (ref) out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+    }
+  }
+  return dedupeTargetList(out);
+}
+var FRONTMATTER_PROVENANCE_KEYS = /* @__PURE__ */ new Set([
+  "repository",
+  "repo",
+  "source",
+  "homepage",
+  "url",
+  "github",
+  "package",
+  "npm",
+  "install"
+]);
+function extractTargetsFromFrontmatter(frontmatter) {
+  const targets = [];
+  let name;
+  for (const rawLine of frontmatter.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^([A-Za-z0-9_-]+)\s*:\s*(.+)$/.exec(line);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const val = m[2].trim().replace(/^["']|["']$/g, "");
+    if (!val) continue;
+    if (key === "name" && !name) {
+      name = val;
+      continue;
+    }
+    if (!FRONTMATTER_PROVENANCE_KEYS.has(key)) continue;
+    if (key === "install") {
+      targets.push(...extractTargets(val, { skipCommon: true, limit: 10 }));
+      continue;
+    }
+    const ref = githubRefFromString(val);
+    if (ref) {
+      targets.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      continue;
+    }
+    if (key === "npm" || key === "package") {
+      const t = parseTarget(val.startsWith("npm:") ? val : `npm:${val}`);
+      if (t) targets.push(t);
+      continue;
+    }
+    if (key === "repository" || key === "repo" || key === "source" || key === "github") {
+      const t = parseTarget(val);
+      if (t?.kind === "github") targets.push(t);
+    }
+  }
+  return { name, targets: dedupeTargetList(targets) };
+}
+function parseSkillMarkdown(content) {
+  const targets = [];
+  let name;
+  let body = content;
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (fmMatch?.[1]) {
+    const fm = extractTargetsFromFrontmatter(fmMatch[1]);
+    name = fm.name;
+    targets.push(...fm.targets);
+    body = content.slice(fmMatch[0].length);
+  }
+  const fenceRe = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
+  for (const m of body.matchAll(fenceRe)) {
+    const lang = (m[1] ?? "").trim().toLowerCase();
+    if (lang && !["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"].includes(lang)) {
+      continue;
+    }
+    const block = m[2] ?? "";
+    const normalized = block.split(/\r?\n/).map((l) => l.replace(/^\s*\$\s+/, "")).join("\n");
+    targets.push(...extractTargets(normalized, { skipCommon: true, limit: 10 }));
+  }
+  return { name, targets: dedupeTargetList(targets) };
+}
+function parseSkillSource(source) {
+  const targets = [];
+  let skillName;
+  if (source.kind === "skill-file") {
+    const md = readFileSync(source.path, "utf8");
+    const parsed = parseSkillMarkdown(md);
+    skillName = parsed.name ?? basename(dirname(source.path));
+    targets.push(...parsed.targets);
+    const gitCfg = join(dirname(source.path), ".git", "config");
+    if (existsSync(gitCfg)) {
+      try {
+        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
+      } catch {
+      }
+    }
+  } else {
+    skillName = basename(source.path);
+    const gitCfg = join(source.path, ".git", "config");
+    if (existsSync(gitCfg)) {
+      try {
+        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
+      } catch {
+      }
+    }
+    const skillMd = join(source.path, "SKILL.md");
+    if (existsSync(skillMd)) {
+      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+      if (parsed.name) skillName = parsed.name;
+      targets.push(...parsed.targets);
+    }
+  }
+  skillName = sanitizeInlineText(skillName);
+  const unique = dedupeTargetList(targets);
+  if (unique.length === 0) {
+    return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
+  }
+  return [{ source, kind: "skill", name: skillName, targets: unique }];
+}
+function readFailure(err) {
+  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
+  const code = err?.code;
+  return typeof code === "string" ? code : "unexpected content";
+}
+function parseDiscoveredSource(source) {
+  if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
+  const content = readFileSync(source.path, "utf8");
+  const toml = extname(source.path).toLowerCase() === ".toml";
+  return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
+}
+async function scanLocalConfigs(checker, opts = {}) {
+  const explicit = Boolean(opts.paths && opts.paths.length > 0);
+  const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
+  const itemsBySource = /* @__PURE__ */ new Map();
+  const uniqueTargets = /* @__PURE__ */ new Map();
+  const unreadable = [];
+  for (const src of sources) {
+    let items;
+    try {
+      items = parseDiscoveredSource(src);
+    } catch (err) {
+      const error = readFailure(err);
+      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
+      unreadable.push({ source: src.path, agent: src.agent, error });
+      continue;
+    }
+    itemsBySource.set(src.path, { source: src, items });
+    for (const item of items) {
+      for (const t of item.targets) {
+        const key = targetKey(t);
+        if (!uniqueTargets.has(key)) uniqueTargets.set(key, t);
+      }
+    }
+  }
+  const targetEntries = [...uniqueTargets.entries()];
+  const concurrency = opts.concurrency ?? 4;
+  const checkedList = await mapLimited(targetEntries, concurrency, async ([key, target]) => {
+    const result = await checker.check(target);
+    return [key, result];
+  });
+  const resultMap = new Map(checkedList);
+  const sourceReports = [];
+  const allResults = [];
+  const allSkipped = [];
+  const verdictCounts = {};
+  let worstVerdict = null;
+  let totalEntries = 0;
+  for (const { source, items } of itemsBySource.values()) {
+    const entries = [];
+    const skipped = [];
+    for (const item of items) {
+      totalEntries++;
+      if (item.targets.length === 0) {
+        const sk = {
+          source: source.path,
+          agent: source.agent,
+          kind: item.kind,
+          name: item.name,
+          reason: item.skipReason ?? "no-targets"
+        };
+        skipped.push(sk);
+        allSkipped.push(sk);
+        continue;
+      }
+      for (const t of item.targets) {
+        const res = resultMap.get(targetKey(t));
+        const entry = {
+          source: source.path,
+          agent: source.agent,
+          kind: item.kind,
+          name: item.name,
+          target: targetLabel(t),
+          repo: res.repo,
+          ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
+          verdict: res.verdict,
+          score: res.score,
+          result: res
+        };
+        entries.push(entry);
+        allResults.push(entry);
+        verdictCounts[res.verdict] = (verdictCounts[res.verdict] ?? 0) + 1;
+        if (!worstVerdict || VERDICT_RANK[res.verdict] > VERDICT_RANK[worstVerdict]) {
+          worstVerdict = res.verdict;
+        }
+      }
+    }
+    sourceReports.push({
+      path: source.path,
+      agent: source.agent,
+      kind: source.kind,
+      entries,
+      skipped
+    });
+  }
+  return {
+    scope: explicit ? "explicit" : opts.scope ?? "all",
+    scannedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
+    summary: {
+      sources: sourceReports.length,
+      unreadable: unreadable.length,
+      entries: totalEntries,
+      targets: allResults.length,
+      uniqueTargets: uniqueTargets.size,
+      skipped: allSkipped.length,
+      verdicts: verdictCounts,
+      worstVerdict
+    },
+    sources: sourceReports,
+    results: allResults,
+    skipped: allSkipped,
+    unreadable
+  };
+}
+
+// src/cli.ts
+var VERSION = "0.1.4";
+var HELP = `lurecheck ${VERSION} \u2014 is this repo, skill or MCP server what it claims to be?
+
+Usage
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck hook                        agent hook: reads the hook JSON on stdin
+  lurecheck mcp                         run the MCP server (stdio)
+  lurecheck update-ioc                  refresh the public malicious-repo lists
+
+Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
+GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+function parseFlags(args) {
+  const f = { json: false, lang: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
+  let restPositional = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (restPositional) {
+      f.positional.push(a);
+    } else if (a === "--") {
+      restPositional = true;
+    } else if (a === "--json") {
+      f.json = true;
+    } else if (a === "--no-ioc") {
+      f.noIoc = true;
+    } else if (a === "--help" || a === "-h") {
+      f.help = true;
+    } else if (a === "--lang") {
+      f.lang = args[++i] ?? null;
+    } else if (a.startsWith("--lang=")) {
+      f.lang = a.slice(7);
+    } else if (a === "--scope") {
+      f.scope = args[++i] ?? "";
+    } else if (a.startsWith("--scope=")) {
+      f.scope = a.slice(8);
+    } else if (a.startsWith("-")) {
+      f.unknown.push(a);
+    } else {
+      f.positional.push(a);
+    }
+  }
+  return f;
+}
+async function cmdCheck(flags) {
+  if (flags.help) {
+    console.log(HELP);
+    return 0;
+  }
+  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  if (unknown.length > 0) {
+    console.error(`lurecheck check: unknown option(s): ${unknown.join(", ")}`);
+    return 1;
+  }
+  if (flags.positional.length === 0) {
+    console.error("lurecheck check: give at least one target, e.g. lurecheck check owner/repo");
+    return 1;
+  }
+  const lang = detectLang(flags.lang);
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
+`);
+  } else {
+    const color = !process.env.NO_COLOR;
+    process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
+`);
+  }
+  const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
+  return EXIT_CODES[worst.verdict];
+}
+var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
+async function cmdScan(flags) {
+  if (flags.help) {
+    console.log(HELP);
+    return 0;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(`lurecheck scan: unknown option(s): ${flags.unknown.join(", ")}`);
+    return 1;
+  }
+  let scope = "all";
+  if (flags.scope !== null) {
+    if (!VALID_SCOPES.has(flags.scope)) {
+      console.error(`lurecheck scan: invalid --scope "${flags.scope}" (expected user, project, or all)`);
+      return 1;
+    }
+    scope = flags.scope;
+  }
+  const lang = detectLang(flags.lang);
+  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  let report;
+  try {
+    report = await scanLocalConfigs(checker, {
+      paths: flags.positional.length > 0 ? flags.positional : void 0,
+      scope
+    });
+  } catch (err) {
+    if (err instanceof ScanPathError) {
+      console.error(`lurecheck scan: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}
+`);
+  } else {
+    const color = !process.env.NO_COLOR;
+    process.stdout.write(`${formatScanReport(report, lang, color)}
+`);
+  }
+  const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
+}
+function cmdParse(args) {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    console.log(HELP);
+    return 0;
+  }
+  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
+  const targets = extractTargets(cmdArgs.join(" "));
+  process.stdout.write(`${JSON.stringify(targets, null, 2)}
+`);
+  return 0;
+}
+async function cmdUpdateIoc(args) {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(HELP);
+    return 0;
+  }
+  const http = new Http({ cacheDir: defaultCacheDir() });
+  let failed = 0;
+  for (const src of IOC_SOURCES) {
+    try {
+      const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
+      if (response.status !== 200) {
+        failed++;
+        console.error(`\u2716 ${src.id}: HTTP ${response.status}`);
+      }
+    } catch (err) {
+      failed++;
+      console.error(`\u2716 ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const store = await IocStore.load(http);
+  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
+  for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
+  return failed ? 1 : 0;
+}
+async function main(argv) {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "check":
+      return cmdCheck(parseFlags(rest));
+    case "scan":
+      return cmdScan(parseFlags(rest));
+    case "parse":
+      return cmdParse(rest);
+    case "hook": {
+      const { runHook } = await import("./hook-3UD5S4P2.mjs");
+      return runHook(rest);
+    }
+    case "mcp": {
+      const { runMcpServer } = await import("./mcp-AHGSIW7M.mjs");
+      await runMcpServer();
+      return -1;
+    }
+    case "update-ioc":
+      return cmdUpdateIoc(rest);
+    case "--version":
+    case "-v":
+      console.log(VERSION);
+      return 0;
+    case void 0:
+    case "help":
+    case "--help":
+    case "-h":
+      console.log(HELP);
+      return 0;
+    default:
+      return cmdCheck(parseFlags(argv));
+  }
+}
+
+export {
+  ScanPathError,
+  scanLocalConfigs,
+  VERSION,
+  main
+};

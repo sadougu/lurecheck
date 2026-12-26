@@ -95,6 +95,79 @@ export interface CheckResult {
   unauthenticated?: boolean;
 }
 
+// ---- local config & skill scan --------------------------------------------
+
+export type ScanScope = "user" | "project" | "all";
+
+export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
+
+export type ScanEntryKind = "mcp-server" | "skill";
+
+export type SkipReason = "local-only" | "non-github-url" | "unsupported-source" | "no-targets";
+
+export interface DiscoveredSource {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+}
+
+export interface ScannedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  target: string;
+  repo: string | null;
+  npmPackage?: string;
+  verdict: Verdict;
+  score: number;
+  result: CheckResult;
+}
+
+export interface SkippedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  reason: SkipReason;
+}
+
+/** A discovered file that could not be read or parsed, so nothing in it was checked. */
+export interface UnreadableSource {
+  source: string;
+  agent: string;
+  error: string;
+}
+
+export interface ScanSourceReport {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+  entries: ScannedEntry[];
+  skipped: SkippedEntry[];
+}
+
+export interface ScanSummary {
+  sources: number;
+  unreadable: number;
+  entries: number;
+  targets: number;
+  uniqueTargets: number;
+  skipped: number;
+  verdicts: Partial<Record<Verdict, number>>;
+  worstVerdict: Verdict | null;
+}
+
+export interface ScanReport {
+  scope: ScanScope | "explicit";
+  scannedAt: string;
+  summary: ScanSummary;
+  sources: ScanSourceReport[];
+  results: ScannedEntry[];
+  skipped: SkippedEntry[];
+  unreadable: UnreadableSource[];
+}
+
 // ---- collected data -------------------------------------------------------
 
 export interface RepoMeta {

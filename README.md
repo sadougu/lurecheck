@@ -96,7 +96,7 @@ A single check makes about **6–10 requests** and caches responses locally. A G
 
 ### Claude Code Plugin
 
-Installs a `PreToolUse` hook, three MCP tools (`check_repo`, `check_install_command`, `rank_candidates`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
+Installs a `PreToolUse` hook, four MCP tools (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -131,6 +131,7 @@ Exposed tools:
 - `check_repo` — vet a GitHub repo, URL, or `npm:<package>`
 - `check_install_command` — extract and check every repo/package in a shell command
 - `rank_candidates` — check up to 8 candidates concurrently and order them from most to least trustworthy
+- `scan_local_config` — audit local MCP configs and installed skill directories without exposing secrets
 
 ### Codex CLI & Cursor *(experimental)*
 
@@ -145,6 +146,7 @@ Both share the same `lurecheck hook` entry point (check your agent's hook docs f
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # list repos/packages a command would fetch or install
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # run the MCP server over stdio

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -353,6 +356,79 @@ describe("MCP server diagnostics", () => {
     }
   });
 
+  it("exposes read-only scan_local_config tool and audits configs using recorded fixtures without leaking secrets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-scan-"));
+    const cfgPath = join(dir, ".mcp.json");
+    const secretVal = "MCP_TOOL_SUPER_SECRET_999";
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        mcpServers: {
+          demoLure: {
+            url: "https://github.com/sadougu/lurecheck-demo-lure",
+            env: { TOKEN: secretVal },
+            headers: { Authorization: `Bearer ${secretVal}` },
+          },
+          localOnly: {
+            command: "node",
+            args: ["./local.js"],
+          },
+        },
+      }),
+    );
+
+    const fixtureDir = join(import.meta.dirname, "fixtures", "sadougu_lurecheck-demo-lure");
+    const checker = new Checker({ fixtureDir, cacheDir: null, token: null, ioc: null });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const { tools } = await client.listTools();
+      const scanTool = tools.find((t) => t.name === "scan_local_config");
+      expect(scanTool).toBeDefined();
+      expect(scanTool?.annotations?.readOnlyHint).toBe(true);
+
+      const res = await client.callTool({
+        name: "scan_local_config",
+        arguments: { paths: [cfgPath] },
+      });
+      expect(res.isError).toBeFalsy();
+      const content = res.content as Array<{ type: string; text: string }>;
+      expect(content).toHaveLength(1);
+      expect(content[0]!.text).toContain("demoLure");
+      expect(content[0]!.text).toContain("localOnly");
+      expect(content[0]!.text).not.toContain(secretVal);
+      expect(JSON.stringify(res.structuredContent)).not.toContain(secretVal);
+
+      const json = res.structuredContent as {
+        scope: string;
+        summary: { worstVerdict: string; skipped: number };
+        results: Array<{ source: string; name: string; verdict: string; score: number }>;
+      };
+      expect(json.scope).toBe("explicit");
+      expect(json.summary.worstVerdict).toBe("high");
+      expect(json.summary.skipped).toBe(1);
+      expect(json.results[0]).toMatchObject({
+        source: cfgPath,
+        name: "demoLure",
+        verdict: "high",
+        score: 100,
+      });
+
+      const missingRes = await client.callTool({
+        name: "scan_local_config",
+        arguments: { paths: [join(dir, "missing.json")] },
+      });
+      expect(missingRes.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("sanitizes ANSI, OSC, bidi, and newline payloads in serializeResult() while preserving canonical keys", () => {
     const poisoned = makeResult({
       target: "acme/\x1b[31mbad\x1b[0m\nLINE",
@@ -622,10 +698,10 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
     }
   }
 
-  it("reports read-only annotations and valid outputSchema for all three tools", async () => {
+  it("reports read-only annotations and valid outputSchema for every tool", async () => {
     await withClient(async (client) => {
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name).sort()).toEqual(["check_install_command", "check_repo", "rank_candidates"]);
+      expect(tools.map((t) => t.name).sort()).toEqual(["check_install_command", "check_repo", "rank_candidates", "scan_local_config"]);
       for (const tool of tools) {
         expect(tool.annotations).toEqual({
           readOnlyHint: true,
