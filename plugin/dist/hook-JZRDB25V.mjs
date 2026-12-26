@@ -4,7 +4,7 @@ import {
   extractTargets,
   extractTargetsFromArgv,
   resultSubject
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-GS3QGXGC.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -12,7 +12,7 @@ import {
   githubWebUrlRef,
   parseTarget,
   refKey
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-UAR4TOPB.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
