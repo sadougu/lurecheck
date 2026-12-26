@@ -12,12 +12,13 @@ on:
         default: false
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  publish:
+  verify-and-pack:
     runs-on: ubuntu-latest
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,22 +47,64 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm pack --dry-run
+
+      - name: Pack tarball
+        id: pack
+        run: |
+          TARBALL="$(npm pack | tail -n 1)"
+          if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
+            echo "Expected npm pack to produce a .tgz tarball, got: ${TARBALL}" >&2
+            exit 1
+          fi
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-npm:
+    needs: verify-and-pack
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download tarball artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-tarball-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist-tarball
 
       - name: Publish to npm with provenance
-        if: ${{ inputs.dry_run != true }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
         run: |
           if [ -n "$NODE_AUTH_TOKEN" ]; then
             printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' >> ~/.npmrc
           fi
-          npm publish --provenance --access public --ignore-scripts
+          npm publish "dist-tarball/${TARBALL}" --provenance --access public --ignore-scripts
 
+  github-release:
+    needs: publish-npm
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Create GitHub Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --generate-notes
