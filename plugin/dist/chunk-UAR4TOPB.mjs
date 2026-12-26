@@ -1316,17 +1316,9 @@ function readmeStats(markdown, ref, aliases = []) {
   const links = extractLinks(markdown, ref, aliases);
   const clickable = links.filter((l) => l.kind !== "image");
   const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
-  const counts = /* @__PURE__ */ new Map();
-  for (const l of lureArchiveLinks) {
-    const key = l.url.split(/[?#]/)[0].toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
   return {
-    links,
     clickable,
-    lureArchiveLinks,
-    maxSameArchive: Math.max(0, ...counts.values()),
-    distinctArchives: [...counts.keys()]
+    lureArchiveLinks
   };
 }
 var RUN_ANYWAY_PATTERNS = [
