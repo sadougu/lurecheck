@@ -506,20 +506,21 @@ function safeDecodeURIComponent(value) {
     return value;
   }
 }
-var STRUCTURED_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x9d[^\x07\x9c]*(?:\x07|\x9c)|\x1b[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[\x90\x98\x9e\x9f][^\x9c]*\x9c|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+var STRUCTURED_ESCAPE_RE = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 var SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
-var BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+var INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
 var LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
 var CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
+var MAX_ESCAPE_PASSES = 4;
 function sanitizeInlineText(input, maxLen = 160) {
   if (!input) return "";
   let out = input;
-  let prev;
-  do {
-    prev = out;
-    out = out.replace(STRUCTURED_ESCAPE_RE, "");
-  } while (out !== prev);
-  out = out.replace(SIMPLE_ESCAPE_RE, "").replace(BIDI_CONTROL_RE, "").replace(LINE_BREAK_OR_TAB_RE, " ").replace(CONTROL_CHAR_RE, "").replace(/\s+/g, " ").trim();
+  for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
+    const next = out.replace(STRUCTURED_ESCAPE_RE, "");
+    if (next === out) break;
+    out = next;
+  }
+  out = out.replace(SIMPLE_ESCAPE_RE, "").replace(INVISIBLE_RE, "").replace(LINE_BREAK_OR_TAB_RE, " ").replace(CONTROL_CHAR_RE, "").replace(/\s+/g, " ").trim();
   if (Number.isFinite(maxLen) && maxLen > 0) {
     const chars = Array.from(out);
     if (chars.length > maxLen) {

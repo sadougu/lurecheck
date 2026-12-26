@@ -52,32 +52,36 @@ export function safeDecodeURIComponent(value: string): string {
   }
 }
 
-// CSI (7-bit ESC[ and 8-bit 0x9b), OSC (7-bit ESC] and 8-bit 0x9d),
-// and DCS/SOS/PM/APC (7-bit ESC P/X/^/_ and 8-bit 0x90/0x98/0x9e/0x9f).
+// Structured terminal sequences: OSC and DCS/SOS/PM/APC strings, then CSI, each in 7-bit (ESC x) and 8-bit form.
+// Payloads stop at any control character, so an unterminated opener is never scanned past the next one.
 const STRUCTURED_ESCAPE_RE =
-  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x9d[^\x07\x9c]*(?:\x07|\x9c)|\x1b[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[\x90\x98\x9e\x9f][^\x9c]*\x9c|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 // Remaining 2-byte/nF ESC sequences (e.g. ESC c, ESC ( B).
 const SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
-const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// Characters that render as nothing or reorder text: bidi controls, zero-width characters, variation selectors, and
+// the tag block, which can carry whole sentences that a model reads and a person never sees.
+const INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
 const LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
+/** Removing a sequence can join the halves of another. Deeper nesting only leaves visible text, never a control character. */
+const MAX_ESCAPE_PASSES = 4;
 
 /**
  * Neutralizes untrusted text for single-line rendering in terminals, AI hooks, and MCP outputs.
- * Strips ANSI/C1 escape sequences, Unicode bidi overrides, and control characters; collapses
- * line breaks and whitespace; and enforces a safe maximum character length.
+ * Strips ANSI/C1 escape sequences, invisible and bidi characters, and control characters; collapses
+ * line breaks and whitespace; and enforces a safe maximum character length. Linear in the input.
  */
 export function sanitizeInlineText(input: string, maxLen = 160): string {
   if (!input) return "";
   let out = input;
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(STRUCTURED_ESCAPE_RE, "");
-  } while (out !== prev);
+  for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
+    const next = out.replace(STRUCTURED_ESCAPE_RE, "");
+    if (next === out) break;
+    out = next;
+  }
   out = out
     .replace(SIMPLE_ESCAPE_RE, "")
-    .replace(BIDI_CONTROL_RE, "")
+    .replace(INVISIBLE_RE, "")
     .replace(LINE_BREAK_OR_TAB_RE, " ")
     .replace(CONTROL_CHAR_RE, "")
     .replace(/\s+/g, " ")
