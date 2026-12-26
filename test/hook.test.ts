@@ -188,37 +188,29 @@ describe("decideHook", () => {
     }
   });
 
-  it("includes LURECHECK_HIGH_ACTION=ask hint only on hard deny for Claude and Cursor", () => {
-    const claudeDenyEn = parse(decideHook([result("high")], base)).hookSpecificOutput.permissionDecisionReason as string;
-    expect(claudeDenyEn).toContain("LURECHECK_HIGH_ACTION=ask");
+  it("shows the LURECHECK_HIGH_ACTION=ask hint to the user on hard deny, and never to the agent", () => {
+    const HINT = "LURECHECK_HIGH_ACTION";
+    for (const lang of ["en", "zh"] as const) {
+      for (const verdict of ["high", "known-malicious"] as const) {
+        const claude = parse(decideHook([result(verdict)], { ...base, lang }));
+        expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(claude.systemMessage).toContain(`${HINT}=ask`);
+        expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HINT);
 
-    const claudeDenyZh = parse(decideHook([result("high")], { ...base, lang: "zh" })).hookSpecificOutput.permissionDecisionReason as string;
-    expect(claudeDenyZh).toContain("LURECHECK_HIGH_ACTION=ask");
-    expect(claudeDenyZh).toContain("确认提示");
+        const cursor = parse(decideHook([result(verdict)], { ...base, lang, agent: "cursor" }));
+        expect(cursor.permission).toBe("deny");
+        expect(cursor.userMessage).toContain(`${HINT}=ask`);
+        expect(cursor.agentMessage).not.toContain(HINT);
 
-    const cursorDeny = parse(decideHook([result("high")], { ...base, agent: "cursor" }));
-    expect(cursorDeny.permission).toBe("deny");
-    expect(cursorDeny.userMessage).toContain("LURECHECK_HIGH_ACTION=ask");
-    expect(cursorDeny.agentMessage).toContain("LURECHECK_HIGH_ACTION=ask");
-
-    // Omit for ask, context, and Codex
-    const claudeAskReview = parse(decideHook([result("review")], base)).hookSpecificOutput.permissionDecisionReason as string;
-    expect(claudeAskReview).not.toContain("LURECHECK_HIGH_ACTION=ask");
-
-    const claudeAskDowngraded = parse(decideHook([result("high")], { ...base, highAction: "ask" })).hookSpecificOutput.permissionDecisionReason as string;
-    expect(claudeAskDowngraded).not.toContain("LURECHECK_HIGH_ACTION=ask");
-
-    const cursorAsk = parse(decideHook([result("review")], { ...base, agent: "cursor" }));
-    expect(cursorAsk.userMessage).not.toContain("LURECHECK_HIGH_ACTION=ask");
-
-    const claudeContext = parse(decideHook([result("high")], { ...base, mode: "context" })).hookSpecificOutput.additionalContext as string;
-    expect(claudeContext).not.toContain("LURECHECK_HIGH_ACTION=ask");
-
-    const codexDenyEn = parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput.permissionDecisionReason as string;
-    expect(codexDenyEn).not.toContain("LURECHECK_HIGH_ACTION=ask");
-
-    const codexDenyZh = parse(decideHook([result("high")], { ...base, agent: "codex", lang: "zh" })).hookSpecificOutput.permissionDecisionReason as string;
-    expect(codexDenyZh).not.toContain("LURECHECK_HIGH_ACTION=ask");
+        expect(decideHook([result(verdict)], { ...base, lang, agent: "codex" })).not.toContain(HINT);
+      }
+      // Nothing to relax when the command is not hard-blocked.
+      for (const agent of ["claude", "cursor", "codex"] as const) {
+        expect(decideHook([result("review")], { ...base, lang, agent }) ?? "").not.toContain(HINT);
+      }
+      expect(decideHook([result("high")], { ...base, lang, highAction: "ask" })).not.toContain(HINT);
+      expect(decideHook([result("high")], { ...base, lang, mode: "context" })).not.toContain(HINT);
+    }
   });
 });
 
@@ -238,6 +230,31 @@ describe("hookTargets", () => {
   it("treats WebFetch of a repo page as context only, and ignores other URLs", () => {
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode).toBe("context");
     expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://example.com/github.com/a/b" } }).targets).toHaveLength(0);
+  });
+
+  it("extracts real targets across hardened shell and npm invocation forms", () => {
+    const npmCases = [
+      "npm install -g typescript@npm:test-lure-pkg",
+      "npm i -fg test-lure-pkg",
+      "npx -ptest-lure-pkg tsc",
+    ];
+    for (const command of npmCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "npm", name: "test-lure-pkg" }]);
+    }
+
+    const ghCases = [
+      'bash -c -- "git clone https://github.com/test-lure/blocked-repo"',
+      'bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"',
+      'eval "git clone https://github.com/test-lure/blocked-repo"',
+      'bash <<< "git clone https://github.com/test-lure/blocked-repo"',
+    ];
+    for (const command of ghCases) {
+      const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
+      expect(mode).toBe("gate");
+      expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+    }
   });
 });
 
@@ -311,7 +328,8 @@ describe("runHookOnInput", () => {
     expect(reason).toContain("check_repo");
     expect(reason).toContain("npx lurecheck check npm:evil-mcp");
     expect(reason).not.toMatch(/(?<!npx )lurecheck check/);
-    expect(reason).toContain("LURECHECK_HIGH_ACTION=ask");
+    expect(reason).not.toContain("LURECHECK_HIGH_ACTION");
+    expect(out.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
   });
 
   it("aborts in-flight fetches on timeout and reports incomplete", async () => {
@@ -387,6 +405,93 @@ describe("runHookOnInput", () => {
     expect(decision.results.every((r) => r.coverage.complete)).toBe(true);
     expect(decision.results[2]?.verdict).toBe("high");
     expect(parse(decision.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("returns ask for unverified npm packages bypassing via truncated trees or unrelated scope collisions", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/")) {
+        const pkg = decodeURIComponent(url.slice("https://registry.npmjs.org/".length));
+        const repo = pkg === "unrelated-truncated-pkg" ? "verified-org/huge-repo" : "verified-org/demo-lib";
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            name: pkg,
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                repository: { url: `https://github.com/${repo}.git` },
+                dist: {},
+              },
+            },
+          }),
+        };
+      }
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 25_000,
+              forks_count: 3_000,
+              subscribers_count: 500,
+              open_issues_count: 100,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2018-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: `# ${repo}\nOfficial verified repository.` };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) {
+          const truncated = repo === "huge-repo";
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ truncated, tree: [{ path: "src/index.ts", type: "blob", size: 200 }] }),
+          };
+        }
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "verified-org",
+            type: "Organization",
+            is_verified: true,
+            created_at: "2015-01-01T00:00:00Z",
+            followers: 50_000,
+            public_repos: 200,
+          }),
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    for (const pkg of ["@untrusted-scope/demo-lib", "@untrusted-scope/src", "unrelated-truncated-pkg"]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: `npx ${pkg}` } },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("review");
+      expect(decision.results[0]?.score).toBe(40);
+      expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+      expect(parse(decision.stdout).permission).toBe("ask");
+    }
   });
 });
 

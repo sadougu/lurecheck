@@ -1,19 +1,20 @@
 import {
   VERSION
-} from "./chunk-OAKYJJ6F.mjs";
+} from "./chunk-ZHUYEHCG.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-GBLETHDG.mjs";
+} from "./chunk-UY4KXCQ6.mjs";
 import {
   Checker,
   VERDICT_RANK,
   __commonJS,
   __export,
   __toESM,
-  checkerOptionsFromEnv
-} from "./chunk-6FW7WYE4.mjs";
+  checkerOptionsFromEnv,
+  mapLimited
+} from "./chunk-3DFVOYZF.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36656,18 +36657,6 @@ function trustWeight(r) {
 }
 function compareCandidates(a, b) {
   return VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score || trustWeight(a) - trustWeight(b);
-}
-async function mapLimited(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
 }
 function createServer(checker = new Checker(checkerOptionsFromEnv())) {
   const server = new McpServer({ name: "lurecheck", version: VERSION });

@@ -4,13 +4,13 @@ import {
   extractTargets,
   extractTargetsFromArgv,
   resultSubject
-} from "./chunk-GBLETHDG.mjs";
+} from "./chunk-UY4KXCQ6.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubRefFromString
-} from "./chunk-6FW7WYE4.mjs";
+} from "./chunk-3DFVOYZF.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -45,15 +45,12 @@ function reasonText(results, lang, opts = {}) {
   });
   const targets = bad.map(inspectTarget).join(" ");
   const tail = opts.plugin ? lang === "zh" ? `\u8BE6\u60C5\uFF1A\u4F7F\u7528 check_repo MCP \u5DE5\u5177\u6216\u8FD0\u884C npx lurecheck check ${targets}` : `Details: use the check_repo MCP tool or run npx lurecheck check ${targets}` : lang === "zh" ? `\u8BE6\u60C5\uFF1Alurecheck check ${targets}` : `Details: lurecheck check ${targets}`;
-  const footer = [tail];
-  if (opts.includeOverrideHint) {
-    footer.push(
-      lang === "zh" ? "\u5982\u9700\u5BF9\u9AD8\u98CE\u9669\u76EE\u6807\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002" : "To prompt instead of blocking on high-risk targets, set LURECHECK_HIGH_ACTION=ask."
-    );
-  }
   return `[lurecheck]
 ${lines.join("\n\n")}
-${footer.join("\n")}`;
+${tail}`;
+}
+function overrideHint(lang) {
+  return lang === "zh" ? "[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002" : "[lurecheck] Blocked a high-risk target. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.";
 }
 function decideHook(results, opts) {
   if (results.length === 0) return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
@@ -64,20 +61,25 @@ function decideHook(results, opts) {
   const isReview = v === "review";
   if (opts.mode === "context") {
     if (!isHigh && !isReview) return null;
-    const ctx = reasonText(results, lang, { plugin: opts.plugin, includeOverrideHint: false });
+    const ctx = reasonText(results, lang, { plugin: opts.plugin });
     return opts.agent === "claude" ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } }) : null;
   }
   if (isHigh || isReview) {
     const action = isHigh ? opts.highAction ?? "deny" : "ask";
-    const includeOverrideHint = action === "deny" && opts.agent !== "codex";
-    const reason = reasonText(results, lang, { plugin: opts.plugin, includeOverrideHint });
+    const reason = reasonText(results, lang, { plugin: opts.plugin });
+    const userHint = action === "deny" ? overrideHint(lang) : null;
     if (opts.agent === "cursor") {
-      return JSON.stringify({ permission: action, userMessage: reason, agentMessage: reason });
+      const userMessage = userHint ? `${reason}
+${userHint}` : reason;
+      return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
     }
     if (opts.agent === "codex") {
       return isHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
     }
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason } });
+    return JSON.stringify({
+      ...userHint ? { systemMessage: userHint } : {},
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason }
+    });
   }
   if (v === "incomplete" && opts.agent === "claude") {
     const subject = resultSubject(worst);

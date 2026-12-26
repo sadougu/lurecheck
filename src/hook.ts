@@ -53,7 +53,7 @@ function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 function reasonText(
   results: CheckResult[],
   lang: Lang,
-  opts: { plugin?: boolean; includeOverrideHint?: boolean } = {},
+  opts: { plugin?: boolean } = {},
 ): string {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
@@ -69,15 +69,17 @@ function reasonText(
     : lang === "zh"
       ? `详情：lurecheck check ${targets}`
       : `Details: lurecheck check ${targets}`;
-  const footer = [tail];
-  if (opts.includeOverrideHint) {
-    footer.push(
-      lang === "zh"
-        ? "如需对高风险目标改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。"
-        : "To prompt instead of blocking on high-risk targets, set LURECHECK_HIGH_ACTION=ask.",
-    );
-  }
-  return `[lurecheck]\n${lines.join("\n\n")}\n${footer.join("\n")}`;
+  return `[lurecheck]\n${lines.join("\n\n")}\n${tail}`;
+}
+
+/**
+ * How to relax a hard deny. Only ever sent through user-facing fields: the agent being blocked
+ * (possibly by a prompt injection) must not be told how to weaken its own gate.
+ */
+function overrideHint(lang: Lang): string {
+  return lang === "zh"
+    ? "[lurecheck] 已拦截高风险目标。如需改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。"
+    : "[lurecheck] Blocked a high-risk target. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.";
 }
 
 /** Pure decision logic, shared by the hook entry point and tests. */
@@ -94,7 +96,7 @@ export function decideHook(
 
   if (opts.mode === "context") {
     if (!isHigh && !isReview) return null;
-    const ctx = reasonText(results, lang, { plugin: opts.plugin, includeOverrideHint: false });
+    const ctx = reasonText(results, lang, { plugin: opts.plugin });
     return opts.agent === "claude"
       ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } })
       : null;
@@ -102,16 +104,21 @@ export function decideHook(
 
   if (isHigh || isReview) {
     const action = isHigh ? (opts.highAction ?? "deny") : "ask";
-    const includeOverrideHint = action === "deny" && opts.agent !== "codex";
-    const reason = reasonText(results, lang, { plugin: opts.plugin, includeOverrideHint });
+    const reason = reasonText(results, lang, { plugin: opts.plugin });
+    const userHint = action === "deny" ? overrideHint(lang) : null;
     if (opts.agent === "cursor") {
-      return JSON.stringify({ permission: action, userMessage: reason, agentMessage: reason });
+      const userMessage = userHint ? `${reason}\n${userHint}` : reason;
+      return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
     }
     if (opts.agent === "codex") {
       // Codex hooks only support deny; a review result is left to Codex's own approval flow.
       return isHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
     }
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason } });
+    // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
+    return JSON.stringify({
+      ...(userHint ? { systemMessage: userHint } : {}),
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+    });
   }
 
   if (v === "incomplete" && opts.agent === "claude") {
