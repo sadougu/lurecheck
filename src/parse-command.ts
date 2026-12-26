@@ -16,7 +16,7 @@ export const COMMON_NPM = new Set([
 ]);
 
 const INSTALL_VERBS = new Set([
-  "git", "gh", "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "pip", "pip3", "pipx", "uv", "uvx",
+  "git", "gh", "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "pip", "pipx", "uv", "uvx",
   "npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "go", "cargo", "claude", "codex", "gemini", "brew", "degit",
   "giget", "aria2c", "powershell", "pwsh",
 ]);
@@ -24,6 +24,8 @@ const INSTALL_VERBS = new Set([
 const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
 const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+/** PowerShell options that take a value, in the abbreviations it accepts (`-ep`, `-exec`, `-w`, `-WindowStyle`…). */
+const PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
@@ -66,7 +68,6 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
   yarn: NPM_NON_FETCH,
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
-  pip3: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
   uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
@@ -206,8 +207,10 @@ export function tokenize(command: string): string[][] {
   return segments;
 }
 
+/** The command a path runs: `/usr/bin/git` is `git`, and `pip3.12` or `pip-3.12` is `pip`. */
 function basename(p: string): string {
-  return (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
 }
 
 function stripVersion(spec: string): string {
@@ -434,6 +437,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
+    let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "<<<") {
@@ -449,7 +453,15 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
           const script = isPs ? args.slice(next).join(" ") : args[next]!;
           analyzeScript(script, out, opts, depth + 1);
         }
+        // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
+        // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
+        if (psValueFlag) break;
         return;
+      }
+      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+        psValueFlag = true;
+        i++;
+        continue;
       }
       if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
         i++;

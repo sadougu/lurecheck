@@ -80,7 +80,6 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "invoke-webrequest",
   "invoke-restmethod",
   "pip",
-  "pip3",
   "pipx",
   "uv",
   "uvx",
@@ -107,6 +106,7 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
 var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
 var WRAPPER_VALUE_FLAGS = {
   sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
   env: /* @__PURE__ */ new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
@@ -153,7 +153,6 @@ var NON_FETCH_SUBCOMMANDS = {
   yarn: NPM_NON_FETCH,
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
-  pip3: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
   uv: /* @__PURE__ */ new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
@@ -277,7 +276,8 @@ function tokenize(command) {
   return segments;
 }
 function basename(p) {
-  return (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
 }
 function stripVersion(spec) {
   const aliasMatch = /^.+@npm:(.+)$/i.exec(spec);
@@ -476,6 +476,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   }
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
+    let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       if (a === "<<<") {
@@ -491,7 +492,13 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
           const script = isPs ? args.slice(next).join(" ") : args[next];
           analyzeScript(script, out, opts, depth + 1);
         }
+        if (psValueFlag) break;
         return;
+      }
+      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+        psValueFlag = true;
+        i++;
+        continue;
       }
       if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
         i++;
