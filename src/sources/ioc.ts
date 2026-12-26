@@ -26,7 +26,9 @@ const IOC_TTL_MS = 24 * 60 * 60 * 1000;
 export class IocStore {
   private readonly entries = new Map<string, string>();
   readonly loaded: string[] = [];
+  readonly stale: string[] = [];
   readonly failed: string[] = [];
+  staleFetchedAt: number | null = null;
 
   /** Builds a store from known `owner/repo` strings (tests, local lists). */
   static fromList(list: string[], sourceId = "local"): IocStore {
@@ -36,7 +38,7 @@ export class IocStore {
     return store;
   }
 
-  /** Loads every public source (cached for 24h) plus an optional local file. */
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(
     http: Http,
     opts: { localFile?: string | null; sources?: IocSource[]; signal?: AbortSignal } = {},
@@ -46,10 +48,23 @@ export class IocStore {
     await Promise.all(
       sources.map(async (src) => {
         try {
-          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS, opts.signal);
+          const { response, stale, fetchedAt } = await http.get(
+            src.url,
+            { Accept: "text/plain" },
+            IOC_TTL_MS,
+            opts.signal,
+            { staleIfError: true },
+          );
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
-          store.loaded.push(src.id);
+          if (stale) {
+            store.stale.push(src.id);
+            if (fetchedAt !== undefined && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
+              store.staleFetchedAt = fetchedAt;
+            }
+          } else {
+            store.loaded.push(src.id);
+          }
         } catch {
           store.failed.push(src.id);
         }

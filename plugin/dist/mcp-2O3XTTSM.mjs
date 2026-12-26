@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-ZTCLW2IG.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-3RDBTWXM.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-IKCPWPNF.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36722,6 +36722,8 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags = [];
         if (r.stale || r.coverage.stale) flags.push("stale cache");
+        if (r.coverage.iocStale) flags.push("stale ioc");
+        if (r.coverage.missing.includes("ioc")) flags.push("missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";

@@ -180,6 +180,8 @@ export async function findImpersonation(
 export interface CollectDeps {
   gh: GitHubClient;
   ioc: IocStore | null | Promise<IocStore | null>;
+  /** True when IOC checking was explicitly disabled (--no-ioc / LURECHECK_NO_IOC=1 / ioc: null). */
+  iocDisabled?: boolean;
   /** Skip the MCP Registry lookup (tests, offline). */
   skipRegistry?: boolean;
   now?: Date;
@@ -192,7 +194,30 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const failures: FailureDetail[] = [];
   let extraStale = false;
   let extraStaleFetchedAt: number | null = null;
+  const iocDisabled = deps.iocDisabled ?? deps.ioc === null;
   const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+
+  const applyIoc = (store: IocStore | null, ...refs: RepoRef[]) => {
+    data.ioc = null;
+    for (const r of refs) {
+      const hit = store?.lookup(r);
+      if (hit) {
+        data.ioc = hit;
+        break;
+      }
+    }
+    if (iocDisabled) return;
+    const hasFresh = Boolean(store && store.loaded.length > 0);
+    const hasStale = Boolean(store && store.stale.length > 0);
+    if (!hasFresh && !hasStale) {
+      data.missing.push("ioc");
+    } else if (hasStale) {
+      data.iocStale = true;
+      if (store?.staleFetchedAt) {
+        data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
+      }
+    }
+  };
 
   const recordExtraStale = (fetchedAt: number) => {
     extraStale = true;
@@ -236,12 +261,12 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     metaJson = await gh.json<Json>(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   const meta = parseMeta(metaJson);
@@ -269,7 +294,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   const parallelTasks: Promise<void>[] = [
     iocPromise.then((store) => {
-      data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
+      applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
       data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";

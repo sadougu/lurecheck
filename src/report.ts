@@ -129,6 +129,29 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     lines.push(paint("yellow", staleMsg));
   }
 
+  if (r.verdict !== "error") {
+    if (r.coverage.missing.includes("ioc")) {
+      lines.push(
+        paint(
+          "yellow",
+          lang === "zh"
+            ? "未能加载已知恶意仓库（IOC）列表；请运行 `lurecheck update-ioc` 刷新。"
+            : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it.",
+        ),
+      );
+    } else if (r.coverage.iocStale) {
+      const iocTs = r.coverage.iocStaleFetchedAt;
+      const iocStaleMsg = iocTs
+        ? lang === "zh"
+          ? `已知恶意仓库（IOC）列表已过期（缓存于 ${iocTs}），刷新失败后使用了本地缓存；联网后请运行 \`lurecheck update-ioc\` 更新。`
+          : `Known-malicious IOC list is stale (cached ${iocTs}) because refresh failed; run \`lurecheck update-ioc\` when online.`
+        : lang === "zh"
+          ? "已知恶意仓库（IOC）列表已过期，刷新失败后使用了本地缓存；联网后请运行 `lurecheck update-ioc` 更新。"
+          : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
+      lines.push(paint("yellow", iocStaleMsg));
+    }
+  }
+
   const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
   if (isTokenInvalid) {
     lines.push(

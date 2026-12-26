@@ -2,7 +2,7 @@ import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-3RDBTWXM.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,7 +13,7 @@ import {
   checkerOptionsFromEnv,
   defaultCacheDir,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-IKCPWPNF.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.4";
@@ -114,7 +114,8 @@ async function cmdUpdateIoc(args) {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
+  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -126,11 +127,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-GCIDXEIU.mjs");
+      const { runHook } = await import("./hook-CSII5QCQ.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-VWH4V7F3.mjs");
+      const { runMcpServer } = await import("./mcp-2O3XTTSM.mjs");
       await runMcpServer();
       return -1;
     }
