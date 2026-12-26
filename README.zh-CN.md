@@ -113,7 +113,8 @@ Hook 会自动检查 `git clone`、`gh repo clone`、`npx`/`bunx`/`pnpm dlx`、�
 
 | 判定结果 | Hook 行为 |
 |---|---|
-| `known-malicious`、`high` | 拦截命令并向 Claude 说明原因（设置 `LURECHECK_HIGH_ACTION=ask` 可改为弹窗询问） |
+| `known-malicious` | 始终拦截命令并说明原因（`LURECHECK_ALLOW` 和 `LURECHECK_HIGH_ACTION` 均不能放行） |
+| `high` | 拦截命令并说明原因（设置 `LURECHECK_ALLOW=<目标>` 可放行指定目标，设置 `LURECHECK_HIGH_ACTION=ask` 可改为弹窗询问） |
 | `review` | 列出命中的信号并请你确认是否继续 |
 | `incomplete` | 放行命令，并向 Claude 补充说明本次检查未完成 |
 | `no-lure-signals`、`not-found` | 保持静默 |
@@ -170,7 +171,8 @@ lurecheck update-ioc             # 刷新公开的已知恶意仓库清单
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 认证（60 → 5,000 次/小时） |
 | `LURECHECK_LANG` | 系统区域设置（`en` / `zh`） | CLI 与 Hook 输出语言（如 `zh`） |
-| `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 可在高风险时改为询问而非直接拒绝 |
+| `LURECHECK_ALLOW` | *（无）* | 逗号分隔的目标（`owner/repo`、GitHub URL 或 npm 包），放行其启发式 `high` 拦截（对 `known-malicious` 无效） |
+| `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 可在启发式 `high` 时改为询问而非直接拒绝（对 `known-malicious` 无效） |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Hook 超时毫秒数，超时后放行 |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP 响应与 IOC 清单缓存目录 |
 | `LURECHECK_IOC_FILE` | *（无）* | 自定义本地恶意清单（每行一个 `owner/repo` 或链接） |
