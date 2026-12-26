@@ -6,7 +6,7 @@ import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -1004,17 +1004,66 @@ describe("runHookOnInput", () => {
 });
 
 describe("targets and IOC lists", () => {
+  it("reads hand-written blocklist lines with paths, slashes and notes", () => {
+    for (const line of [
+      "evil/lure", "evil/lure/", "/evil/lure", "evil/lure # stolen copy", "evil/lure  reported 2026-07", "evil/lure/tree/main",
+      "evil/lure?tab=readme", "evil/lure@v1", "evil/lure:", "evil/lure.git", "github:evil/lure", "github.com/evil/lure", '"evil/lure"',
+    ]) {
+      expect(IocStore.fromList([line]).lookup({ owner: "evil", repo: "lure" }), line).toBeTruthy();
+    }
+    expect(IocStore.fromList(["# evil/lure", "evil", "", "settings/tokens"]).size).toBe(0);
+  });
+
   it("parses the supported target forms", () => {
     expect(parseTarget("owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({ kind: "github", ref: { repo: "repo" } });
     expect(parseTarget("https://codeload.github.com/owner/repo/zip/refs/heads/main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("github:owner/repo#main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
     expect(parseTarget("gh:owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("gh:owner/repo#v1.2.3")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
+    expect(parseTarget("settings/tokens")).toBeNull();
+    expect(parseTarget("github:settings/tokens#main")).toBeNull();
+    expect(parseTarget("gh:orgs/acme")).toBeNull();
     expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
     expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
+  });
+
+  it("parses GitHub shorthand references with githubShortRefFromString and enforces RESERVED_OWNERS", () => {
+    const expected = { owner: "owner", repo: "repo" };
+    for (const input of [
+      "owner/repo",
+      "  owner/repo  ",
+      "github:owner/repo",
+      "GITHUB:owner/repo#main",
+      "gh:owner/repo",
+      "GH:owner/repo#v1.0.0",
+      "owner/repo#feature/branch",
+      "owner/repo.git",
+    ]) {
+      expect(githubShortRefFromString(input), input).toEqual(expected);
+    }
+
+    for (const bad of [
+      "",
+      "   ",
+      "owner",
+      "settings/tokens",
+      "github:settings/tokens",
+      "gh:orgs/acme#main",
+      "owner/.",
+      "owner/..",
+      "./owner/repo",
+      "../owner/repo",
+      "/owner/repo",
+      "owner/repo/extra",
+      "https://github.com/owner/repo",
+      "@scope/pkg",
+    ]) {
+      expect(githubShortRefFromString(bad), bad).toBeNull();
+    }
   });
 
   it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {
@@ -1073,10 +1122,18 @@ describe("targets and IOC lists", () => {
       '"https://github.com/DomingosNgongo/walmart-mcp","c156"',
       "# comment",
       '"a/b",deadbeef',
+      '"github:c/d#main",1234',
+      '"gh:e/f#v2",5678',
+      '"settings/tokens",9999',
+      '"github:orgs/fake",0000',
     ]);
-    expect(store.size).toBe(2);
+    expect(store.size).toBe(4);
     expect(store.lookup({ owner: "domingosngongo", repo: "WALMART-MCP" })).not.toBeNull();
     expect(store.lookup({ owner: "a", repo: "b" })).not.toBeNull();
+    expect(store.lookup({ owner: "c", repo: "d" })).not.toBeNull();
+    expect(store.lookup({ owner: "e", repo: "f" })).not.toBeNull();
+    expect(store.lookup({ owner: "settings", repo: "tokens" })).toBeNull();
+    expect(store.lookup({ owner: "orgs", repo: "fake" })).toBeNull();
     expect(store.lookup({ owner: "x", repo: "y" })).toBeNull();
   });
 });

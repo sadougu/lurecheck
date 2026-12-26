@@ -435,6 +435,10 @@ function githubRefFromString(s) {
 var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+function githubShortRefFromString(s) {
+  const m = s.trim().match(SHORT_REF);
+  return m ? refFromMatch(m[1], m[2]) : null;
+}
 function parseTarget(input) {
   const raw = input.trim();
   if (!raw) return null;
@@ -448,11 +452,8 @@ function parseTarget(input) {
     const m = raw.match(NPM_NAME);
     return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
   }
-  const short2 = raw.match(SHORT_REF);
-  if (short2) {
-    const ref = refFromMatch(short2[1], short2[2]);
-    return ref ? { kind: "github", ref, raw } : null;
-  }
+  const short2 = githubShortRefFromString(raw);
+  if (short2) return { kind: "github", ref: short2, raw };
   const npm = raw.match(NPM_NAME);
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
@@ -876,14 +877,18 @@ var IocStore = class _IocStore {
     }
     return store;
   }
-  /** Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry. */
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
   addLines(text, source) {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }
@@ -1018,12 +1023,7 @@ function isDomainNamespace(serverName) {
 function parseRepoField(raw) {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const direct = githubRefFromString(repoUrl);
-  if (direct) return direct;
-  const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
-  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
-  return null;
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 function extractProvenance(version) {
   const att = version?.dist?.attestations;
@@ -2534,6 +2534,7 @@ export {
   refFromMatch,
   githubWebUrlRef,
   githubRefFromString,
+  githubShortRefFromString,
   parseTarget,
   refKey,
   mapLimited,
