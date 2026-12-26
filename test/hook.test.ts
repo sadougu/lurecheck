@@ -295,6 +295,20 @@ describe("decideHook", () => {
     expect(decideHook([renamed], { ...base, allow: parseAllowlist("current/name") })).toBeNull();
   });
 
+  it("keeps PyPI, npm and repository allowlist entries apart", () => {
+    const pypi = result("high", { target: "evil-tool", pypiPackage: "evil-tool", repo: "x/y" });
+    const decision = (r: CheckResult, allow: string) => decideHook([r], { ...base, allow: parseAllowlist(allow) });
+    expect(decision(pypi, "pypi:Evil_Tool")).toBeNull();
+    expect(decision(pypi, "x/y")).toBeNull();
+    expect(decision(pypi, "evil-tool")).not.toBeNull(); // A bare name means npm.
+    expect(decision(result("high", { target: "evil-tool", npmPackage: "evil-tool", repo: "x/y" }), "pypi:evil-tool")).not.toBeNull();
+
+    // The package claims an allowed repository that does not know it, or that could not be checked.
+    const mismatch = { ...pypi.evidence[0]!, ruleId: "PYPI_REPOSITORY_MISMATCH" };
+    expect(decision({ ...pypi, evidence: [...pypi.evidence, mismatch] }, "x/y")).not.toBeNull();
+    expect(decision({ ...pypi, coverage: { complete: false, missing: ["tree"] } }, "x/y")).not.toBeNull();
+  });
+
   it("still asks about unchecked targets when every checked one is allowlisted", () => {
     const uncheckedTargets = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "test-lure/blocked-repo" }];
     const opts = { ...base, allow: parseAllowlist("x/y"), uncheckedTargets };

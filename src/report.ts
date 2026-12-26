@@ -211,7 +211,7 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
     case "local-only":
       return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh" ? "容器镜像或暂不支持的启动器，暂不支持检查（未检查）" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "容器镜像或暂不支持的启动方式（未检查）" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
     case "no-targets":

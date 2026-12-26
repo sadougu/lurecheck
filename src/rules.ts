@@ -545,7 +545,7 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   );
 };
 
-const PYPI_MANIFEST_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg", "__init__.py"]);
+const PYPI_PROJECT_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
 
 const pypiRepositoryMismatch: Rule = (ctx) => {
   const pypi = ctx.data.pypi;
@@ -556,9 +556,17 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
   const repoNorm = normalizePypiName(ctx.meta.name);
+  const ownerNorm = normalizePypiName(ctx.meta.owner);
   const readmeL = ctx.data.readme.toLowerCase();
 
-  const matchesName = repoNorm === pkgNorm;
+  // The claimed name counts too: GitHub redirects it here only if this repository used to have it (dbt-core, now dbt).
+  const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
+  // Monorepos keep each package in its own directory, often without the common prefix:
+  // langgraph-cli in langgraph/libs/cli, awslabs.core-mcp-server in awslabs/mcp/src/core-mcp-server.
+  const isPackageDir = (dir: string) => {
+    const name = normalizePypiName(dir);
+    return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
+  };
   const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
   const matchesTree =
     pkgNorm.length >= 2 &&
@@ -567,24 +575,27 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     ctx.data.tree.files.some((f) => {
       const parts = f.path.toLowerCase().split("/");
       const file = parts[parts.length - 1] ?? "";
-      if (!PYPI_MANIFEST_FILES.has(file)) return false;
+      if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      if (file !== "__init__.py") return false;
       if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
       return false;
     });
   if (matchesName || matchesReadme || matchesTree) return null;
 
+  const pkgDisplay = sanitizeInlineText(pypi.name);
+  const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
     "PYPI_REPOSITORY_MISMATCH",
     "signal",
     40,
     {
-      en: `PyPI package "${pypi.name}" is not mentioned by ${ctx.meta.fullName}`,
-      zh: `PyPI 包 "${pypi.name}" 未被 ${ctx.meta.fullName} 提及`,
+      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
+      zh: `PyPI 包 "${pkgDisplay}" 未被 ${fullNameDisplay} 提及`,
     },
     {
-      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
-      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在 ${ctx.meta.fullName} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
     },
     { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName },
   );

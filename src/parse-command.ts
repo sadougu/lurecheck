@@ -372,8 +372,8 @@ function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: bo
 function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: { skipCommon: boolean }): void {
   let hasSpec = false;
   let editable = false;
-  let i = 0;
-  for (; i < args.length; i++) {
+  const names: string[] = [];
+  for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (subcmd === "run" && a === "--spec") {
       hasSpec = true;
@@ -381,22 +381,18 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
     } else if (subcmd === "run" && a.startsWith("--spec=")) {
       hasSpec = true;
       pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && a === "--preinstall") {
+      if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
       i++;
-    } else if (a === "--") {
-      i++;
-      break;
     } else if (!a.startsWith("-")) {
-      break;
+      names.push(a);
+      if (subcmd === "run") break; // The rest belongs to the tool.
     }
   }
-  if (subcmd === "run") {
-    if (!hasSpec && args[i]) pypiTarget(args[i]!, out, opts);
-  } else if (!editable && args[i]) {
-    pypiTarget(args[i]!, out, opts);
-  }
+  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
 /** npx/bunx/pnpm dlx: returns [package, ...rest args]. */
@@ -700,16 +696,18 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     if (first?.value === "pip") {
       const rest = args.slice(first.index + 1);
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
-      if (second?.value === "install") {
+      if (second?.value === "install" && !opts.skipCommon) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
       }
       return;
     }
   }
 
+  // Like `npm install <pkg>`, a plain `pip install` adds project dependencies: a package scanner's job, and far too
+  // frequent to look up on every hook call. Hook mode checks PyPI packages that are run or installed as tools.
   if (verb === "pip") {
     const first = findFirstPositional(args, PIP_VALUE_FLAGS);
-    if (first?.value === "install") {
+    if (first?.value === "install" && !opts.skipCommon) {
       extractPipInstall(args.slice(first.index + 1), out, opts);
       return;
     }

@@ -389,16 +389,11 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["uv tool run mcp-server-fetch --verbose", ["pypi:mcp-server-fetch"]],
   ["uv tool install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["uv tool install --from mcp-server-fetch mcp-fetch", ["pypi:mcp-server-fetch"]],
-  ["uv pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
-  ["pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
-  ["pip3 install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
-  ['pip3.12 install -U "MCP_Server.Fetch[cli,dev]>=1.0.0; python_version >= \'3.10\'"', ["pypi:mcp-server-fetch"]],
-  ["pip install pkg-one==1.0.0 pkg-two~=2.0", ["pypi:pkg-one", "pypi:pkg-two"]],
   ["pipx run mcp-server-fetch --arg val", ["pypi:mcp-server-fetch"]],
   ["pipx run --spec mcp-server-fetch==1.2.0 fetch-cli", ["pypi:mcp-server-fetch"]],
   ["pipx install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
-  ["python -m pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
-  ["python3 -m pip install mcp-server-fetch[extra]>=1.0", ["pypi:mcp-server-fetch"]],
+  ["pipx install --python 3.12 tool-a tool-b==2", ["pypi:tool-a", "pypi:tool-b"]],
+  ["pipx install --preinstall dep-x tool-a", ["pypi:dep-x", "pypi:tool-a"]],
   ["claude mcp add fetch -- uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["claude mcp add fetch uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ['claude mcp add-json fetch \'{"command":"uvx","args":["mcp-server-fetch"]}\'', ["pypi:mcp-server-fetch"]],
@@ -418,15 +413,36 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["pip install pytest black mypy", []],
   ["pipx run black .", []],
   ["uvx rufff check .", ["pypi:rufff"]],
-  ["pip install pytesst", ["pypi:pytesst"]],
   // Deduplication normalizes PEP 503 names and keeps npm/pypi distinct.
-  ["pip install mcp-server-fetch mcp_server_fetch", ["pypi:mcp-server-fetch"]],
   ["npx -y shared-tool && uvx shared-tool", ["npm:shared-tool", "pypi:shared-tool"]],
+];
+
+/** Project installs: skipped by the hook, like `npm install <pkg>`, but reported when a command is checked on request. */
+const PIP_INSTALL_CASES: [string, string[]][] = [
+  ["uv pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip3 install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ['pip3.12 install -U "MCP_Server.Fetch[cli,dev]>=1.0.0; python_version >= \'3.10\'"', ["pypi:mcp-server-fetch"]],
+  ["pip install pkg-one==1.0.0 pkg-two~=2.0", ["pypi:pkg-one", "pypi:pkg-two"]],
+  ["python -m pip install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["python3 -m pip install mcp-server-fetch[extra]>=1.0", ["pypi:mcp-server-fetch"]],
+  ["pip install pytesst", ["pypi:pytesst"]],
+  ["pip install mcp-server-fetch mcp_server_fetch", ["pypi:mcp-server-fetch"]],
 ];
 
 describe("extractTargets (PyPI commands)", () => {
   it.each(PYPI_HOOK_CASES)("%s", (cmd, expected) => {
     expect(fmt(cmd)).toEqual(expected);
+  });
+
+  it.each(PIP_INSTALL_CASES)("leaves project installs alone in hook mode: %s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual([]);
+    expect(fmt(cmd, false)).toEqual(expected);
+  });
+
+  it("still checks GitHub sources of a pip install in hook mode", () => {
+    expect(fmt("pip install torch transformers accelerate datasets")).toEqual([]);
+    expect(fmt("pip install torch git+https://github.com/evil/lure")).toEqual(["gh:evil/lure"]);
   });
 
   it("includes common PyPI tools when not in hook mode", () => {

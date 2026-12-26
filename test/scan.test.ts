@@ -431,6 +431,7 @@ args = [
           winUvx: server("cmd", "/c", "uvx", "some-mcp"),
           shell: server("bash", "-lc", "uvx some-mcp"),
           docker: server("docker", "run", "-i", "--rm", "some/image"),
+          uvWith: server("uv", "run", "--with", "some-dep", "server.py"),
           uvLocal: server("uv", "--directory", "/srv/x", "run", "server.py"),
           node: server("node", "./server.js"),
         },
@@ -442,7 +443,7 @@ args = [
     expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell"]);
     const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
     expect(reasons).toEqual({
-      docker: "unsupported-source", uvLocal: "local-only", node: "local-only",
+      docker: "unsupported-source", uvWith: "unsupported-source", uvLocal: "local-only", node: "local-only",
     });
     expect(formatScanReport(report, "en", false)).toContain("NOT checked");
   });

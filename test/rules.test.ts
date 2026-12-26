@@ -545,6 +545,19 @@ describe("hardening rules & evasion fixes", () => {
     };
     expect(rulesOf(treeInitPy)).not.toContain("PYPI_REPOSITORY_MISMATCH");
 
+    // The repository was renamed after the package was published.
+    const renamed = { ...spoofed, pypi: { ...spoofed.pypi!, repository: { owner: "github", repo: "Free_Walmart_MCP" } } };
+    expect(rulesOf(renamed)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Monorepo packages, with or without the repository or owner as a prefix, at any depth.
+    const inMonorepo = (name: string, path: string) => rulesOf({ ...spoofed, pypi: { ...spoofed.pypi!, name }, tree: { truncated: false, files: [{ path, size: 1 }] } });
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/pyproject.toml")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-docs-server", "src/docs-server/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("azure-identity", "sdk/identity/azure-identity/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("evil-cli", "libs/cli/pyproject.toml")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/__init__.py")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/README.md")).toContain("PYPI_REPOSITORY_MISMATCH");
+
     // Generic directory name ("src") does not bypass the mismatch check.
     const genericDir = {
       ...spoofed,

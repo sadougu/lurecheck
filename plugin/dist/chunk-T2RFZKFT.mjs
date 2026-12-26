@@ -2282,7 +2282,7 @@ var npmRepositoryMismatch = (ctx) => {
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
   );
 };
-var PYPI_MANIFEST_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg", "__init__.py"]);
+var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
 var pypiRepositoryMismatch = (ctx) => {
   const pypi = ctx.data.pypi;
   if (!pypi) return null;
@@ -2291,29 +2291,37 @@ var pypiRepositoryMismatch = (ctx) => {
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
   const repoNorm = normalizePypiName(ctx.meta.name);
+  const ownerNorm = normalizePypiName(ctx.meta.owner);
   const readmeL = ctx.data.readme.toLowerCase();
-  const matchesName = repoNorm === pkgNorm;
+  const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
+  const isPackageDir = (dir) => {
+    const name = normalizePypiName(dir);
+    return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
+  };
   const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
   const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
-    if (!PYPI_MANIFEST_FILES.has(file)) return false;
+    if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    if (file !== "__init__.py") return false;
     if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
   if (matchesName || matchesReadme || matchesTree) return null;
+  const pkgDisplay = sanitizeInlineText(pypi.name);
+  const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
     "PYPI_REPOSITORY_MISMATCH",
     "signal",
     40,
     {
-      en: `PyPI package "${pypi.name}" is not mentioned by ${ctx.meta.fullName}`,
-      zh: `PyPI \u5305 "${pypi.name}" \u672A\u88AB ${ctx.meta.fullName} \u63D0\u53CA`
+      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
+      zh: `PyPI \u5305 "${pkgDisplay}" \u672A\u88AB ${fullNameDisplay} \u63D0\u53CA`
     },
     {
-      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
-      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728 ${ctx.meta.fullName} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
     },
     { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName }
   );

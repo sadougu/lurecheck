@@ -7,7 +7,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-SNAUIJOA.mjs";
+} from "./chunk-T2RFZKFT.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -460,8 +460,8 @@ function extractPipInstall(args, out, opts) {
 function extractPipx(subcmd, args, out, opts) {
   let hasSpec = false;
   let editable = false;
-  let i = 0;
-  for (; i < args.length; i++) {
+  const names = [];
+  for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (subcmd === "run" && a === "--spec") {
       hasSpec = true;
@@ -469,22 +469,18 @@ function extractPipx(subcmd, args, out, opts) {
     } else if (subcmd === "run" && a.startsWith("--spec=")) {
       hasSpec = true;
       pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && a === "--preinstall") {
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
       i++;
-    } else if (a === "--") {
-      i++;
-      break;
     } else if (!a.startsWith("-")) {
-      break;
+      names.push(a);
+      if (subcmd === "run") break;
     }
   }
-  if (subcmd === "run") {
-    if (!hasSpec && args[i]) pypiTarget(args[i], out, opts);
-  } else if (!editable && args[i]) {
-    pypiTarget(args[i], out, opts);
-  }
+  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 function runnerPackage(args) {
   const explicit = [];
@@ -750,7 +746,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     if (first?.value === "pip") {
       const rest = args.slice(first.index + 1);
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
-      if (second?.value === "install") {
+      if (second?.value === "install" && !opts.skipCommon) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
       }
       return;
@@ -758,7 +754,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   }
   if (verb === "pip") {
     const first = findFirstPositional(args, PIP_VALUE_FLAGS);
-    if (first?.value === "install") {
+    if (first?.value === "install" && !opts.skipCommon) {
       extractPipInstall(args.slice(first.index + 1), out, opts);
       return;
     }
@@ -1017,7 +1013,7 @@ function skipReasonLabel(reason, lang) {
     case "local-only":
       return lang === "zh" ? "\u4EC5\u672C\u5730\u547D\u4EE4/\u76EE\u5F55\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh" ? "\u5BB9\u5668\u955C\u50CF\u6216\u6682\u4E0D\u652F\u6301\u7684\u542F\u52A8\u5668\uFF0C\u6682\u4E0D\u652F\u6301\u68C0\u67E5\uFF08\u672A\u68C0\u67E5\uFF09" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "\u5BB9\u5668\u955C\u50CF\u6216\u6682\u4E0D\u652F\u6301\u7684\u542F\u52A8\u65B9\u5F0F\uFF08\u672A\u68C0\u67E5\uFF09" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "\u975E GitHub \u8FDC\u7A0B\u5730\u5740\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "non-GitHub remote URL (skipped)";
     case "no-targets":

@@ -109,7 +109,7 @@ O pruébalo desde una copia local:
 claude --plugin-dir ./plugin
 ```
 
-El hook inspecciona automáticamente `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, instalaciones globales de `npm`/`pnpm`/`yarn`/`bun`, instalaciones npm directas desde GitHub (`npm install github:owner/repo`), URLs `git+` de `uvx`/`pip`, descargas de GitHub con `curl`/`wget`, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…` y subcomandos `sh -c` / `bash -lc`.
+El hook inspecciona automáticamente `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, instalaciones globales de `npm`/`pnpm`/`yarn`/`bun`, instalaciones npm directas desde GitHub (`npm install github:owner/repo`), herramientas de PyPI (`uvx`, `uv tool`, `pipx`), URLs `git+` de `uvx`/`pip`, descargas de GitHub con `curl`/`wget`, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…` y subcomandos `sh -c` / `bash -lc`.
 
 | Veredicto | Comportamiento del hook |
 |---|---|
@@ -128,7 +128,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
 Herramientas expuestas:
-- `check_repo` — verifica un repositorio de GitHub, URL o `npm:<package>`
+- `check_repo` — verifica un repositorio de GitHub, URL, `npm:<package>` o `pypi:<package>`
 - `check_install_command` — extrae y verifica cada repo/paquete en un comando de shell
 - `rank_candidates` — verifica hasta 8 candidatos en paralelo y los ordena de mayor a menor confianza
 - `scan_local_config` — audita las configuraciones MCP locales y los directorios de skills instalados sin exponer secretos
@@ -153,7 +153,7 @@ lurecheck mcp                       # ejecuta el servidor MCP por stdio
 lurecheck update-ioc                # actualiza las listas públicas de repositorios maliciosos
 ```
 
-**Objetivos admitidos:** `owner/repo`, cualquier URL de GitHub (incluido `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>` o nombre directo del paquete npm.
+**Objetivos admitidos:** `owner/repo`, cualquier URL de GitHub (incluido `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>` o nombre directo del paquete npm.
 
 *Nota: `--lang` en la CLI admite actualmente `en` y `zh`. La salida cambia automáticamente a JSON cuando stdout no es un terminal.*
 
@@ -173,7 +173,7 @@ lurecheck update-ioc                # actualiza las listas públicas de reposito
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | Autenticación con GitHub API (60 → 5.000 pet./hora) |
 | `LURECHECK_LANG` | Idioma del sistema (`en` / `zh`) | Idioma de salida de la CLI y el hook |
-| `LURECHECK_ALLOW` | *(ninguno)* | Lista separada por comas de objetivos (`owner/repo`, URL de GitHub o paquete npm) que omiten el bloqueo heurístico `high` (nunca `known-malicious`) |
+| `LURECHECK_ALLOW` | *(ninguno)* | Lista separada por comas de objetivos (`owner/repo`, URL de GitHub, paquete npm o `pypi:<package>`) que omiten el bloqueo heurístico `high` (nunca `known-malicious`) |
 | `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` heurístico (nunca `known-malicious`) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo del hook en milisegundos |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directorio de caché HTTP e IOC |
