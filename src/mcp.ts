@@ -18,6 +18,10 @@ function compact(r: CheckResult) {
     signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
     trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
+    ...(r.failureReason ? { failureReason: r.failureReason } : {}),
+    ...(r.resetAt ? { resetAt: r.resetAt } : {}),
+    ...(r.stale ? { stale: true } : {}),
+    ...(r.tokenInvalid ? { tokenInvalid: true } : {}),
     error: r.error,
   };
 }
@@ -123,12 +127,18 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
+        const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const scorePart = hideScore ? "" : ` (score ${r.score})`;
+        const flags: string[] = [];
+        if (r.stale || r.coverage.stale) flags.push("stale cache");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const note = r.evidence[0]
           ? `: ${r.evidence[0].title.en}`
           : r.trust.length > 0
             ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]`
             : "";
-        return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict} (score ${r.score})${note}`;
+        return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [

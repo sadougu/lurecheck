@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectRepo, findImpersonation } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
-import { Http, RateLimitError, type HttpResponse, type Transport } from "../src/github/http.js";
+import { BudgetError, Http, HttpStatusError, RateLimitError, type HttpResponse, type Transport } from "../src/github/http.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
 function fakeTransport(): { transport: Transport; urls: string[] } {
@@ -315,5 +315,108 @@ describe("Http disk cache", () => {
       else process.env.LURECHECK_CACHE_TTL_MS = prevTtl;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("enforces bounded stale-if-error fallback and keeps ttlMs=0 strict (update-ioc)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-http-"));
+    try {
+      const okTransport: Transport = async () => ({ status: 200, headers: {}, body: "malicious/repo\n" });
+      const httpWarm = new Http({ transport: okTransport, cacheDir: dir, maxStaleMs: 60 * 60 * 1000 });
+      const r1 = await httpWarm.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000);
+      expect(r1.fromNetwork).toBe(true);
+      expect(r1.stale).toBe(false);
+
+      // Age cache file by 30 minutes (stale past 1s TTL, within 1h maxStaleMs).
+      const httpDir = join(dir, "http");
+      const files = readdirSync(httpDir);
+      expect(files).toHaveLength(1);
+      const cacheFile = join(httpDir, files[0]!);
+      const entry = JSON.parse(readFileSync(cacheFile, "utf8")) as { fetchedAt: number };
+      const thirtyMinAgo = Date.now() - 30 * 60 * 1000;
+      entry.fetchedAt = thirtyMinAgo;
+      writeFileSync(cacheFile, JSON.stringify(entry));
+
+      const downTransport: Transport = async () => {
+        throw new TypeError("fetch failed");
+      };
+      const httpDown = new Http({ transport: downTransport, cacheDir: dir, maxStaleMs: 60 * 60 * 1000 });
+
+      // With ttlMs > 0, bounded stale cache is returned with original fetchedAt.
+      const rStale = await httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000);
+      expect(rStale.fromNetwork).toBe(false);
+      expect(rStale.stale).toBe(true);
+      expect(rStale.fetchedAt).toBe(thirtyMinAgo);
+      expect(rStale.response.body).toBe("malicious/repo\n");
+
+      // With ttlMs === 0 (like update-ioc), stale fallback is strictly disabled!
+      await expect(httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 0)).rejects.toThrow("fetch failed");
+
+      // If stale entry exceeds maxStaleMs, do NOT serve stale cache.
+      entry.fetchedAt = Date.now() - 2 * 60 * 60 * 1000;
+      writeFileSync(cacheFile, JSON.stringify(entry));
+      await expect(httpDown.get("https://example.com/ioc.csv", { Accept: "text/plain" }, 1000)).rejects.toThrow("fetch failed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks fresh disk cache before rate-limit and budget gates in GitHubClient.get", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-gh-cache-"));
+    try {
+      let calls = 0;
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        calls++;
+        if (url.endsWith("/repos/a/cached")) {
+          return { status: 200, headers: {}, body: '{"full_name":"a/cached"}' };
+        }
+        return {
+          status: 403,
+          headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600) },
+          body: '{"message":"API rate limit exceeded"}',
+        };
+      };
+      const gh = new GitHubClient({ transport, cacheDir: dir, token: null, budget: 2 });
+      expect(await gh.json("/repos/a/cached")).toEqual({ full_name: "a/cached" });
+      await expect(gh.get("/repos/a/uncached")).rejects.toBeInstanceOf(RateLimitError);
+      expect(gh.rateLimited).toBe(true);
+      expect(calls).toBe(2);
+
+      // Fresh cache hit succeeds with zero network calls even when rateLimited AND budget is 0.
+      const view = gh.forCheck(0);
+      expect(await view.json("/repos/a/cached")).toEqual({ full_name: "a/cached" });
+      expect(view.calls).toBe(0);
+      expect(calls).toBe(2);
+
+      // Uncached endpoint with budget 0 throws BudgetError when not rate-limited.
+      const ghBudget = new GitHubClient({ transport, cacheDir: dir, token: null, budget: 0 });
+      await expect(ghBudget.get("/repos/a/other")).rejects.toBeInstanceOf(BudgetError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves HTTP 403 forbidden, 451 legal-unavailable, 5xx server-error, and timeout causes", async () => {
+    const statusTransport = (status: number): Transport => async () => ({ status, headers: {}, body: "{}" });
+    const gh403 = new GitHubClient({ transport: statusTransport(403), cacheDir: null, token: null });
+    await expect(gh403.get("/repos/a/b")).rejects.toMatchObject({ status: 403, reason: "forbidden" });
+    await expect(gh403.get("/repos/a/b")).rejects.toBeInstanceOf(HttpStatusError);
+
+    const gh451 = new GitHubClient({ transport: statusTransport(451), cacheDir: null, token: null });
+    await expect(gh451.get("/repos/a/b")).rejects.toMatchObject({ status: 451, reason: "legal-unavailable" });
+
+    const gh503 = new GitHubClient({ transport: statusTransport(503), cacheDir: null, token: null });
+    await expect(gh503.get("/repos/a/b")).rejects.toMatchObject({ status: 503, reason: "server-error" });
+
+    const timeoutTransport: Transport = async () => {
+      const err = new Error("The operation was aborted due to timeout");
+      err.name = "TimeoutError";
+      throw err;
+    };
+    const d = await collectRepo(
+      { owner: "a", repo: "b" },
+      { gh: new GitHubClient({ transport: timeoutTransport, cacheDir: null, token: null }), ioc: null, skipRegistry: true },
+    );
+    expect(d.notFound).toBe(false);
+    expect(d.failures).toEqual([{ collector: "meta", reason: "timeout" }]);
   });
 });

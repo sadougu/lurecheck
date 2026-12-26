@@ -2,12 +2,12 @@
 import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-2N625XUS.mjs";
+} from "./chunk-TX2V4ND6.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-3OWNYGLS.mjs";
+} from "./chunk-CYZ2SO5R.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -15,7 +15,7 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv
-} from "./chunk-JPKBT7O7.mjs";
+} from "./chunk-C6MYIRJ2.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36649,6 +36649,10 @@ function compact(r) {
     signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
     trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
+    ...r.failureReason ? { failureReason: r.failureReason } : {},
+    ...r.resetAt ? { resetAt: r.resetAt } : {},
+    ...r.stale ? { stale: true } : {},
+    ...r.tokenInvalid ? { tokenInvalid: true } : {},
     error: r.error
   };
 }
@@ -36727,8 +36731,14 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
+        const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const scorePart = hideScore ? "" : ` (score ${r.score})`;
+        const flags = [];
+        if (r.stale || r.coverage.stale) flags.push("stale cache");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
-        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict} (score ${r.score})${note}`;
+        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [

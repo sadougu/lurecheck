@@ -1,11 +1,25 @@
 import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
+import { classifyError } from "./github/http.js";
 import { IocStore } from "./sources/ioc.js";
 import { lookupNpm } from "./sources/registries.js";
 import { runRules } from "./rules.js";
 import { decide } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, RepoData, Target } from "./types.js";
+import type { CheckResult, FailureReason, RepoData, Target } from "./types.js";
+
+function formatNpmError(pkgName: string, reason: FailureReason, status?: number): string {
+  switch (reason) {
+    case "timeout":
+      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
+    case "server-error":
+      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
+    case "rate-limit":
+      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
+    default:
+      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
+  }
+}
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -78,15 +92,45 @@ export class Checker {
 
     const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
+    let npmStaleFetchedAt: number | null = null;
     let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo = (await lookupNpm(gh.http, target.name, opts.signal)) ?? undefined;
+        npmInfo = (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
+          npmStaleFetchedAt = ts;
+        })) ?? undefined;
       } catch (err) {
-        return { ...base, repo: null, npmPackage: target.name, verdict: "error", coverage: { complete: false, missing: ["npm"] }, error: String(err) };
+        const { reason, status } = classifyError(err);
+        return {
+          ...base,
+          repo: null,
+          npmPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["npm"],
+            reason,
+            failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
+          },
+          error: formatNpmError(target.name, reason, status),
+        };
       }
+      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
-        return { ...base, repo: null, npmPackage: target.name, verdict: "not-found", coverage: { complete: true, missing: [] }, error: "npm package not found" };
+        return {
+          ...base,
+          repo: null,
+          npmPackage: target.name,
+          verdict: "not-found",
+          ...(npmStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: true,
+            missing: [],
+            ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
+          },
+          error: "npm package not found",
+        };
       }
       if (!npmInfo.repository) {
         return {
@@ -94,7 +138,12 @@ export class Checker {
           repo: null,
           npmPackage: target.name,
           verdict: "incomplete",
-          coverage: { complete: false, missing: ["repository"] },
+          ...(npmStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
+          },
           error: "The npm package does not name a GitHub repository, so its source cannot be checked.",
         };
       }
@@ -110,9 +159,17 @@ export class Checker {
       now: this.now(),
     });
     if (npmInfo) data.npm = npmInfo;
+    if (npmStaleFetchedAt !== null) {
+      data.stale = true;
+      const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      data.staleFetchedAt = new Date(oldest).toISOString();
+    }
 
     const evidence = runRules(data, this.now());
     const d = decide(data, evidence);
+    const primaryFailureReason =
+      d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : undefined;
     return {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
@@ -124,6 +181,11 @@ export class Checker {
       coverage: d.coverage,
       apiCalls: gh.calls,
       checkedAt,
+      ...(primaryFailureReason ? { failureReason: primaryFailureReason } : {}),
+      ...(d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {}),
+      ...(d.coverage.stale ? { stale: true } : {}),
+      ...(d.coverage.tokenInvalid ? { tokenInvalid: true } : {}),
+      ...(d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}),
     };
   }
 }

@@ -1,11 +1,12 @@
 import type { GitHubClient } from "./github/client.js";
-import { RateLimitError } from "./github/http.js";
+import { classifyError, RateLimitError } from "./github/http.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import { levenshtein, looksLikeAgentArtifact } from "./util.js";
 import type {
   CommitInfo,
   DailyStars,
+  FailureDetail,
   ImpersonationInfo,
   OwnerInfo,
   ReleaseInfo,
@@ -191,11 +192,46 @@ export interface CollectDeps {
 export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<RepoData> {
   const { gh } = deps;
   const data: RepoData = { ref, missing: [], rateLimited: false, notFound: false };
+  const failures: FailureDetail[] = [];
+  let extraStale = false;
+  let extraStaleFetchedAt: number | null = null;
   data.ioc = deps.ioc?.lookup(ref) ?? null;
+
+  const recordExtraStale = (fetchedAt: number) => {
+    extraStale = true;
+    if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
+      extraStaleFetchedAt = fetchedAt;
+    }
+  };
+
+  const finalize = (): RepoData => {
+    if (failures.length > 0) data.failures = failures;
+    if (gh.tokenInvalid) data.tokenInvalid = true;
+    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
+      data.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
+    const stale = gh.stale || extraStale;
+    if (stale) {
+      data.stale = true;
+      const oldest =
+        gh.staleFetchedAt !== null && extraStaleFetchedAt !== null
+          ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt)
+          : (gh.staleFetchedAt ?? extraStaleFetchedAt);
+      if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
+    }
+    if (!gh.hasActiveToken) data.unauthenticated = true;
+    return data;
+  };
 
   const note = (name: string, err: unknown) => {
     data.missing.push(name);
-    if (err instanceof RateLimitError) data.rateLimited = true;
+    const classified = classifyError(err);
+    failures.push({
+      collector: name,
+      reason: classified.reason,
+      ...(classified.status !== undefined ? { status: classified.status } : {}),
+    });
+    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
   };
 
   let metaJson: Json | null;
@@ -203,11 +239,11 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     metaJson = await gh.json<Json>(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
-    return data;
+    return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
-    return data;
+    return finalize();
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
@@ -273,10 +309,10 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   if (!deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta)) {
     try {
-      data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
+      data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
     } catch (err) {
       note("mcpRegistry", err);
     }
   }
-  return data;
+  return finalize();
 }

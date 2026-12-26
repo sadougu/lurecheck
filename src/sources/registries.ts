@@ -1,4 +1,4 @@
-import type { Http } from "../github/http.js";
+import { HttpStatusError, isRateLimitResponse, type Http } from "../github/http.js";
 import { githubRefFromString, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
 
@@ -12,10 +12,24 @@ interface RegistryEntry {
 }
 
 /** Looks the repository up in the official MCP Registry (search by repo name, match by URL). */
-export async function lookupMcpRegistry(http: Http, ref: RepoRef, signal?: AbortSignal): Promise<McpRegistryInfo> {
+export async function lookupMcpRegistry(
+  http: Http,
+  ref: RepoRef,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<McpRegistryInfo> {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response } = await http.get(url, { Accept: "application/json" }, DAY, signal);
-  if (response.status !== 200) throw new Error(`MCP registry HTTP ${response.status}`);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
+  if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+  if (response.status !== 200) {
+    if (isRateLimitResponse(response)) {
+      throw new HttpStatusError(response.status, "rate-limit", `MCP registry HTTP ${response.status}`);
+    }
+    if (response.status >= 500 && response.status < 600) {
+      throw new HttpStatusError(response.status, "server-error", `MCP registry HTTP ${response.status}`);
+    }
+    throw new Error(`MCP registry HTTP ${response.status}`);
+  }
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
   const want = refKey(ref);
   const names: string[] = [];
@@ -47,11 +61,25 @@ function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | n
 }
 
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
-export async function lookupNpm(http: Http, name: string, signal?: AbortSignal): Promise<NpmInfo | null> {
+export async function lookupNpm(
+  http: Http,
+  name: string,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<NpmInfo | null> {
   const path = name.startsWith("@") ? name.replace("/", "%2F") : name;
-  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
+  if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status === 404) return null;
-  if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
+  if (response.status !== 200) {
+    if (isRateLimitResponse(response)) {
+      throw new HttpStatusError(response.status, "rate-limit", `npm registry HTTP ${response.status}`);
+    }
+    if (response.status >= 500 && response.status < 600) {
+      throw new HttpStatusError(response.status, "server-error", `npm registry HTTP ${response.status}`);
+    }
+    throw new Error(`npm registry HTTP ${response.status}`);
+  }
   const data = JSON.parse(response.body) as {
     repository?: string | { url?: string };
     homepage?: string;
