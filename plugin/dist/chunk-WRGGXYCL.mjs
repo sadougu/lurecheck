@@ -34,17 +34,12 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import {
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  existsSync
-} from "fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
+var DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 var DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
@@ -205,6 +200,54 @@ function fixtureName(url, accept) {
   const slug = (u.host + u.pathname + u.search).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 80);
   return `${slug}__${keyFor(url, accept).slice(0, 8)}.json`;
 }
+function estimateEntryBytes(entry) {
+  let bytes = Buffer.byteLength(entry.body, "utf8") + Buffer.byteLength(entry.url, "utf8") + Buffer.byteLength(entry.accept, "utf8");
+  for (const [k, v] of Object.entries(entry.headers)) {
+    bytes += Buffer.byteLength(k, "utf8") + Buffer.byteLength(v, "utf8");
+  }
+  return bytes;
+}
+function abortError(signal) {
+  if (signal.reason !== void 0) return signal.reason;
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+var MemoryLruCache = class {
+  constructor(maxEntries, maxBytes) {
+    this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
+  }
+  maxEntries;
+  maxBytes;
+  entries = /* @__PURE__ */ new Map();
+  totalBytes = 0;
+  get(key) {
+    const item = this.entries.get(key);
+    if (!item) return null;
+    this.entries.delete(key);
+    this.entries.set(key, item);
+    return item.entry;
+  }
+  set(key, entry) {
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes -= existing.bytes;
+    }
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
+    const bytes = estimateEntryBytes(entry);
+    if (bytes > this.maxBytes) return;
+    this.entries.set(key, { entry, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next().value;
+      if (!oldest) break;
+      this.entries.delete(oldest[0]);
+      this.totalBytes -= oldest[1].bytes;
+    }
+  }
+};
 var Http = class {
   transport;
   cacheDir;
@@ -212,6 +255,8 @@ var Http = class {
   recordDir;
   userAgent;
   maxStaleMs;
+  memoryCache;
+  inFlight = /* @__PURE__ */ new Map();
   constructor(opts = {}) {
     this.transport = opts.transport ?? fetchTransport;
     this.cacheDir = opts.cacheDir === void 0 ? defaultCacheDir() : opts.cacheDir;
@@ -220,10 +265,14 @@ var Http = class {
     this.userAgent = opts.userAgent ?? "lurecheck";
     const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs = opts.maxStaleMs !== void 0 ? opts.maxStaleMs : Number.isFinite(envMaxStale) && envMaxStale >= 0 ? envMaxStale : DEFAULT_MAX_STALE_MS;
+    const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
+    const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
+    this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
   }
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation or coalesced in-flight
+   * hit counts as not from the network.
    * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
    * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
@@ -232,27 +281,50 @@ var Http = class {
     const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
-      if (!existsSync(file)) {
+      try {
+        const entry = JSON.parse(await readFile(file, "utf8"));
         return {
-          response: { status: 599, headers: {}, body: `no fixture for ${url}` },
+          response: { status: entry.status, headers: entry.headers, body: entry.body },
           fromNetwork: false
         };
+      } catch (err) {
+        if (err?.code === "ENOENT") {
+          return {
+            response: { status: 599, headers: {}, body: `no fixture for ${url}` },
+            fromNetwork: false
+          };
+        }
+        throw err;
       }
-      const entry2 = JSON.parse(readFileSync(file, "utf8"));
-      return {
-        response: { status: entry2.status, headers: entry2.headers, body: entry2.body },
-        fromNetwork: false
-      };
     }
-    const cached = this.readCache(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed);
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
-    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+    const memCached = this.memoryCache.get(cacheKey);
+    if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      return {
+        response: memCached,
+        fromNetwork: false,
+        stale: false,
+        fetchedAt: memCached.fetchedAt
+      };
+    }
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+    }
+    const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
+    const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
+      this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
+    const checkNow = Date.now();
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
     if (opts?.beforeNetwork) {
       try {
         await opts.beforeNetwork();
@@ -265,6 +337,91 @@ var Http = class {
     }
     const reqHeaders = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+      const controller = new AbortController();
+      if (signal?.aborted) {
+        controller.abort(signal.reason);
+      }
+      const entry = {
+        promise: void 0,
+        controller,
+        waiters: 0,
+        settled: false
+      };
+      entry.promise = this.fetchAndCache(
+        url,
+        accept,
+        cacheKey,
+        reqHeaders,
+        cached,
+        staleEligible,
+        controller.signal,
+        opts
+      ).finally(() => {
+        entry.settled = true;
+        if (this.inFlight.get(cacheKey) === entry) {
+          this.inFlight.delete(cacheKey);
+        }
+      });
+      entry.promise.catch(() => {
+      });
+      if (!signal?.aborted) {
+        this.inFlight.set(cacheKey, entry);
+      }
+      return this.awaitInFlight(cacheKey, entry, signal, true);
+    }
+    return this.fetchAndCache(
+      url,
+      accept,
+      cacheKey,
+      reqHeaders,
+      cached,
+      staleEligible,
+      signal,
+      opts
+    );
+  }
+  awaitInFlight(cacheKey, entry, signal, isLeader) {
+    if (signal?.aborted) {
+      return Promise.reject(abortError(signal));
+    }
+    entry.waiters++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        entry.waiters--;
+        if (entry.waiters === 0 && !entry.settled) {
+          if (this.inFlight.get(cacheKey) === entry) {
+            this.inFlight.delete(cacheKey);
+          }
+          entry.controller.abort(signal?.reason);
+        }
+        reject(abortError(signal));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (res) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve(isLeader ? res : { ...res, fromNetwork: false });
+        },
+        (err) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        }
+      );
+    });
+  }
+  async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
       res = await this.transport(
@@ -281,7 +438,9 @@ var Http = class {
     }
     if (res.status === 304 && cached) {
       const refreshedAt = Date.now();
-      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      const refreshed = { ...cached, fetchedAt: refreshedAt };
+      this.memoryCache.set(cacheKey, refreshed);
+      await this.writeCache(cacheKey, refreshed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
     if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
@@ -297,37 +456,43 @@ var Http = class {
       body: res.body,
       fetchedAt
     };
-    if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
+    if (res.status === 200 || res.status === 404) {
+      this.memoryCache.set(cacheKey, entry);
+      await this.writeCache(cacheKey, entry);
+    }
     if (this.recordDir) {
-      mkdirSync(this.recordDir, { recursive: true });
-      writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
+      await mkdir(this.recordDir, { recursive: true });
+      await writeFile(
+        join(this.recordDir, fixtureName(url, accept)),
+        JSON.stringify(entry, null, 1)
+      );
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
-  readCache(url, accept, authed) {
+  async readCache(cacheKey) {
     if (!this.cacheDir) return null;
-    const file = join(this.cacheDir, "http", `${cacheKeyFor(url, accept, authed)}.json`);
+    const file = join(this.cacheDir, "http", `${cacheKey}.json`);
     try {
-      return JSON.parse(readFileSync(file, "utf8"));
+      return JSON.parse(await readFile(file, "utf8"));
     } catch {
       return null;
     }
   }
-  writeCache(entry, authed) {
+  async writeCache(cacheKey, entry) {
     if (!this.cacheDir) return;
     let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `${cacheKeyFor(entry.url, entry.accept, authed)}.json`);
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(entry));
-      renameSync(tmp, file);
+      await writeFile(tmp, JSON.stringify(entry));
+      await rename(tmp, file);
       tmp = null;
     } catch {
       if (tmp) {
         try {
-          unlinkSync(tmp);
+          await unlink(tmp);
         } catch {
         }
       }
@@ -471,24 +636,37 @@ function githubRefFromString(s) {
 var SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+var PYPI_URL = /^https?:\/\/(?:www\.)?pypi\.org\/project\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\/|$|\?|#)/i;
+var PYPI_PREFIX_NAME = /^pypi:([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\[[^\]]*\])?(?:(?:===?|!=|~=|<=?|>=?|@)[^/]*)?$/i;
+function normalizePypiName(name) {
+  return name.replace(/[-_.]+/g, "-").toLowerCase();
+}
+function githubShortRefFromString(s) {
+  const m = s.trim().match(SHORT_REF);
+  return m ? refFromMatch(m[1], m[2]) : null;
+}
 function parseTarget(input) {
   const raw = input.trim();
   if (!raw) return null;
   const npmUrl = raw.match(NPM_URL);
   if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  const pypiUrl = raw.match(PYPI_URL);
+  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
     return ref ? { kind: "github", ref, raw } : null;
+  }
+  if (/^pypi:/i.test(raw)) {
+    const m = raw.match(PYPI_PREFIX_NAME);
+    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
   }
   if (raw.startsWith("npm:") || raw.startsWith("@")) {
     const m = raw.match(NPM_NAME);
     return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
   }
-  const short2 = raw.match(SHORT_REF);
-  if (short2) {
-    const ref = refFromMatch(short2[1], short2[2]);
-    return ref ? { kind: "github", ref, raw } : null;
-  }
+  const short2 = githubShortRefFromString(raw);
+  if (short2) return { kind: "github", ref: short2, raw };
   const npm = raw.match(NPM_NAME);
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
@@ -570,24 +748,53 @@ function sanitizeInlineText(input, maxLen = 160) {
 }
 
 // src/github/client.ts
-import { execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
-function discoverToken(env = process.env) {
-  for (const key of ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]) {
+var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
+var GH_TOKEN_TIMEOUT_MS = 1500;
+function discoverEnvToken(env = process.env) {
+  for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
-    if (v) return v;
+    if (v) return { token: v, skipGh: true };
   }
-  if (env.LURECHECK_NO_GH === "1") return null;
+  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+}
+function discoverToken(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return token;
   try {
     const out = execFileSync("gh", ["auth", "token"], {
-      timeout: 1500,
+      timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"]
     }).toString().trim();
     return out || null;
   } catch {
     return null;
   }
+}
+function discoverTokenAsync(env = process.env) {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve(token);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "gh",
+        ["auth", "token"],
+        { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const trimmed = String(stdout ?? "").trim();
+          resolve(trimmed || null);
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -609,7 +816,6 @@ var sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 var GitHubClient = class _GitHubClient {
   http;
-  token;
   budget;
   calls = 0;
   stale = false;
@@ -619,23 +825,43 @@ var GitHubClient = class _GitHubClient {
   state;
   constructor(opts = {}, shared) {
     this.http = shared?.http ?? new Http(opts);
-    this.token = shared ? shared.token : opts.token === void 0 ? discoverToken() : opts.token;
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
-    this.state = shared?.state ?? {
-      limited: /* @__PURE__ */ new Set(),
-      remainingBy: {},
-      resetBy: {},
-      tokenInvalid: false
-    };
+    if (shared) {
+      this.state = shared.state;
+    } else {
+      let token = null;
+      let tokenResolved = false;
+      if (opts.token !== void 0) {
+        token = opts.token;
+        tokenResolved = true;
+      } else {
+        const env = discoverEnvToken();
+        token = env.token;
+        tokenResolved = env.token !== null || env.skipGh;
+      }
+      this.state = {
+        limited: /* @__PURE__ */ new Set(),
+        remainingBy: {},
+        resetBy: {},
+        token,
+        tokenResolved,
+        tokenPromise: null,
+        tokenInvalid: false
+      };
+    }
     this.signal = shared?.signal;
   }
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal) {
     return new _GitHubClient(
       { budget, waitOnSearchLimit: this.waitOnSearchLimit },
-      { http: this.http, token: this.token, state: this.state, signal: signal ?? this.signal }
+      { http: this.http, state: this.state, signal: signal ?? this.signal }
     );
+  }
+  /** Cached GitHub token, or null if none is configured or async discovery has not completed yet. */
+  get token() {
+    return this.state.token;
   }
   /** True once the main (core) quota is used up. */
   get rateLimited() {
@@ -651,7 +877,7 @@ var GitHubClient = class _GitHubClient {
   }
   /** True when requests currently carry a valid GitHub token. */
   get hasActiveToken() {
-    return this.activeToken() !== null;
+    return !this.state.tokenInvalid && this.state.token !== null;
   }
   /** Forgets known limits after a reset (batch runs). */
   resetLimits() {
@@ -669,8 +895,19 @@ var GitHubClient = class _GitHubClient {
     this.stale = false;
     this.staleFetchedAt = null;
   }
-  activeToken() {
-    return this.state.tokenInvalid ? null : this.token;
+  async activeToken() {
+    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenResolved) return this.state.token;
+    if (!this.state.tokenPromise) {
+      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+        this.state.token = tok;
+        this.state.tokenResolved = true;
+        this.state.tokenPromise = null;
+        return tok;
+      });
+    }
+    await this.state.tokenPromise;
+    return this.state.tokenInvalid ? null : this.state.token;
   }
   recordStale(fetchedAt) {
     this.stale = true;
@@ -716,7 +953,7 @@ var GitHubClient = class _GitHubClient {
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = this.activeToken();
+    const token = await this.activeToken();
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
@@ -796,8 +1033,178 @@ var GitHubClient = class _GitHubClient {
   }
 };
 
+// src/i18n.ts
+var SUPPORTED_LANGS = ["en", "zh"];
+function parseLang(raw) {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "en" || v.startsWith("en-") || v.startsWith("en_")) return "en";
+  if (v === "zh" || v.startsWith("zh-") || v.startsWith("zh_")) return "zh";
+  return null;
+}
+var COLLECTOR_LABELS = {
+  meta: { en: "repository metadata", zh: "\u4ED3\u5E93\u5143\u6570\u636E" },
+  readme: { en: "README", zh: "README \u6587\u6863" },
+  commits: { en: "commit history", zh: "\u63D0\u4EA4\u5386\u53F2" },
+  tree: { en: "file tree", zh: "\u6587\u4EF6\u76EE\u5F55\u6811" },
+  releases: { en: "releases", zh: "\u53D1\u5E03\u7248\u672C" },
+  starHistory: { en: "star history", zh: "\u661F\u6807\u5386\u53F2" },
+  owner: { en: "owner profile", zh: "\u4F5C\u8005\u8D44\u6599" },
+  impersonation: { en: "impersonation check", zh: "\u4EFF\u5192\u68C0\u6D4B" },
+  mcpRegistry: { en: "MCP Registry", zh: "\u5B98\u65B9 MCP Registry" },
+  npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
+  pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
+  repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
+  timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
+};
+function formatCollectorName(key, lang) {
+  return COLLECTOR_LABELS[key]?.[lang] ?? key;
+}
+var OBFUSCATED_INSTALL_LABELS = {
+  "base64-pipe-shell": {
+    en: "a base64-encoded command piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u901A\u8FC7\u7BA1\u9053\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "base64-herestring-shell": {
+    en: "a base64-encoded here-string piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u7684 here-string \u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "download-base64-shell": {
+    en: "a downloaded base64 payload piped into a shell",
+    zh: "\u4E0B\u8F7D base64 \u7F16\u7801\u5185\u5BB9\u5E76\u89E3\u7801\u540E\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "powershell-encoded": {
+    en: "an encoded PowerShell command",
+    zh: "\u7ECF\u8FC7\u7F16\u7801\u7684 PowerShell \u547D\u4EE4"
+  }
+};
+var RUN_ANYWAY_LABELS = {
+  "run-anyway": {
+    en: 'clicking "More info" / "Run anyway"',
+    zh: '\u70B9\u51FB"\u66F4\u591A\u4FE1\u606F"/"\u4ECD\u8981\u8FD0\u884C"'
+  },
+  smartscreen: {
+    en: "ignoring Windows SmartScreen warnings",
+    zh: "\u5FFD\u7565 Windows SmartScreen \u5B89\u5168\u63D0\u793A"
+  },
+  "disable-av": {
+    en: "disabling antivirus or firewall protection",
+    zh: "\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u9632\u706B\u5899"
+  },
+  "av-exclusion": {
+    en: "adding an antivirus exclusion or allowlist entry",
+    zh: "\u5C06\u6587\u4EF6\u6216\u76EE\u5F55\u52A0\u5165\u6740\u6BD2\u8F6F\u4EF6\u767D\u540D\u5355/\u6392\u9664\u9879"
+  },
+  "no-tech-skill": {
+    en: 'claiming "no technical knowledge needed"',
+    zh: '\u5BA3\u79F0"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"'
+  },
+  "archive-password": {
+    en: "providing a password to unlock a downloaded archive",
+    zh: "\u63D0\u4F9B\u5BC6\u7801\u6765\u89E3\u538B\u4E0B\u8F7D\u7684\u538B\u7F29\u5305"
+  },
+  "double-click-exe": {
+    en: "double-clicking a downloaded executable or script",
+    zh: "\u53CC\u51FB\u8FD0\u884C\u4E0B\u8F7D\u7684\u53EF\u6267\u884C\u6587\u4EF6\u6216\u811A\u672C"
+  }
+};
+function formatPatternList(ids, labels, lang) {
+  const sep = lang === "zh" ? "\u3001" : ", ";
+  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
+}
+function localizedInvalidTargetError(raw) {
+  return {
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+  };
+}
+function localizedLookupError(ecosystem, name, reason, status) {
+  switch (reason) {
+    case "timeout":
+      return {
+        en: `Timed out while looking up ${ecosystem} package "${name}". Check your network connection and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u8D85\u65F6\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002`
+      };
+    case "server-error":
+      return {
+        en: `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\uFF0C${ecosystem} \u670D\u52A1\u5668\u8FD4\u56DE\u4E86 HTTP ${status ?? "5xx"} \u9519\u8BEF\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    case "rate-limit":
+      return {
+        en: `${ecosystem} registry rate-limited the lookup for "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u89E6\u53D1\u4E86\u9650\u6D41\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    default:
+      return {
+        en: `Network error while looking up ${ecosystem} package "${name}". Check your internet connection or proxy settings and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u53D1\u751F\u7F51\u7EDC\u9519\u8BEF\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002`
+      };
+  }
+}
+function localizedPackageNotFound(ecosystem) {
+  return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
+}
+function localizedPackageWithoutRepo(ecosystem) {
+  return {
+    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
+    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
+function localizeCheckError(r, lang) {
+  return r.errorLocalized?.[lang] ?? r.error;
+}
+function cliHelpText(version, lang) {
+  if (lang === "zh") {
+    return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
+
+\u7528\u6CD5
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
+  lurecheck hook                        Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
+  lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
+  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+
+\u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
+GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
+  }
+  return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
+
+Usage
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck hook                        agent hook: reads the hook JSON on stdin
+  lurecheck mcp                         run the MCP server (stdio)
+  lurecheck update-ioc                  refresh the public malicious-repo lists
+
+Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
+GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function cliUnknownOptionsError(command, unknown, lang) {
+  return lang === "zh" ? `lurecheck ${command}: \u672A\u77E5\u9009\u9879\uFF1A${unknown.join(", ")}` : `lurecheck ${command}: unknown option(s): ${unknown.join(", ")}`;
+}
+function cliMissingTargetError(lang) {
+  return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliInvalidScopeError(value, lang) {
+  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliLangError(command, value, lang) {
+  if (value === null) {
+    return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+  }
+  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+
 // src/sources/ioc.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync } from "fs";
 var IOC_SOURCES = [
   {
     id: "island-agentbaiting-2026-07",
@@ -852,7 +1259,7 @@ var IocStore = class _IocStore {
     const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
     if (local) {
       try {
-        store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
         store.loaded.push(LOCAL_SOURCE);
       } catch {
         store.failed.push(LOCAL_SOURCE);
@@ -860,14 +1267,18 @@ var IocStore = class _IocStore {
     }
     return store;
   }
-  /** Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry. */
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
   addLines(text, source) {
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }
@@ -891,6 +1302,35 @@ var IocStore = class _IocStore {
 // src/score.ts
 var HIGH_THRESHOLD = 60;
 var REVIEW_THRESHOLD = 30;
+function emptyScoreBreakdown() {
+  return {
+    riskTotal: 0,
+    trustOffset: 0,
+    appliedTrustOffset: 0,
+    critical: false,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
+function hasUnverifiedPackageLink(evidence) {
+  return evidence.some(
+    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH"
+  );
+}
+function deriveScoreBreakdown(r) {
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
+  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
+  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
+  const critical = r.evidence.some((e) => e.severity === "critical");
+  return {
+    riskTotal,
+    trustOffset,
+    appliedTrustOffset,
+    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
+    critical,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
 var ESSENTIAL = ["meta", "readme", "commits", "tree"];
 var REASON_PRIORITY = [
   "rate-limit",
@@ -935,21 +1375,18 @@ function decide(data, evidence) {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
-  const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const unverifiedNpmLink = risk.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
-  const trustScore = unverifiedNpmLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
-  const critical = risk.some((e) => e.severity === "critical");
-  const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
   let verdict;
   if (data.ioc) verdict = "known-malicious";
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
   else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m)))
     verdict = "incomplete";
   else verdict = "no-lure-signals";
-  return { verdict, score, risk, trust, coverage };
+  return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 var EXIT_CODES = {
   "no-lure-signals": 0,
@@ -1009,13 +1446,7 @@ function isDomainNamespace(serverName) {
 function parseRepoField(raw) {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const direct = githubRefFromString(repoUrl);
-  if (direct) return direct;
-  const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean))
-    return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
-  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
-  return null;
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 function extractProvenance(version) {
   const att = version?.dist?.attestations;
@@ -1059,6 +1490,63 @@ async function lookupNpm(http, name, signal, onStale) {
   const version = latest ? data.versions?.[latest] : void 0;
   const repository = parseRepoField(version?.repository ?? data.repository) ?? parseRepoField(version?.bugs ?? data.bugs) ?? parseRepoField(version?.homepage ?? data.homepage);
   return { name, repository, hasProvenance: extractProvenance(version), latest };
+}
+var PYPI_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "homepage",
+  "home",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+function extractPypiRepo(info) {
+  if (!info) return null;
+  const urls = info.project_urls;
+  if (urls && typeof urls === "object") {
+    const entries = [];
+    for (const [k, v] of Object.entries(urls)) {
+      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+    }
+    for (const key of PYPI_URL_PRIORITY) {
+      for (const [k, v] of entries) {
+        if (k === key) {
+          const ref = githubRefFromString(v);
+          if (ref) return ref;
+        }
+      }
+    }
+    for (const [, v] of entries) {
+      const ref = githubRefFromString(v);
+      if (ref) return ref;
+    }
+  }
+  if (typeof info.home_page === "string" && info.home_page.trim()) {
+    return githubRefFromString(info.home_page);
+  }
+  return null;
+}
+async function lookupPypi(http, name, signal, onStale) {
+  const normalized = normalizePypiName(name);
+  const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
+  const { response, stale, fetchedAt } = await http.get(
+    url,
+    { Accept: "application/json" },
+    DAY / 4,
+    signal
+  );
+  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("PyPI registry", response);
+  const data = JSON.parse(response.body);
+  return {
+    name: normalized,
+    repository: extractPypiRepo(data.info),
+    latest: data.info?.version ?? null
+  };
 }
 
 // src/collect.ts
@@ -1376,6 +1864,7 @@ function forwardFinder(s, re) {
     return at;
   };
 }
+var CODE_STRING_PREFIX = /[^$\w.-](?!(?:href|src)\b)[A-Za-z_]\w*[ \t]+=[ \t]+["']$/i;
 function markdownLinks(markdown) {
   const out = [];
   const hrefStop = forwardFinder(markdown, /[)\s"']/g);
@@ -1539,9 +2028,17 @@ function extractLinks(markdown, ref, aliases = []) {
     const otherRepo = otherRepoOf(url, selfKeys);
     const classified = classifyLinkWithPrefixes(url, selfPrefixes);
     const cleanUrl = sanitizeInlineText(url, Infinity);
+    const codeString = CODE_STRING_PREFIX.test(contextIndex <= 80 ? `
+${context}` : context);
     found.push({
       index,
-      link: { url: cleanUrl, context, ...classified, ...otherRepo ? { otherRepo } : {} }
+      link: {
+        url: cleanUrl,
+        context,
+        ...classified,
+        ...otherRepo ? { otherRepo } : {},
+        ...codeString ? { codeString } : {}
+      }
     });
   };
   const pushRelative = ({ start, end, href }, requirePathChar = false) => {
@@ -1788,8 +2285,9 @@ function computeReadmeArchiveLure(ctx) {
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
   const coaching = cachedRunAnywayHits(ctx);
-  const maxSameSuspicious = maxSameUrlCount(links);
-  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
+  const isSample = (l) => l.codeString === true && l.location === "external";
+  const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
+  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
   const funnelShare = links.length >= 2 && share >= 0.5;
   const repeatedUrl = links.length >= 2 && (maxSameNonRelease >= 3 || maxSameSuspicious >= 3 && !(strongTrust && share < 0.25));
@@ -1836,8 +2334,8 @@ var obfuscatedInstall = (ctx) => {
       zh: "README \u5F15\u5BFC\u4F60\u6267\u884C\u7ECF\u8FC7\u6DF7\u6DC6\u7684\u547D\u4EE4"
     },
     {
-      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `\u68C0\u6D4B\u5230 ${hits.join(", ")}\uFF08\u5C06 base64 \u89E3\u7801\u540E\u76F4\u63A5\u7BA1\u9053\u7ED9 shell \u6267\u884C\uFF0C\u6216\u7F16\u7801\u540E\u7684 PowerShell \u547D\u4EE4\uFF09\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `\u68C0\u6D4B\u5230${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
     },
     { hits }
   );
@@ -1965,8 +2463,8 @@ var lureStyleArchiveName = (ctx) => {
       zh: "\u4ED3\u5E93\u91CC\u7684\u538B\u7F29\u5305\u547D\u540D\u65B9\u5F0F\u548C\u5DF2\u77E5\u6076\u610F\u5305\u4E00\u81F4"
     },
     {
-      en: `${short(files.map((f) => f.path))}. FakeGit payloads use "<name>_<version>.zip" with a two-part or alpha/beta version.`,
-      zh: `${short(files.map((f) => f.path))}\u3002FakeGit \u7684\u8F7D\u8377\u90FD\u7528"<\u540D\u79F0>_<\u7248\u672C>.zip"\u547D\u540D\uFF0C\u7248\u672C\u53F7\u662F\u4E24\u6BB5\u5F0F\u6216\u5E26 alpha/beta\u3002`
+      en: `${short(files.map((f) => f.path))}. Known lure campaigns commonly package payloads as "<name>_<version>.zip" with a two-part or alpha/beta version.`,
+      zh: `${short(files.map((f) => f.path))}\u3002\u5E38\u89C1\u7684\u6076\u610F\u8BF1\u9975\u4ED3\u5E93\u901A\u5E38\u4F1A\u628A\u8F7D\u8377\u547D\u540D\u4E3A"<\u540D\u79F0>_<\u7248\u672C>.zip"\uFF08\u4F7F\u7528\u4E24\u6BB5\u5F0F\u6216\u5E26 alpha/beta \u7684\u7248\u672C\u53F7\uFF09\u3002`
     },
     { files: files.slice(0, 5).map((f) => f.path) }
   );
@@ -2174,6 +2672,52 @@ var npmRepositoryMismatch = (ctx) => {
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
   );
 };
+var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  const pkgNorm = normalizePypiName(pypi.name);
+  const pkgUnder = pkgNorm.replace(/-/g, "_");
+  const pkgRaw = pypi.name.toLowerCase();
+  const repoNorm = normalizePypiName(ctx.meta.name);
+  const ownerNorm = normalizePypiName(ctx.meta.owner);
+  const readmeL = ctx.data.readme.toLowerCase();
+  const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
+  const isPackageDir = (dir) => {
+    const name = normalizePypiName(dir);
+    return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
+  };
+  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+    const parts = f.path.toLowerCase().split("/");
+    const file = parts[parts.length - 1] ?? "";
+    if (PYPI_PROJECT_FILES.has(file))
+      return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    if (file !== "__init__.py") return false;
+    if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
+    if (parts.length === 3)
+      return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
+    return false;
+  });
+  if (matchesName || matchesReadme || matchesTree) return null;
+  const pkgDisplay = sanitizeInlineText(pypi.name);
+  const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  return ev(
+    "PYPI_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
+      zh: `PyPI \u5305 "${pkgDisplay}" \u672A\u88AB ${fullNameDisplay} \u63D0\u53CA`
+    },
+    {
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+    },
+    { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName }
+  );
+};
 var pagesRedirect = (ctx) => {
   const owner = ctx.meta.owner.toLowerCase();
   const hit = ctx.readme?.clickable.find(
@@ -2202,8 +2746,8 @@ var runAnyway = (ctx) => {
     Math.min(25, hits.length * 12),
     { en: "README coaches you past security warnings", zh: "README \u6559\u4F60\u7ED5\u8FC7\u5B89\u5168\u8B66\u544A" },
     {
-      en: `Found: ${hits.join(", ")}. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.`,
-      zh: `\u547D\u4E2D\uFF1A${hits.join(", ")}\u3002\u6B63\u89C4\u9879\u76EE\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565 SmartScreen\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8005"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"\u3002`
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `\u53D1\u73B0\u4EE5\u4E0B\u5F15\u5BFC\uFF1A${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565\u7CFB\u7EDF\u5B89\u5168\u8B66\u544A\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8DF3\u8FC7\u68C0\u67E5\u3002`
     },
     { hits }
   );
@@ -2324,8 +2868,8 @@ var generatedUsername = ({ meta }) => {
     8,
     { en: "Username looks machine-generated", zh: "\u7528\u6237\u540D\u50CF\u662F\u6279\u91CF\u751F\u6210\u7684" },
     {
-      en: `"${ownerDisplay}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
-      zh: `"${ownerDisplay}"\u7B26\u5408"\u62FC\u63A5\u5355\u8BCD + \u4E09\u4F4D\u6570\u5B57"\u7684\u6A21\u5F0F\uFF0CFakeGit \u7684\u6570\u5343\u4E2A\u5047\u8D26\u53F7\u90FD\u662F\u8FD9\u6837\u3002`
+      en: `"${ownerDisplay}" follows the concatenated-words-plus-three-digits pattern commonly seen across bulk-created lure accounts.`,
+      zh: `"${ownerDisplay}"\u7B26\u5408"\u62FC\u63A5\u5355\u8BCD + \u4E09\u4F4D\u6570\u5B57"\u7684\u547D\u540D\u6A21\u5F0F\uFF0C\u5E38\u89C1\u4E8E\u6279\u91CF\u6CE8\u518C\u7684\u4EFF\u5192\u8BF1\u9975\u8D26\u53F7\u3002`
     }
   );
 };
@@ -2433,6 +2977,7 @@ var RULES = [
   redirectsToOtherRepo,
   filehostDownload,
   npmRepositoryMismatch,
+  pypiRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,
@@ -2479,18 +3024,6 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 }
 
 // src/check.ts
-function formatNpmError(pkgName, reason, status) {
-  switch (reason) {
-    case "timeout":
-      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
-    case "server-error":
-      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
-    case "rate-limit":
-      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
-    default:
-      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
-  }
-}
 function checkerOptionsFromEnv(env = process.env) {
   const record = env.LURECHECK_RECORD_DIR || null;
   return {
@@ -2569,28 +3102,40 @@ var Checker = class {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
+    const base = {
+      target: raw,
+      evidence: [],
+      trust: [],
+      score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
+      apiCalls: 0,
+      checkedAt
+    };
     if (!target) {
+      const errLoc = localizedInvalidTargetError(raw);
       return {
         ...base,
         repo: null,
         verdict: "error",
         coverage: { complete: false, missing: [] },
-        error: `Not a GitHub repository or npm package: ${raw}`
+        error: errLoc.en,
+        errorLocalized: errLoc
       };
     }
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
-    let npmStaleFetchedAt = null;
+    let pypiInfo;
+    let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
       try {
         npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          npmStaleFetchedAt = ts;
+          registryStaleFetchedAt = ts;
         }) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("npm", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -2603,11 +3148,13 @@ var Checker = class {
             reason,
             failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
           },
-          error: formatNpmError(target.name, reason, status)
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
-      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : void 0;
+      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
       if (!npmInfo) {
+        const errLoc = localizedPackageNotFound("npm");
         return {
           ...base,
           repo: null,
@@ -2619,10 +3166,12 @@ var Checker = class {
             missing: [],
             ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
           },
-          error: "npm package not found"
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       if (!npmInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("npm");
         return {
           ...base,
           repo: null,
@@ -2634,10 +3183,71 @@ var Checker = class {
             missing: ["repository"],
             ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
           },
-          error: "The npm package does not name a GitHub repository, so its source cannot be checked."
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       ref = npmInfo.repository;
+    } else if (target.kind === "pypi") {
+      try {
+        pypiInfo = await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
+          registryStaleFetchedAt = ts;
+        }) ?? void 0;
+      } catch (err) {
+        const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["pypi"],
+            reason,
+            failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc
+        };
+      }
+      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
+      if (!pypiInfo) {
+        const errLoc = localizedPackageNotFound("PyPI");
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: pypiStaleIso ? "incomplete" : "not-found",
+          ...pypiStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: true,
+            missing: [],
+            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc
+        };
+      }
+      if (!pypiInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("PyPI");
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "incomplete",
+          ...pypiStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc
+        };
+      }
+      ref = pypiInfo.repository;
     } else {
       ref = target.ref;
     }
@@ -2649,10 +3259,11 @@ var Checker = class {
       now: this.now()
     });
     if (npmInfo) data.npm = npmInfo;
-    if (npmStaleFetchedAt !== null) {
+    if (pypiInfo) data.pypi = pypiInfo;
+    if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
-      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
     const evidence = runRules(data, this.now());
@@ -2662,8 +3273,10 @@ var Checker = class {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...npmInfo ? { npmPackage: npmInfo.name } : {},
+      ...pypiInfo ? { pypiPackage: pypiInfo.name } : {},
       verdict: d.verdict,
       score: d.score,
+      scoreBreakdown: d.scoreBreakdown,
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
@@ -2687,13 +3300,26 @@ export {
   refFromMatch,
   githubWebUrlRef,
   githubRefFromString,
+  PYPI_NAME_RE,
+  normalizePypiName,
+  githubShortRefFromString,
   parseTarget,
   refKey,
   mapLimited,
   sanitizeInlineText,
   discoverToken,
+  parseLang,
+  formatCollectorName,
+  localizeCheckError,
+  cliHelpText,
+  cliUnknownOptionsError,
+  cliMissingTargetError,
+  cliInvalidScopeError,
+  cliLangError,
   IOC_SOURCES,
   IocStore,
+  emptyScoreBreakdown,
+  deriveScoreBreakdown,
   EXIT_CODES,
   VERDICT_RANK,
   checkerOptionsFromEnv,

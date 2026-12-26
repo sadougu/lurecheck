@@ -96,7 +96,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### Claude Code プラグイン
 
-`PreToolUse` フック、3 つの MCP ツール（`check_repo`、`check_install_command`、`rank_candidates`）、および推奨・インストール前にソースを確認するよう促すスキルを導入します。
+`PreToolUse` フック、4 つの MCP ツール（`check_repo`、`check_install_command`、`rank_candidates`、`scan_local_config`）、および推奨・インストール前にソースを確認するよう促すスキルを導入します。
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -109,7 +109,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 claude --plugin-dir ./plugin
 ```
 
-フックは `git clone`、`gh repo clone`、`npx`/`bunx`/`pnpm dlx`、グローバル `npm`/`pnpm`/`yarn`/`bun` インストール、GitHub 直接指定の npm インストール（`npm install github:owner/repo`）、`uvx`/`pip` の `git+` URL、GitHub からの `curl`/`wget`、`claude mcp add` / `add-json`、`brew tap`、`deno run npm:…`、さらにネストされた `sh -c` / `bash -lc` を自動で検査します。
+フックは `git clone`、`gh repo clone`、`npx`/`bunx`/`pnpm dlx`、グローバル `npm`/`pnpm`/`yarn`/`bun` インストール、GitHub 直接指定の npm インストール（`npm install github:owner/repo`）、PyPI ツール（`uvx`、`uv tool`、`pipx`）、`uvx`/`pip` の `git+` URL、GitHub からの `curl`/`wget`、`claude mcp add` / `add-json`、`brew tap`、`deno run npm:…`、さらにネストされた `sh -c` / `bash -lc` を自動で検査します。
 
 | 判定 | フックの動作 |
 |---|---|
@@ -128,9 +128,10 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
 提供ツール：
-- `check_repo` — GitHub リポジトリ、URL、`npm:<package>` を検査
+- `check_repo` — GitHub リポジトリ、URL、`npm:<package>`、`pypi:<package>` を検査
 - `check_install_command` — シェルコマンドに含まれる全リポジトリ／パッケージを抽出・検査
 - `rank_candidates` — 最大 8 候補を並列検査し、信頼性の高い順に並べ替え
+- `scan_local_config` — ローカルの MCP 設定とインストール済み skill ディレクトリを、秘密情報を出さずに監査
 
 ### Codex CLI & Cursor *（実験的）*
 
@@ -145,13 +146,14 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # コマンドが取得・インストールする対象を一覧表示
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # stdio 経由で MCP サーバーを起動
 lurecheck update-ioc                # 公開悪性リポジトリリストを更新
 ```
 
-**対応ターゲット：** `owner/repo`、任意の GitHub URL（`codeload.github.com` 含む）、`github:owner/repo`、`gh:owner/repo`、`https://www.npmjs.com/package/<pkg>`、`npm:<package>`、または npm パッケージ名。
+**対応ターゲット：** `owner/repo`、任意の GitHub URL（`codeload.github.com` 含む）、`github:owner/repo`、`gh:owner/repo`、`https://www.npmjs.com/package/<pkg>`、`npm:<package>`、`https://pypi.org/project/<pkg>`、`pypi:<package>`、または npm パッケージ名。
 
 ※ CLI 出力の `--lang` オプションは現在 `en` と `zh` に対応しています。stdout が端末でない場合は自動的に JSON を出力します。
 
@@ -171,7 +173,7 @@ lurecheck update-ioc                # 公開悪性リポジトリリストを更
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 認証（60 → 5,000 回/時） |
 | `LURECHECK_LANG` | システムロケール（`en` / `zh`） | CLI・フックの出力言語 |
-| `LURECHECK_ALLOW` | *（なし）* | カンマ区切りの対象（`owner/repo`、GitHub URL、npm パッケージ）。ヒューリスティックな `high` のブロックを解除（`known-malicious` には無効） |
+| `LURECHECK_ALLOW` | *（なし）* | カンマ区切りの対象（`owner/repo`、GitHub URL、npm パッケージ、`pypi:<package>`）。ヒューリスティックな `high` のブロックを解除（`known-malicious` には無効） |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` にするとヒューリスティックな `high` で拒否せず確認プロンプト表示（`known-malicious` には無効） |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | フックのタイムアウト（ミリ秒） |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP レスポンスおよび IOC キャッシュの保存先 |

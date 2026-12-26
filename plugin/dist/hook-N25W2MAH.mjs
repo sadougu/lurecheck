@@ -4,16 +4,17 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-7E3XU7BI.mjs";
+} from "./chunk-NEC754WM.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  emptyScoreBreakdown,
   githubWebUrlRef,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-F44Z7YLF.mjs";
+} from "./chunk-WRGGXYCL.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -44,10 +45,12 @@ function hookTargets(input) {
   return { ...extracted, mode: "gate" };
 }
 function inspectTarget(r) {
-  return r.npmPackage ? `npm:${sanitizeInlineText(r.npmPackage)}` : sanitizeInlineText(r.repo ?? r.target);
+  if (r.npmPackage) return `npm:${sanitizeInlineText(r.npmPackage)}`;
+  if (r.pypiPackage) return `pypi:${sanitizeInlineText(r.pypiPackage)}`;
+  return sanitizeInlineText(r.repo ?? r.target);
 }
 function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 function inspectTail(targets, lang, plugin) {
   const joined = targets.join(" ");
@@ -94,7 +97,7 @@ function canonicalAllowKey(raw) {
   if (!trimmed) return null;
   const parsed = parseTarget(trimmed);
   if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `npm:${parsed.name}`;
+  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
 }
 function parseAllowlist(raw) {
   const allow = /* @__PURE__ */ new Set();
@@ -110,6 +113,11 @@ function isAllowlisted(r, allow) {
   if (r.npmPackage) {
     if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
     const unproven = r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
+  }
+  if (r.pypiPackage) {
+    if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
+    const unproven = r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
   if (r.repo && allow.has(r.repo.toLowerCase())) return true;
@@ -263,8 +271,10 @@ async function runHookOnInput(input, opts = {}) {
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...t.kind === "npm" ? { npmPackage: t.name } : {},
+      ...t.kind === "pypi" ? { pypiPackage: t.name } : {},
       verdict: "incomplete",
       score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
       evidence: [],
       trust: [],
       coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },

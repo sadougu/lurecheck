@@ -6,7 +6,12 @@ import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import {
+  githubRefFromString,
+  githubShortRefFromString,
+  githubWebUrlRef,
+  parseTarget,
+} from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -399,6 +404,28 @@ describe("decideHook", () => {
     const renamed = result("high", { target: "https://github.com/old/name", repo: "current/name" });
     expect(decideHook([renamed], { ...base, allow: parseAllowlist("old/name") })).toBeNull();
     expect(decideHook([renamed], { ...base, allow: parseAllowlist("current/name") })).toBeNull();
+  });
+
+  it("keeps PyPI, npm and repository allowlist entries apart", () => {
+    const pypi = result("high", { target: "evil-tool", pypiPackage: "evil-tool", repo: "x/y" });
+    const decision = (r: CheckResult, allow: string) =>
+      decideHook([r], { ...base, allow: parseAllowlist(allow) });
+    expect(decision(pypi, "pypi:Evil_Tool")).toBeNull();
+    expect(decision(pypi, "x/y")).toBeNull();
+    expect(decision(pypi, "evil-tool")).not.toBeNull(); // A bare name means npm.
+    expect(
+      decision(
+        result("high", { target: "evil-tool", npmPackage: "evil-tool", repo: "x/y" }),
+        "pypi:evil-tool",
+      ),
+    ).not.toBeNull();
+
+    // The package claims an allowed repository that does not know it, or that could not be checked.
+    const mismatch = { ...pypi.evidence[0]!, ruleId: "PYPI_REPOSITORY_MISMATCH" };
+    expect(decision({ ...pypi, evidence: [...pypi.evidence, mismatch] }, "x/y")).not.toBeNull();
+    expect(
+      decision({ ...pypi, coverage: { complete: false, missing: ["tree"] } }, "x/y"),
+    ).not.toBeNull();
   });
 
   it("still asks about unchecked targets when every checked one is allowlisted", () => {
@@ -1154,6 +1181,98 @@ describe("runHookOnInput", () => {
     }
   });
 
+  it("intercepts uvx PyPI packages and prompts with pypi:<name> inspect target on repository mismatch", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/evil-mcp-py/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "evil-mcp-py",
+              version: "0.1.0",
+              project_urls: { Source: "https://github.com/verified-org/demo-lib" },
+            },
+          }),
+        };
+      }
+      if (url.endsWith("/repos/verified-org/demo-lib")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "verified-org/demo-lib",
+            owner: { login: "verified-org", type: "Organization" },
+            name: "demo-lib",
+            stargazers_count: 25_000,
+            forks_count: 3_000,
+            subscribers_count: 500,
+            open_issues_count: 100,
+            has_issues: true,
+            default_branch: "main",
+            created_at: "2018-01-01T00:00:00Z",
+            pushed_at: "2026-11-01T00:00:00Z",
+          }),
+        };
+      }
+      if (url.endsWith("/readme"))
+        return { status: 200, headers: {}, body: "# demo-lib\nOfficial verified library." };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees"))
+        return {
+          status: 200,
+          headers: {},
+          body: '{"truncated":false,"tree":[{"path":"pyproject.toml","type":"blob","size":200}]}',
+        };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/orgs/verified-org")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "verified-org",
+            type: "Organization",
+            is_verified: true,
+            created_at: "2015-01-01T00:00:00Z",
+            followers: 50_000,
+            public_repos: 200,
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
+    const decision = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "uvx evil-mcp-py" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(decision.results).toHaveLength(1);
+    expect(decision.results[0]).toMatchObject({
+      pypiPackage: "evil-mcp-py",
+      repo: "verified-org/demo-lib",
+      verdict: "review",
+      score: 40,
+    });
+    expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain(
+      "PYPI_REPOSITORY_MISMATCH",
+    );
+    const out = parse(decision.stdout);
+    expect(out.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(out.hookSpecificOutput.permissionDecisionReason).toContain(
+      "evil-mcp-py → verified-org/demo-lib",
+    );
+    expect(out.hookSpecificOutput.permissionDecisionReason).toContain(
+      "lurecheck check pypi:evil-mcp-py",
+    );
+  });
+
   it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
     const payloads = [
       "[".repeat(60_000),
@@ -1330,6 +1449,27 @@ describe("runHookOnInput", () => {
 });
 
 describe("targets and IOC lists", () => {
+  it("reads hand-written blocklist lines with paths, slashes and notes", () => {
+    for (const line of [
+      "evil/lure",
+      "evil/lure/",
+      "/evil/lure",
+      "evil/lure # stolen copy",
+      "evil/lure  reported 2026-07",
+      "evil/lure/tree/main",
+      "evil/lure?tab=readme",
+      "evil/lure@v1",
+      "evil/lure:",
+      "evil/lure.git",
+      "github:evil/lure",
+      "github.com/evil/lure",
+      '"evil/lure"',
+    ]) {
+      expect(IocStore.fromList([line]).lookup({ owner: "evil", repo: "lure" }), line).toBeTruthy();
+    }
+    expect(IocStore.fromList(["# evil/lure", "evil", "", "settings/tokens"]).size).toBe(0);
+  });
+
   it("parses the supported target forms", () => {
     expect(parseTarget("owner/repo")).toMatchObject({
       kind: "github",
@@ -1350,14 +1490,76 @@ describe("targets and IOC lists", () => {
       kind: "github",
       ref: { owner: "owner", repo: "repo" },
     });
+    expect(parseTarget("gh:owner/repo#v1.2.3")).toMatchObject({
+      kind: "github",
+      ref: { owner: "owner", repo: "repo" },
+    });
+    expect(parseTarget("settings/tokens")).toBeNull();
+    expect(parseTarget("github:settings/tokens#main")).toBeNull();
+    expect(parseTarget("gh:orgs/acme")).toBeNull();
     expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({
       kind: "npm",
       name: "@acme/mcp",
     });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
+    expect(parseTarget("pypi:mcp-server-fetch")).toEqual({
+      kind: "pypi",
+      name: "mcp-server-fetch",
+      raw: "pypi:mcp-server-fetch",
+    });
+    expect(parseTarget("pypi:MCP_Server.Fetch")).toEqual({
+      kind: "pypi",
+      name: "mcp-server-fetch",
+      raw: "pypi:MCP_Server.Fetch",
+    });
+    expect(parseTarget("https://pypi.org/project/mcp-server-fetch/")).toEqual({
+      kind: "pypi",
+      name: "mcp-server-fetch",
+      raw: "https://pypi.org/project/mcp-server-fetch/",
+    });
+    expect(parseTarget("https://www.pypi.org/project/MCP_Server_Fetch/1.2.3/")).toMatchObject({
+      kind: "pypi",
+      name: "mcp-server-fetch",
+    });
+    expect(parseTarget("pypi:../bad")).toBeNull();
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
     expect(parseTarget("https://example.com/github.com/a/b")).toBeNull();
+  });
+
+  it("parses GitHub shorthand references with githubShortRefFromString and enforces RESERVED_OWNERS", () => {
+    const expected = { owner: "owner", repo: "repo" };
+    for (const input of [
+      "owner/repo",
+      "  owner/repo  ",
+      "github:owner/repo",
+      "GITHUB:owner/repo#main",
+      "gh:owner/repo",
+      "GH:owner/repo#v1.0.0",
+      "owner/repo#feature/branch",
+      "owner/repo.git",
+    ]) {
+      expect(githubShortRefFromString(input), input).toEqual(expected);
+    }
+
+    for (const bad of [
+      "",
+      "   ",
+      "owner",
+      "settings/tokens",
+      "github:settings/tokens",
+      "gh:orgs/acme#main",
+      "owner/.",
+      "owner/..",
+      "./owner/repo",
+      "../owner/repo",
+      "/owner/repo",
+      "owner/repo/extra",
+      "https://github.com/owner/repo",
+      "@scope/pkg",
+    ]) {
+      expect(githubShortRefFromString(bad), bad).toBeNull();
+    }
   });
 
   it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {
@@ -1418,10 +1620,18 @@ describe("targets and IOC lists", () => {
       '"https://github.com/DomingosNgongo/walmart-mcp","c156"',
       "# comment",
       '"a/b",deadbeef',
+      '"github:c/d#main",1234',
+      '"gh:e/f#v2",5678',
+      '"settings/tokens",9999',
+      '"github:orgs/fake",0000',
     ]);
-    expect(store.size).toBe(2);
+    expect(store.size).toBe(4);
     expect(store.lookup({ owner: "domingosngongo", repo: "WALMART-MCP" })).not.toBeNull();
     expect(store.lookup({ owner: "a", repo: "b" })).not.toBeNull();
+    expect(store.lookup({ owner: "c", repo: "d" })).not.toBeNull();
+    expect(store.lookup({ owner: "e", repo: "f" })).not.toBeNull();
+    expect(store.lookup({ owner: "settings", repo: "tokens" })).toBeNull();
+    expect(store.lookup({ owner: "orgs", repo: "fake" })).toBeNull();
     expect(store.lookup({ owner: "x", repo: "y" })).toBeNull();
   });
 });

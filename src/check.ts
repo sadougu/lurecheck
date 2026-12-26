@@ -1,25 +1,18 @@
 import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError } from "./github/http.js";
+import {
+  localizedInvalidTargetError,
+  localizedLookupError,
+  localizedPackageNotFound,
+  localizedPackageWithoutRepo,
+} from "./i18n.js";
 import { IocStore } from "./sources/ioc.js";
-import { lookupNpm } from "./sources/registries.js";
+import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { runRules } from "./rules.js";
-import { decide } from "./score.js";
+import { decide, emptyScoreBreakdown } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, FailureReason, RepoData, RepoRef, Target } from "./types.js";
-
-function formatNpmError(pkgName: string, reason: FailureReason, status?: number): string {
-  switch (reason) {
-    case "timeout":
-      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
-    case "server-error":
-      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
-    case "rate-limit":
-      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
-    default:
-      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
-  }
-}
+import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -119,30 +112,42 @@ export class Checker {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
+    const base = {
+      target: raw,
+      evidence: [],
+      trust: [],
+      score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
+      apiCalls: 0,
+      checkedAt,
+    };
     if (!target) {
+      const errLoc = localizedInvalidTargetError(raw);
       return {
         ...base,
         repo: null,
         verdict: "error",
         coverage: { complete: false, missing: [] },
-        error: `Not a GitHub repository or npm package: ${raw}`,
+        error: errLoc.en,
+        errorLocalized: errLoc,
       };
     }
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
-    let npmStaleFetchedAt: number | null = null;
+    let pypiInfo: RepoData["pypi"];
+    let registryStaleFetchedAt: number | null = null;
     let ref: RepoRef;
     if (target.kind === "npm") {
       try {
         npmInfo =
           (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-            npmStaleFetchedAt = ts;
+            registryStaleFetchedAt = ts;
           })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("npm", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -155,12 +160,16 @@ export class Checker {
             reason,
             failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
           },
-          error: formatNpmError(target.name, reason, status),
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       const npmStaleIso =
-        npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
+        registryStaleFetchedAt !== null
+          ? new Date(registryStaleFetchedAt).toISOString()
+          : undefined;
       if (!npmInfo) {
+        const errLoc = localizedPackageNotFound("npm");
         return {
           ...base,
           repo: null,
@@ -172,10 +181,12 @@ export class Checker {
             missing: [],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "npm package not found",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       if (!npmInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("npm");
         return {
           ...base,
           repo: null,
@@ -187,11 +198,75 @@ export class Checker {
             missing: ["repository"],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error:
-            "The npm package does not name a GitHub repository, so its source cannot be checked.",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       ref = npmInfo.repository;
+    } else if (target.kind === "pypi") {
+      try {
+        pypiInfo =
+          (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
+            registryStaleFetchedAt = ts;
+          })) ?? undefined;
+      } catch (err) {
+        const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["pypi"],
+            reason,
+            failures: [{ collector: "pypi", reason, ...(status !== undefined ? { status } : {}) }],
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc,
+        };
+      }
+      const pypiStaleIso =
+        registryStaleFetchedAt !== null
+          ? new Date(registryStaleFetchedAt).toISOString()
+          : undefined;
+      if (!pypiInfo) {
+        const errLoc = localizedPackageNotFound("PyPI");
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: pypiStaleIso ? "incomplete" : "not-found",
+          ...(pypiStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: true,
+            missing: [],
+            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc,
+        };
+      }
+      if (!pypiInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("PyPI");
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "incomplete",
+          ...(pypiStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
+          },
+          error: errLoc.en,
+          errorLocalized: errLoc,
+        };
+      }
+      ref = pypiInfo.repository;
     } else {
       ref = target.ref;
     }
@@ -204,12 +279,13 @@ export class Checker {
       now: this.now(),
     });
     if (npmInfo) data.npm = npmInfo;
-    if (npmStaleFetchedAt !== null) {
+    if (pypiInfo) data.pypi = pypiInfo;
+    if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
       const oldest = Number.isFinite(existing)
-        ? Math.min(existing, npmStaleFetchedAt)
-        : npmStaleFetchedAt;
+        ? Math.min(existing, registryStaleFetchedAt)
+        : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 
@@ -221,8 +297,10 @@ export class Checker {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...(npmInfo ? { npmPackage: npmInfo.name } : {}),
+      ...(pypiInfo ? { pypiPackage: pypiInfo.name } : {}),
       verdict: d.verdict,
       score: d.score,
+      scoreBreakdown: d.scoreBreakdown,
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,

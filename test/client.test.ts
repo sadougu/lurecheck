@@ -1,11 +1,26 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const childProcessMock = vi.hoisted(() => ({
+  execFile: vi.fn(),
+  execFileSync: vi.fn(),
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: childProcessMock.execFile,
+    execFileSync: childProcessMock.execFileSync,
+  };
+});
+
 import { Checker } from "../src/check.js";
 import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { GitHubClient, resourceFor } from "../src/github/client.js";
+import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
 import {
   BudgetError,
   Http,
@@ -129,6 +144,250 @@ describe("GitHubClient rate-limit pools", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("GitHubClient lazy async token discovery", () => {
+  const ENV_KEYS = [
+    "LURECHECK_GITHUB_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "LURECHECK_NO_GH",
+  ] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    childProcessMock.execFile.mockReset();
+    childProcessMock.execFileSync.mockReset();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it("does not spawn gh on construction when opts.token and env tokens are unset", () => {
+    const { transport } = fakeTransport();
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(gh.token).toBeNull();
+    expect(gh.hasActiveToken).toBe(false);
+  });
+
+  it("shares a single async gh lookup across concurrent forCheck views and caches the result", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    childProcessMock.execFile.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+        finishGh = cb;
+        return {} as never;
+      },
+    );
+
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    const a = gh.forCheck();
+    const b = gh.forCheck();
+
+    const pA = a.json("/repos/a/1");
+    const pB = b.json("/repos/b/2");
+
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.execFile).toHaveBeenCalledWith(
+      "gh",
+      ["auth", "token"],
+      expect.objectContaining({ timeout: 1500 }),
+      expect.any(Function),
+    );
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+
+    finishGh(null, "gho_discovered\n", "");
+    expect(await pA).toEqual({ ok: true });
+    expect(await pB).toEqual({ ok: true });
+    expect(authHeaders).toEqual(["Bearer gho_discovered", "Bearer gho_discovered"]);
+    expect(gh.token).toBe("gho_discovered");
+    expect(a.token).toBe("gho_discovered");
+    expect(b.token).toBe("gho_discovered");
+    expect(gh.hasActiveToken).toBe(true);
+
+    // Subsequent requests reuse the cached token without spawning gh again.
+    expect(await a.json("/repos/a/3")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches null once after gh errors, timeouts, or empty output", async () => {
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    // Error / timeout case
+    childProcessMock.execFile.mockImplementation(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        const err = Object.assign(new Error("Command timed out"), {
+          killed: true,
+          signal: "SIGTERM",
+        });
+        cb(err, "", "");
+        return {} as never;
+      },
+    );
+
+    const ghErr = new GitHubClient({ transport, cacheDir: null });
+    expect(await ghErr.json("/repos/a/1")).toEqual({ ok: true });
+    expect(await ghErr.json("/repos/a/2")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(ghErr.token).toBeNull();
+    expect(ghErr.hasActiveToken).toBe(false);
+    expect(authHeaders).toEqual([undefined, undefined]);
+
+    // Empty output case
+    childProcessMock.execFile.mockReset();
+    childProcessMock.execFile.mockImplementation(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, "   \n", "");
+        return {} as never;
+      },
+    );
+
+    const ghEmpty = new GitHubClient({ transport, cacheDir: null });
+    expect(await ghEmpty.json("/repos/b/1")).toEqual({ ok: true });
+    expect(await ghEmpty.json("/repos/b/2")).toEqual({ ok: true });
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(ghEmpty.token).toBeNull();
+  });
+
+  it("resolves explicit opts.token, env tokens, and LURECHECK_NO_GH synchronously without spawning gh", async () => {
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const ghExplicit = new GitHubClient({ transport, cacheDir: null, token: "explicit_tok" });
+    expect(ghExplicit.token).toBe("explicit_tok");
+    expect(ghExplicit.hasActiveToken).toBe(true);
+    await ghExplicit.json("/repos/a/1");
+
+    const ghNull = new GitHubClient({ transport, cacheDir: null, token: null });
+    expect(ghNull.token).toBeNull();
+    await ghNull.json("/repos/a/2");
+
+    process.env.GITHUB_TOKEN = "env_tok";
+    const ghEnv = new GitHubClient({ transport, cacheDir: null });
+    expect(ghEnv.token).toBe("env_tok");
+    await ghEnv.json("/repos/a/3");
+    delete process.env.GITHUB_TOKEN;
+
+    process.env.LURECHECK_NO_GH = "1";
+    const ghNoGh = new GitHubClient({ transport, cacheDir: null });
+    expect(ghNoGh.token).toBeNull();
+    await ghNoGh.json("/repos/a/4");
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    expect(authHeaders).toEqual(["Bearer explicit_tok", undefined, "Bearer env_tok", undefined]);
+  });
+
+  it("does not trigger a second gh lookup after 401 invalidation", async () => {
+    childProcessMock.execFile.mockImplementation(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, "gho_revoked\n", "");
+        return {} as never;
+      },
+    );
+
+    const seenAuth: boolean[] = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      const authed = Boolean(headers.Authorization);
+      seenAuth.push(authed);
+      if (authed) {
+        return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+      }
+      return { status: 200, headers: {}, body: '{"full_name":"a/b"}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    expect(await gh.json("/repos/a/b")).toEqual({ full_name: "a/b" });
+    expect(gh.tokenInvalid).toBe(true);
+    expect(gh.hasActiveToken).toBe(false);
+    expect(await gh.json("/repos/c/d")).toEqual({ full_name: "a/b" });
+    expect(seenAuth).toEqual([true, false, false]);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not abort or poison the shared gh lookup when one forCheck view is aborted", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    let passedOpts: Record<string, unknown> | undefined;
+    childProcessMock.execFile.mockImplementation(
+      (_cmd: string, _args: string[], opts: Record<string, unknown>, cb: typeof finishGh) => {
+        passedOpts = opts;
+        finishGh = cb;
+        return {} as never;
+      },
+    );
+
+    const authHeaders: Array<string | undefined> = [];
+    const transport: Transport = async (_url, headers, signal): Promise<HttpResponse> => {
+      if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+      authHeaders.push(headers.Authorization);
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null });
+    const ac = new AbortController();
+    const viewA = gh.forCheck(14, ac.signal);
+    const viewB = gh.forCheck();
+
+    const pA = viewA.json("/repos/a/1");
+    const pB = viewB.json("/repos/b/2");
+
+    ac.abort(new Error("viewA canceled"));
+    expect(passedOpts?.signal).toBeUndefined();
+
+    finishGh(null, "gho_shared\n", "");
+
+    await expect(pA).rejects.toThrow("viewA canceled");
+    expect(await pB).toEqual({ ok: true });
+    expect(authHeaders).toEqual(["Bearer gho_shared"]);
+    expect(gh.token).toBe("gho_shared");
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps exported discoverToken working synchronously for external callers", () => {
+    childProcessMock.execFileSync.mockReturnValue(Buffer.from("gho_sync\n"));
+    expect(discoverToken({})).toBe("gho_sync");
+    expect(discoverToken({ GITHUB_TOKEN: "env_sync" })).toBe("env_sync");
+    expect(discoverToken({ LURECHECK_NO_GH: "1" })).toBeNull();
+    expect(childProcessMock.execFileSync).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1441,5 +1700,432 @@ describe("response body and README size caps", () => {
     expect(d.readme).toBeDefined();
     expect(d.readme!.length).toBe(MAX_README_BYTES);
     expect(d.readme!.startsWith(prefix)).toBe(true);
+  });
+});
+
+describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", () => {
+  it("coalesces three concurrent cold Http.get calls into one transport call and marks joined callers fromNetwork=false", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-coalesce-"));
+    try {
+      let transportCalls = 0;
+      let release!: (res: HttpResponse) => void;
+      const transport: Transport = () => {
+        transportCalls++;
+        return new Promise<HttpResponse>((resolve) => {
+          release = resolve;
+        });
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const url = "https://api.github.com/repos/thedotmack/claude-mem";
+      const p1 = http.get(url, { Accept: "application/vnd.github+json" }, 60_000);
+      const p2 = http.get(url, { Accept: "application/vnd.github+json" }, 60_000);
+      const p3 = http.get(url, { Accept: "application/vnd.github+json" }, 60_000);
+
+      // Allow async disk cache misses to settle and reach transport.
+      await new Promise((r) => setTimeout(r, 15));
+      expect(transportCalls).toBe(1);
+
+      release({
+        status: 200,
+        headers: { etag: '"v1"' },
+        body: '{"full_name":"thedotmack/claude-mem"}',
+      });
+      const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+
+      expect(transportCalls).toBe(1);
+      expect(r1.response.body).toBe('{"full_name":"thedotmack/claude-mem"}');
+      expect(r2.response.body).toBe(r1.response.body);
+      expect(r3.response.body).toBe(r1.response.body);
+      expect([r1.fromNetwork, r2.fromNetwork, r3.fromNetwork].filter(Boolean)).toHaveLength(1);
+      expect([r1.fromNetwork, r2.fromNetwork, r3.fromNetwork].filter((v) => !v)).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("issues 6 upstream HTTP calls instead of 18 on three concurrent cold Checker checks of the same repo", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-concurrent-check-"));
+    try {
+      const urls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        urls.push(url);
+        await new Promise((r) => setTimeout(r, 15));
+        if (url.endsWith("/repos/thedotmack/claude-mem")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "thedotmack/claude-mem",
+              owner: { login: "thedotmack", type: "User" },
+              name: "claude-mem",
+              description: "memory plugin",
+              fork: false,
+              archived: false,
+              stargazers_count: 55_000,
+              forks_count: 2,
+              subscribers_count: 2,
+              open_issues_count: 0,
+              has_issues: true,
+              topics: [],
+              language: "TypeScript",
+              created_at: "2025-01-01T00:00:00Z",
+              pushed_at: "2026-11-10T00:00:00Z",
+              default_branch: "main",
+              size: 100,
+            }),
+          };
+        }
+        if (url.endsWith("/repos/thedotmack/claude-mem/readme"))
+          return { status: 200, headers: {}, body: "# claude-mem" };
+        if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/git/trees/"))
+          return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (url.endsWith("/users/thedotmack")) {
+          return {
+            status: 200,
+            headers: {},
+            body: '{"login":"thedotmack","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}',
+          };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+
+      const checker = new Checker({
+        transport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+        now: () => new Date("2026-11-18T00:00:00Z"),
+      });
+
+      const results = await Promise.all([
+        checker.check("thedotmack/claude-mem"),
+        checker.check("thedotmack/claude-mem"),
+        checker.check("thedotmack/claude-mem"),
+      ]);
+
+      expect(results.every((r) => r.verdict === "no-lure-signals")).toBe(true);
+      expect(urls).toHaveLength(6);
+
+      // Remove disk cache files and verify a subsequent warm check serves purely from memory with 0 network calls.
+      rmSync(join(dir, "http"), { recursive: true, force: true });
+      const warmRes = await checker.check("thedotmack/claude-mem");
+      expect(warmRes.verdict).toBe("no-lure-signals");
+      expect(urls).toHaveLength(6);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not coalesce concurrent authenticated and anonymous requests or share cache entries", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-auth-coalesce-"));
+    try {
+      let calls = 0;
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 15));
+        if (headers.Authorization) {
+          return { status: 200, headers: {}, body: '{"scope":"authed"}' };
+        }
+        return { status: 200, headers: {}, body: '{"scope":"anon"}' };
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const url = "https://api.github.com/repos/org/dual";
+      const [anon, auth] = await Promise.all([
+        http.get(url, { Accept: "application/json" }, 60_000),
+        http.get(url, { Accept: "application/json", Authorization: "Bearer secret" }, 60_000),
+      ]);
+
+      expect(calls).toBe(2);
+      expect(anon.response.body).toBe('{"scope":"anon"}');
+      expect(auth.response.body).toBe('{"scope":"authed"}');
+
+      // Warm memory hits stay isolated by auth state.
+      const anonWarm = await http.get(url, { Accept: "application/json" }, 60_000);
+      const authWarm = await http.get(
+        url,
+        { Accept: "application/json", Authorization: "Bearer secret" },
+        60_000,
+      );
+      expect(calls).toBe(2);
+      expect(anonWarm.response.body).toBe('{"scope":"anon"}');
+      expect(authWarm.response.body).toBe('{"scope":"authed"}');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates ttlMs=0 forced revalidation from concurrent ttlMs>0 callers and memory cache", async () => {
+    let calls = 0;
+    const transport: Transport = async (): Promise<HttpResponse> => {
+      const id = ++calls;
+      await new Promise((r) => setTimeout(r, 15));
+      return { status: 200, headers: {}, body: `{"call":${id}}` };
+    };
+
+    const http = new Http({ transport, cacheDir: null });
+    const url = "https://example.com/feed.csv";
+    const [rNormal, rForced] = await Promise.all([
+      http.get(url, { Accept: "text/plain" }, 60_000),
+      http.get(url, { Accept: "text/plain" }, 0),
+    ]);
+
+    expect(calls).toBe(2);
+    expect(rNormal.fromNetwork).toBe(true);
+    expect(rForced.fromNetwork).toBe(true);
+
+    // Subsequent ttlMs=0 still bypasses memory cache.
+    const rForced2 = await http.get(url, { Accept: "text/plain" }, 0);
+    expect(calls).toBe(3);
+    expect(rForced2.fromNetwork).toBe(true);
+    expect(rForced2.response.body).toBe('{"call":3}');
+  });
+
+  it("ref-counts AbortSignals on coalesced requests: aborting one waiter does not abort active waiters, aborting all aborts upstream", async () => {
+    let transportCalls = 0;
+    let upstreamAborted = 0;
+    let release!: (res: HttpResponse) => void;
+
+    const transport: Transport = (_url, _headers, signal) => {
+      transportCalls++;
+      return new Promise<HttpResponse>((resolve, reject) => {
+        release = resolve;
+        const onAbort = () => {
+          upstreamAborted++;
+          reject(signal?.reason ?? new Error("aborted"));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    };
+
+    const http = new Http({ transport, cacheDir: null });
+    const url = "https://api.github.com/repos/org/abort-test";
+
+    // Case 1: 2 waiters, 1 aborts -> upstream stays alive, waiter 2 resolves.
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const p1 = http.get(url, { Accept: "application/json" }, 60_000, ac1.signal);
+    const p2 = http.get(url, { Accept: "application/json" }, 60_000, ac2.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(transportCalls).toBe(1);
+
+    // Joining with an already-aborted signal rejects immediately without aborting upstream.
+    const acPre = new AbortController();
+    acPre.abort();
+    await expect(
+      http.get(url, { Accept: "application/json" }, 60_000, acPre.signal),
+    ).rejects.toThrow();
+    expect(upstreamAborted).toBe(0);
+
+    ac1.abort();
+    await expect(p1).rejects.toThrow();
+    expect(upstreamAborted).toBe(0);
+
+    release({ status: 200, headers: {}, body: '{"ok":true}' });
+    const r2 = await p2;
+    expect(r2.response.body).toBe('{"ok":true}');
+    expect(r2.fromNetwork).toBe(false);
+    expect(upstreamAborted).toBe(0);
+
+    // Case 2: 2 waiters on a new URL, BOTH abort -> upstream transport is aborted.
+    const url2 = "https://api.github.com/repos/org/abort-all";
+    const ac3 = new AbortController();
+    const ac4 = new AbortController();
+    const p3 = http.get(url2, { Accept: "application/json" }, 60_000, ac3.signal);
+    const p4 = http.get(url2, { Accept: "application/json" }, 60_000, ac4.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(transportCalls).toBe(2);
+
+    ac3.abort();
+    await expect(p3).rejects.toThrow();
+    expect(upstreamAborted).toBe(0);
+
+    ac4.abort();
+    await expect(p4).rejects.toThrow();
+    expect(upstreamAborted).toBe(1);
+
+    // Next caller after full abort starts a fresh upstream request rather than joining the aborted one.
+    const p5 = http.get(url2, { Accept: "application/json" }, 60_000);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(transportCalls).toBe(3);
+    release({ status: 200, headers: {}, body: '{"recovered":true}' });
+    const r5 = await p5;
+    expect(r5.response.body).toBe('{"recovered":true}');
+  });
+
+  it("evicts least-recently-used entries when memoryCacheMaxEntries or memoryCacheMaxBytes is exceeded", async () => {
+    const fetched: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      fetched.push(url);
+      return { status: 200, headers: {}, body: `body:${url}` };
+    };
+
+    // Entry-count LRU bound = 2.
+    const httpEntries = new Http({
+      transport,
+      cacheDir: null,
+      memoryCacheMaxEntries: 2,
+      memoryCacheMaxBytes: 1024 * 1024,
+    });
+    await httpEntries.get("https://example.com/a", {}, 60_000);
+    await httpEntries.get("https://example.com/b", {}, 60_000);
+    // Touch /a so /b becomes least-recently-used.
+    await httpEntries.get("https://example.com/a", {}, 60_000);
+    expect(fetched).toEqual(["https://example.com/a", "https://example.com/b"]);
+
+    // Adding /c evicts /b while keeping /a and /c in memory.
+    await httpEntries.get("https://example.com/c", {}, 60_000);
+    await httpEntries.get("https://example.com/a", {}, 60_000);
+    await httpEntries.get("https://example.com/c", {}, 60_000);
+    expect(fetched).toEqual([
+      "https://example.com/a",
+      "https://example.com/b",
+      "https://example.com/c",
+    ]);
+
+    // /b was evicted so it must hit transport again.
+    await httpEntries.get("https://example.com/b", {}, 60_000);
+    expect(fetched).toEqual([
+      "https://example.com/a",
+      "https://example.com/b",
+      "https://example.com/c",
+      "https://example.com/b",
+    ]);
+
+    // Byte-size LRU bound: each entry is ~130 bytes (100-byte body + URL), cap at 200 bytes -> holds at most 1 entry.
+    const byteFetched: string[] = [];
+    const byteTransport: Transport = async (url): Promise<HttpResponse> => {
+      byteFetched.push(url);
+      if (url.endsWith("/huge")) {
+        return { status: 200, headers: {}, body: "x".repeat(500) };
+      }
+      return { status: 200, headers: {}, body: "a".repeat(100) };
+    };
+    const httpBytes = new Http({
+      transport: byteTransport,
+      cacheDir: null,
+      memoryCacheMaxEntries: 10,
+      memoryCacheMaxBytes: 200,
+    });
+    await httpBytes.get("https://example.com/1", {}, 60_000);
+    await httpBytes.get("https://example.com/1", {}, 60_000); // memory hit
+    expect(byteFetched).toEqual(["https://example.com/1"]);
+
+    await httpBytes.get("https://example.com/2", {}, 60_000); // evicts /1 due to byte cap
+    await httpBytes.get("https://example.com/1", {}, 60_000); // evicted -> misses memory
+    expect(byteFetched).toEqual([
+      "https://example.com/1",
+      "https://example.com/2",
+      "https://example.com/1",
+    ]);
+
+    // Entry exceeding memoryCacheMaxBytes is never stored in memory cache.
+    await httpBytes.get("https://example.com/huge", {}, 60_000);
+    await httpBytes.get("https://example.com/huge", {}, 60_000);
+    expect(byteFetched.filter((u) => u.endsWith("/huge"))).toHaveLength(2);
+  });
+
+  it("prefers a newer copy that another process wrote to disk over an expired one in memory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-http-shared-"));
+    let version = 1;
+    let online = true;
+    let calls = 0;
+    const transport: Transport = async () => {
+      calls++;
+      if (!online) throw new TypeError("fetch failed");
+      return { status: 200, headers: {}, body: `v${version}` };
+    };
+    const url = "https://example.com/list";
+    const headers = { Accept: "text/plain" };
+    const ttl = 15 * 60 * 1000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const server = new Http({ transport, cacheDir: dir });
+      const other = new Http({ transport, cacheDir: dir });
+      await server.get(url, headers, ttl);
+
+      vi.setSystemTime(Date.now() + ttl + 1);
+      version = 2;
+      await other.get(url, headers, 0);
+      calls = 0;
+      const fresh = await server.get(url, headers, ttl);
+      expect(fresh.response.body).toBe("v2");
+      expect(calls).toBe(0);
+
+      // Offline, the newest copy is the right fallback too.
+      vi.setSystemTime(Date.now() + ttl + 1);
+      version = 3;
+      await other.get(url, headers, 0);
+      vi.setSystemTime(Date.now() + ttl + 1);
+      online = false;
+      const stale = await server.get(url, headers, ttl);
+      expect(stale.stale).toBe(true);
+      expect(stale.response.body).toBe("v3");
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes memory and async disk cache on 304 ETag revalidation and keeps disk write errors non-fatal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-304-"));
+    try {
+      let calls = 0;
+      const seenEtags: Array<string | undefined> = [];
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        calls++;
+        seenEtags.push(headers["If-None-Match"]);
+        if (calls === 1) {
+          return { status: 200, headers: { etag: '"abc"' }, body: '{"v":1}' };
+        }
+        return { status: 304, headers: {}, body: "" };
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const url = "https://api.github.com/repos/org/etag";
+      const r1 = await http.get(url, { Accept: "application/json" }, 60_000);
+      expect(r1.fromNetwork).toBe(true);
+
+      // Force revalidation with ttlMs=0 -> receives 304 and refreshes memory + disk.
+      const r2 = await http.get(url, { Accept: "application/json" }, 0);
+      expect(r2.fromNetwork).toBe(false);
+      expect(r2.response.body).toBe('{"v":1}');
+      expect(seenEtags).toEqual([undefined, '"abc"']);
+
+      // Subsequent warm call hits memory cache without touching network or disk.
+      rmSync(join(dir, "http"), { recursive: true, force: true });
+      const r3 = await http.get(url, { Accept: "application/json" }, 60_000);
+      expect(r3.fromNetwork).toBe(false);
+      expect(r3.response.body).toBe('{"v":1}');
+      expect(calls).toBe(2);
+
+      // Non-fatal disk write failure when cacheDir is a regular file instead of a directory.
+      const blockerFile = join(dir, "not-a-dir");
+      writeFileSync(blockerFile, "readonly");
+      let roCalls = 0;
+      const roHttp = new Http({
+        transport: async () => {
+          roCalls++;
+          return { status: 200, headers: {}, body: '{"ok":true}' };
+        },
+        cacheDir: blockerFile,
+      });
+      const ro1 = await roHttp.get("https://example.com/ro", {}, 60_000);
+      expect(ro1.fromNetwork).toBe(true);
+      expect(ro1.response.body).toBe('{"ok":true}');
+      const ro2 = await roHttp.get("https://example.com/ro", {}, 60_000);
+      expect(ro2.fromNetwork).toBe(false);
+      expect(roCalls).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

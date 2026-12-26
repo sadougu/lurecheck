@@ -1,8 +1,23 @@
-import type { CheckResult, Evidence, FailureReason, Lang, Verdict } from "./types.js";
+import { formatCollectorName, localizeCheckError, parseLang } from "./i18n.js";
+import { deriveScoreBreakdown } from "./score.js";
+import type {
+  CheckResult,
+  Evidence,
+  FailureReason,
+  Lang,
+  ScanReport,
+  ScoreBreakdown,
+  SkipReason,
+  Verdict,
+} from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
+export { parseLang };
+
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
-  const v = (argLang ?? env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
+  const explicit = parseLang(argLang);
+  if (explicit) return explicit;
+  const v = (env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
   return v.startsWith("zh") ? "zh" : "en";
 }
 
@@ -15,6 +30,31 @@ export const VERDICT_LABEL: Record<Verdict, { en: string; zh: string }> = {
   "not-found": { en: "NOT FOUND", zh: "找不到该仓库或包" },
   error: { en: "ERROR", zh: "出错" },
 };
+
+/**
+ * `no-lure-signals` also covers a score below the review threshold. The label then says how it got there instead of
+ * claiming that nothing was found, and does not call the repository safe: trust signals can outweigh real findings.
+ */
+const BELOW_THRESHOLD_LABEL = {
+  weak: {
+    en: "BELOW REVIEW THRESHOLD — weak signals only, listed below",
+    zh: "未达到核实标准 —— 只有较弱的信号，见下文",
+  },
+  offset: {
+    en: "BELOW REVIEW THRESHOLD — risk signals offset by trust signals, both listed below",
+    zh: "未达到核实标准 —— 有风险信号，但被信任信号抵消，见下文",
+  },
+};
+
+export function verdictLabel(
+  r: Pick<CheckResult, "verdict" | "evidence" | "trust">,
+  lang: Lang,
+): string {
+  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0)
+    return VERDICT_LABEL[r.verdict][lang];
+  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
+}
 
 const COLORS = {
   red: "\x1b[31m",
@@ -30,35 +70,79 @@ function painter(enabled: boolean) {
     enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
 }
 
-function verdictColor(v: Verdict): keyof typeof COLORS {
+function verdictColor(r: Pick<CheckResult, "verdict" | "evidence">): keyof typeof COLORS {
+  const v = r.verdict;
   if (v === "known-malicious" || v === "high") return "red";
   if (v === "review" || v === "incomplete" || v === "error") return "yellow";
-  if (v === "no-lure-signals") return "green";
+  if (v === "no-lure-signals") return r.evidence.length > 0 ? "yellow" : "green";
   return "dim";
 }
 
-function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>): string[] {
+function formatWeightTag(e: Evidence, lang: Lang, ignored = false): string {
+  if (e.severity === "critical") {
+    return lang === "zh" ? `[+${e.weight} 决定性]` : `[+${e.weight} decisive]`;
+  }
+  if (e.severity === "trust") {
+    if (ignored) {
+      return lang === "zh" ? `[${e.weight} 已忽略]` : `[${e.weight} ignored]`;
+    }
+    return `[${e.weight}]`;
+  }
+  return `[+${e.weight}]`;
+}
+
+function evidenceLine(
+  e: Evidence,
+  lang: Lang,
+  paint: ReturnType<typeof painter>,
+  ignored = false,
+): string[] {
+  const weightTag = paint("dim", formatWeightTag(e, lang, ignored));
+  const title = sanitizeInlineText(e.title[lang], 240);
+  const detail = sanitizeInlineText(e.detail[lang], 600);
+  if (e.severity === "trust" && ignored) {
+    const mark = paint("dim", "–");
+    return [`  ${mark} ${paint("dim", title)}  ${weightTag}`, paint("dim", `    ${detail}`)];
+  }
   const mark =
     e.severity === "critical"
       ? paint("red", "✖")
       : e.severity === "trust"
         ? paint("green", "✓")
         : paint("yellow", "!");
-  const title = sanitizeInlineText(e.title[lang], 240);
-  const detail = sanitizeInlineText(e.detail[lang], 600);
-  return [`  ${mark} ${title}`, paint("dim", `    ${detail}`)];
+  return [`  ${mark} ${title}  ${weightTag}`, paint("dim", `    ${detail}`)];
+}
+
+function formatScoreBreakdownLine(b: ScoreBreakdown, lang: Lang): string {
+  const { review, high } = b.thresholds;
+  if (b.critical) {
+    return lang === "zh"
+      ? `评分：命中决定性规则（100/100）· 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
+      : `Score: decisive rule triggered (100/100) · thresholds: review ≥ ${review}, high ≥ ${high}`;
+  }
+  // The score itself stops at 0 and 99.
+  const capped = b.riskTotal + b.appliedTrustOffset > 99;
+  if (lang === "zh") {
+    const trust = b.trustIgnoredReason ? `0（已忽略 ${b.trustOffset}）` : `${b.appliedTrustOffset}`;
+    return `评分：风险 +${b.riskTotal}，信任 ${trust}${capped ? "，最高计 99" : ""} · 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`;
+  }
+  const trust = b.trustIgnoredReason
+    ? `0 trust (${b.trustOffset} ignored)`
+    : `${b.appliedTrustOffset} trust`;
+  return `Score: +${b.riskTotal} risk, ${trust}${capped ? ", capped at 99" : ""} · thresholds: review ≥ ${review}, high ≥ ${high}`;
 }
 
 export function resultSubject(r: CheckResult): string {
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  if (npmPackage) return repo ? `${npmPackage} → ${repo}` : npmPackage;
+  if (cleanPkg) return repo ? `${cleanPkg} → ${repo}` : cleanPkg;
   return repo ?? sanitizeInlineText(r.target);
 }
 
 export function oneLineReason(r: CheckResult, lang: Lang): string {
   const top = r.evidence.slice(0, 3).map((e) => sanitizeInlineText(e.title[lang], 240));
-  const label = VERDICT_LABEL[r.verdict][lang];
+  const label = verdictLabel(r, lang);
   const subject = resultSubject(r);
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
@@ -114,36 +198,54 @@ function failureHint(
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const noRepoLabel = lang === "zh" ? "未找到关联仓库" : "no repository found";
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = npmPackage
-    ? `${npmPackage} → ${repo ?? "?"}`
+  const subject = cleanPkg
+    ? `${cleanPkg} → ${repo ?? noRepoLabel}`
     : (repo ?? sanitizeInlineText(r.target));
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
-  const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+  const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore =
     r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${sanitizeInlineText(r.error, 300)}`));
+  if (!hideScore) {
+    lines.push(paint("dim", formatScoreBreakdownLine(breakdown, lang)));
+  }
+  const localizedError = localizeCheckError(r, lang);
+  if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));
   lines.push("");
+
+  const trustIgnored = breakdown.trustIgnoredReason !== undefined;
 
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
     if (r.evidence.length) lines.push("");
-    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint));
+    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
+    if (trustIgnored) {
+      const note =
+        lang === "zh"
+          ? "  说明：该包声称的仓库未经验证，所以以上信任信号不计入评分。"
+          : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
+      lines.push(paint("dim", note));
+    }
   }
   if (r.evidence.length || r.trust.length) lines.push("");
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
+    const missingNames = r.coverage.missing.map((k) =>
+      sanitizeInlineText(formatCollectorName(k, lang), 80),
+    );
     const cov = r.coverage.complete
       ? lang === "zh"
         ? "数据完整"
         : "complete"
       : lang === "zh"
-        ? `缺少：${missing}`
-        : `missing: ${missing}`;
+        ? `缺少：${missingNames.join("、")}`
+        : `missing: ${missingNames.join(", ")}`;
     lines.push(
       paint(
         "dim",
@@ -214,7 +316,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (hint) lines.push(paint("yellow", hint));
   }
 
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",
@@ -235,5 +337,157 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
       ),
     );
   }
+  return lines.join("\n");
+}
+
+function skipReasonLabel(reason: SkipReason, lang: Lang): string {
+  switch (reason) {
+    case "local-only":
+      return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
+    case "unsupported-source":
+      return lang === "zh"
+        ? "容器镜像或暂不支持的启动方式（未检查）"
+        : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
+    case "non-github-url":
+      return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
+    case "no-targets":
+      return lang === "zh" ? "未发现可检查目标（已跳过）" : "no checkable targets (skipped)";
+  }
+}
+
+export function formatScanReport(report: ScanReport, lang: Lang, color = false): string {
+  const paint = painter(color);
+  const lines: string[] = [];
+
+  const scopeText =
+    report.scope === "explicit" ? (lang === "zh" ? "指定路径" : "explicit paths") : report.scope;
+  lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
+
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+      ),
+    );
+  }
+
+  if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "未发现本地 MCP 配置文件或技能目录。"
+          : "No local MCP config files or skill directories found.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  const s = report.summary;
+  const summaryLine =
+    lang === "zh"
+      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 个本地项`
+      : `Scanned ${s.sources} source(s) · ${s.targets} target(s) (${s.uniqueTargets} unique) · ${s.skipped} skipped`;
+  lines.push(paint("dim", summaryLine));
+
+  if (s.targets === 0 && s.skipped === 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "已扫描的配置文件中未发现可检查的 GitHub 仓库或 npm 包。"
+          : "No GitHub repositories or npm packages were found in the scanned configs.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  for (const src of report.sources) {
+    if (src.entries.length === 0 && src.skipped.length === 0) continue;
+    lines.push("");
+    lines.push(
+      `${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`,
+    );
+
+    for (const entry of src.entries) {
+      const r = entry.result;
+      const hideScore =
+        r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+      const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
+      const scorePart = hideScore
+        ? ""
+        : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
+      const subject = resultSubject(r);
+      const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(
+        `  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`,
+      );
+
+      for (const e of r.evidence.slice(0, 3)) {
+        const mark = e.severity === "critical" ? paint("red", "✖") : paint("yellow", "!");
+        lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
+      }
+      if (r.verdict === "incomplete" || r.verdict === "error") {
+        const error = localizeCheckError(r, lang);
+        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
+      }
+    }
+
+    for (const sk of src.skipped) {
+      const kindTag = sk.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(
+        paint(
+          "dim",
+          `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`,
+        ),
+      );
+    }
+  }
+
+  // Surface shared rate-limit / token-invalid warnings once at the bottom of the scan report.
+  const rateLimitedEntry = report.results.find(
+    (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit",
+  );
+  const tokenInvalid = report.results.some(
+    (e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid,
+  );
+  const warnings: string[] = [];
+
+  if (tokenInvalid) {
+    warnings.push(
+      lang === "zh"
+        ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
+        : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
+    );
+  }
+  if (rateLimitedEntry) {
+    const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
+    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
+    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+    if (hint) warnings.push(hint);
+  }
+
+  if (warnings.length > 0) {
+    lines.push("");
+    for (const w of warnings) lines.push(paint("yellow", w));
+  }
+
+  if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "lurecheck 检查的是来源和诱饵信号，不扫描代码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
+          : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.",
+      ),
+    );
+  }
+
   return lines.join("\n");
 }

@@ -1,40 +1,46 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
+import {
+  cliHelpText,
+  cliInvalidScopeError,
+  cliLangError,
+  cliMissingTargetError,
+  cliUnknownOptionsError,
+  parseLang,
+} from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
-import { detectLang, formatResult } from "./report.js";
+import { detectLang, formatResult, formatScanReport } from "./report.js";
+import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
+import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.4";
 
-const HELP = `lurecheck ${VERSION} — is this repo, skill or MCP server what it claims to be?
-
-Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
-  lurecheck hook                        agent hook: reads the hook JSON on stdin
-  lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
-
-Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
-GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
+type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
 
 interface Flags {
   json: boolean;
-  lang: string | null;
+  lang: Lang | null;
+  langError: LangError | null;
   noIoc: boolean;
+  scope: string | null;
   help: boolean;
   unknown: string[];
   positional: string[];
 }
 
+/** Looks like a BCP-47-ish language code (e.g. "en", "zh", "fr", "zh-CN"), not a repo/URL/flag. */
+const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
+
 function parseFlags(args: string[]): Flags {
   const f: Flags = {
     json: false,
     lang: null,
+    langError: null,
     noIoc: false,
+    scope: null,
     help: false,
     unknown: [],
     positional: [],
@@ -53,9 +59,36 @@ function parseFlags(args: string[]): Flags {
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
-      f.lang = args[++i] ?? null;
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
+        f.langError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseLang(next);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: next };
+        }
+      }
     } else if (a.startsWith("--lang=")) {
-      f.lang = a.slice(7);
+      const raw = a.slice(7);
+      if (!raw.trim()) {
+        f.langError = { kind: "missing" };
+      } else {
+        const parsed = parseLang(raw);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: raw };
+        }
+      }
+    } else if (a === "--scope") {
+      f.scope = args[++i] ?? "";
+    } else if (a.startsWith("--scope=")) {
+      f.scope = a.slice(8);
     } else if (a.startsWith("-")) {
       f.unknown.push(a);
     } else {
@@ -66,19 +99,30 @@ function parseFlags(args: string[]): Flags {
 }
 
 async function cmdCheck(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, lang));
     return 0;
   }
-  if (flags.unknown.length > 0) {
-    console.error(`lurecheck check: unknown option(s): ${flags.unknown.join(", ")}`);
+  if (flags.langError) {
+    console.error(
+      cliLangError(
+        "check",
+        flags.langError.kind === "missing" ? null : flags.langError.value,
+        lang,
+      ),
+    );
+    return 1;
+  }
+  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
   }
   if (flags.positional.length === 0) {
-    console.error("lurecheck check: give at least one target, e.g. lurecheck check owner/repo");
+    console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const lang = detectLang(flags.lang);
   const checker = new Checker({
     ...checkerOptionsFromEnv(),
     ...(flags.noIoc ? { ioc: null } : {}),
@@ -99,9 +143,64 @@ async function cmdCheck(flags: Flags): Promise<number> {
   return EXIT_CODES[worst.verdict];
 }
 
+const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
+
+async function cmdScan(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(
+      cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang),
+    );
+    return 1;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
+    return 1;
+  }
+  let scope: ScanScope = "all";
+  if (flags.scope !== null) {
+    if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
+      console.error(cliInvalidScopeError(flags.scope, lang));
+      return 1;
+    }
+    scope = flags.scope as ScanScope;
+  }
+
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+  });
+  let report: ScanReport;
+  try {
+    report = await scanLocalConfigs(checker, {
+      paths: flags.positional.length > 0 ? flags.positional : undefined,
+      scope,
+    });
+  } catch (err) {
+    if (err instanceof ScanPathError) {
+      console.error(`lurecheck scan: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    const color = !process.env.NO_COLOR;
+    process.stdout.write(`${formatScanReport(report, lang, color)}\n`);
+  }
+  const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
+}
+
 function cmdParse(args: string[]): number {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, detectLang(null)));
     return 0;
   }
   const cmdArgs = args[0] === "--" ? args.slice(1) : args;
@@ -112,7 +211,7 @@ function cmdParse(args: string[]): number {
 
 async function cmdUpdateIoc(args: string[]): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, detectLang(null)));
     return 0;
   }
   // ttl 0 forces revalidation against the source.
@@ -144,6 +243,8 @@ export async function main(argv: string[]): Promise<number> {
   switch (cmd) {
     case "check":
       return cmdCheck(parseFlags(rest));
+    case "scan":
+      return cmdScan(parseFlags(rest));
     case "parse":
       return cmdParse(rest);
     case "hook": {
@@ -164,9 +265,11 @@ export async function main(argv: string[]): Promise<number> {
     case undefined:
     case "help":
     case "--help":
-    case "-h":
-      console.log(HELP);
+    case "-h": {
+      const helpFlags = parseFlags(rest);
+      console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
+    }
     default:
       // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`.
       return cmdCheck(parseFlags(argv));

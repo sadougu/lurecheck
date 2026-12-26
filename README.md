@@ -96,7 +96,7 @@ A single check makes about **6–10 requests** and caches responses locally. A G
 
 ### Claude Code Plugin
 
-Installs a `PreToolUse` hook, three MCP tools (`check_repo`, `check_install_command`, `rank_candidates`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
+Installs a `PreToolUse` hook, four MCP tools (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -109,7 +109,7 @@ Or test directly from a local checkout:
 claude --plugin-dir ./plugin
 ```
 
-The hook automatically inspects `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, global `npm`/`pnpm`/`yarn`/`bun` installs, direct GitHub npm specs (`npm install github:owner/repo`), `uvx`/`pip` `git+` URLs, `curl`/`wget` GitHub downloads, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…`, and nested `sh -c` / `bash -lc` commands.
+The hook automatically inspects `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, global `npm`/`pnpm`/`yarn`/`bun` installs, direct GitHub npm specs (`npm install github:owner/repo`), PyPI tools (`uvx`, `uv tool`, `pipx`), `uvx`/`pip` `git+` URLs, `curl`/`wget` GitHub downloads, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…`, and nested `sh -c` / `bash -lc` commands.
 
 | Verdict | Hook behavior |
 |---|---|
@@ -128,9 +128,10 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
 Exposed tools:
-- `check_repo` — vet a GitHub repo, URL, or `npm:<package>`
+- `check_repo` — vet a GitHub repo, URL, `npm:<package>`, or `pypi:<package>`
 - `check_install_command` — extract and check every repo/package in a shell command
 - `rank_candidates` — check up to 8 candidates concurrently and order them from most to least trustworthy
+- `scan_local_config` — audit local MCP configs and installed skill directories without exposing secrets
 
 ### Codex CLI & Cursor *(experimental)*
 
@@ -145,13 +146,14 @@ Both share the same `lurecheck hook` entry point (check your agent's hook docs f
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # list repos/packages a command would fetch or install
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # run the MCP server over stdio
 lurecheck update-ioc                # refresh public known-malicious lists
 ```
 
-**Supported targets:** `owner/repo`, any GitHub URL (including `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, or a bare npm package name.
+**Supported targets:** `owner/repo`, any GitHub URL (including `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>`, or a bare npm package name.
 
 Output automatically switches to JSON when stdout is not a TTY.
 
@@ -171,7 +173,7 @@ Output automatically switches to JSON when stdout is not a TTY.
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API authentication (60 → 5,000 req/hr) |
 | `LURECHECK_LANG` | System locale (`en` / `zh`) | Output language for CLI and hook messages |
-| `LURECHECK_ALLOW` | *(none)* | Comma-separated list of targets (`owner/repo`, GitHub URL, or npm package) to bypass heuristic `high` hook blocks (never bypasses `known-malicious`) |
+| `LURECHECK_ALLOW` | *(none)* | Comma-separated list of targets (`owner/repo`, GitHub URL, npm package, or `pypi:<package>`) to bypass heuristic `high` hook blocks (never bypasses `known-malicious`) |
 | `LURECHECK_HIGH_ACTION` | `deny` | Set to `ask` to prompt instead of blocking on heuristic `high` (never downgrades `known-malicious`) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Hook timeout in milliseconds before failing open |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directory for cached HTTP & IOC responses |

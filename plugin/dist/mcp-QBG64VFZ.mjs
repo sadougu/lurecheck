@@ -1,11 +1,15 @@
 import {
-  VERSION
-} from "./chunk-T3K7F5NJ.mjs";
+  ScanPathError,
+  VERSION,
+  scanLocalConfigs
+} from "./chunk-VTHDTIDY.mjs";
 import {
+  VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
-  formatResult
-} from "./chunk-7E3XU7BI.mjs";
+  formatResult,
+  formatScanReport
+} from "./chunk-NEC754WM.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -13,9 +17,10 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
+  localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-F44Z7YLF.mjs";
+} from "./chunk-WRGGXYCL.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36639,34 +36644,225 @@ var StdioServerTransport = class {
 };
 
 // src/mcp.ts
+var READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  openWorldHint: true
+};
+var langSchema = external_exports.enum(["en", "zh"]);
+var severitySchema = external_exports.enum(["critical", "signal", "trust"]);
+var verdictSchema = external_exports.enum([
+  "known-malicious",
+  "high",
+  "review",
+  "no-lure-signals",
+  "incomplete",
+  "not-found",
+  "error"
+]);
+var failureReasonSchema = external_exports.enum([
+  "rate-limit",
+  "budget",
+  "token-invalid",
+  "forbidden",
+  "legal-unavailable",
+  "network",
+  "timeout",
+  "server-error"
+]);
+var coverageReasonSchema = external_exports.enum([
+  "fetch-errors",
+  "rate-limit",
+  "budget",
+  "token-invalid",
+  "forbidden",
+  "legal-unavailable",
+  "network",
+  "timeout",
+  "server-error"
+]);
+var failureDetailSchema = external_exports.looseObject({
+  collector: external_exports.string(),
+  reason: failureReasonSchema,
+  status: external_exports.number().optional()
+});
+var coverageSchema = external_exports.looseObject({
+  complete: external_exports.boolean(),
+  missing: external_exports.array(external_exports.string()),
+  reason: coverageReasonSchema.optional(),
+  failures: external_exports.array(failureDetailSchema).optional(),
+  resetAt: external_exports.string().optional(),
+  stale: external_exports.boolean().optional(),
+  staleFetchedAt: external_exports.string().optional(),
+  iocStale: external_exports.boolean().optional(),
+  iocStaleFetchedAt: external_exports.string().optional(),
+  tokenInvalid: external_exports.boolean().optional()
+});
+var evidenceSchema = external_exports.object({
+  ruleId: external_exports.string(),
+  severity: severitySchema,
+  weight: external_exports.number(),
+  title: external_exports.string(),
+  detail: external_exports.string(),
+  data: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+var scoreBreakdownSchema = external_exports.looseObject({
+  riskTotal: external_exports.number(),
+  trustOffset: external_exports.number(),
+  appliedTrustOffset: external_exports.number(),
+  trustIgnoredReason: external_exports.string().optional(),
+  critical: external_exports.boolean(),
+  thresholds: external_exports.looseObject({
+    review: external_exports.number(),
+    high: external_exports.number()
+  })
+});
+var checkResultShape = {
+  target: external_exports.string(),
+  repo: external_exports.string().nullable(),
+  npmPackage: external_exports.string().optional(),
+  pypiPackage: external_exports.string().optional(),
+  verdict: verdictSchema,
+  score: external_exports.number(),
+  scoreBreakdown: scoreBreakdownSchema.optional(),
+  evidence: external_exports.array(evidenceSchema),
+  trust: external_exports.array(evidenceSchema),
+  coverage: coverageSchema,
+  apiCalls: external_exports.number(),
+  checkedAt: external_exports.string(),
+  error: external_exports.string().optional(),
+  failureReason: failureReasonSchema.optional(),
+  resetAt: external_exports.string().optional(),
+  stale: external_exports.boolean().optional(),
+  tokenInvalid: external_exports.boolean().optional(),
+  unauthenticated: external_exports.boolean().optional()
+};
+var checkResultSchema = external_exports.object(checkResultShape);
+var checkInstallCommandOutputShape = {
+  results: external_exports.array(checkResultSchema),
+  truncated: external_exports.boolean(),
+  totalTargets: external_exports.number().int().nonnegative(),
+  uncheckedTargets: external_exports.array(external_exports.string())
+};
+var rankCandidatesOutputShape = {
+  results: external_exports.array(checkResultSchema)
+};
+var scanReportOutputShape = {
+  scope: external_exports.string(),
+  scannedAt: external_exports.string(),
+  summary: external_exports.looseObject({
+    sources: external_exports.number(),
+    targets: external_exports.number(),
+    skipped: external_exports.number(),
+    worstVerdict: verdictSchema.nullable()
+  }),
+  results: external_exports.array(
+    external_exports.object({
+      source: external_exports.string(),
+      agent: external_exports.string(),
+      kind: external_exports.string(),
+      name: external_exports.string(),
+      ...checkResultShape
+    })
+  ),
+  skipped: external_exports.array(
+    external_exports.object({
+      source: external_exports.string(),
+      agent: external_exports.string(),
+      kind: external_exports.string(),
+      name: external_exports.string(),
+      reason: external_exports.string()
+    })
+  ),
+  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
+};
+var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
-function compact(r) {
+var MAX_DATA_ITEMS = 10;
+var MAX_DATA_DEPTH = 3;
+function boundedData(value, depth = 0) {
+  if (typeof value === "string") return sanitizeInlineText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DATA_DEPTH) return "\u2026";
+  if (Array.isArray(value)) {
+    const items = value.slice(0, MAX_DATA_ITEMS).map((v) => boundedData(v, depth + 1));
+    return value.length > MAX_DATA_ITEMS ? [...items, `\u2026 ${value.length - MAX_DATA_ITEMS} more`] : items;
+  }
+  return Object.fromEntries(
+    Object.entries(value).slice(0, MAX_DATA_ITEMS).map(([k, v]) => [sanitizeInlineText(k), boundedData(v, depth + 1)])
+  );
+}
+function serializeEvidence(e, lang) {
+  return {
+    ruleId: e.ruleId,
+    severity: e.severity,
+    weight: e.weight,
+    title: sanitizeInlineText(e.title[lang], 240),
+    detail: sanitizeInlineText(e.detail[lang], 600),
+    ...e.data !== void 0 ? { data: boundedData(e.data) } : {}
+  };
+}
+function serializeResult(r, lang = "en") {
   return {
     target: sanitizeInlineText(r.target),
     repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
-    npmPackage: r.npmPackage ? sanitizeInlineText(r.npmPackage) : r.npmPackage,
+    ...r.npmPackage !== void 0 ? { npmPackage: sanitizeInlineText(r.npmPackage) } : {},
+    ...r.pypiPackage !== void 0 ? { pypiPackage: sanitizeInlineText(r.pypiPackage) } : {},
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({
-      id: e.ruleId,
-      severity: e.severity,
-      title: sanitizeInlineText(e.title.en, 240),
-      detail: sanitizeInlineText(e.detail.en, 600)
-    })),
-    trust: r.trust.map((e) => ({
-      id: e.ruleId,
-      title: sanitizeInlineText(e.title.en, 240),
-      detail: sanitizeInlineText(e.detail.en, 600)
-    })),
+    ...r.scoreBreakdown !== void 0 ? { scoreBreakdown: r.scoreBreakdown } : {},
+    evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
+    trust: r.trust.map((e) => serializeEvidence(e, lang)),
     coverage: r.coverage,
-    ...r.failureReason ? { failureReason: r.failureReason } : {},
-    ...r.resetAt ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
-    ...r.stale ? { stale: true } : {},
-    ...r.tokenInvalid ? { tokenInvalid: true } : {},
-    error: r.error ? sanitizeInlineText(r.error, 300) : r.error
+    apiCalls: r.apiCalls,
+    checkedAt: r.checkedAt,
+    ...r.error !== void 0 ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) } : {},
+    ...r.failureReason !== void 0 ? { failureReason: r.failureReason } : {},
+    ...r.resetAt !== void 0 ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
+    ...r.stale !== void 0 ? { stale: r.stale } : {},
+    ...r.tokenInvalid !== void 0 ? { tokenInvalid: r.tokenInvalid } : {},
+    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {}
   };
+}
+function serializeScanReport(report, lang) {
+  return {
+    scope: report.scope,
+    scannedAt: report.scannedAt,
+    summary: { ...report.summary },
+    results: report.results.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1e3),
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      ...serializeResult(entry.result, lang)
+    })),
+    skipped: report.skipped.map((entry) => ({
+      ...entry,
+      source: sanitizeInlineText(entry.source, 1e3)
+    })),
+    unreadable: report.unreadable.map((entry) => ({
+      ...entry,
+      source: sanitizeInlineText(entry.source, 1e3)
+    }))
+  };
+}
+function resolveLang(lang) {
+  return lang ?? detectLang(null);
+}
+function formatEdgeNote(r, lang) {
+  const label = VERDICT_LABEL[r.verdict][lang];
+  const error62 = localizeCheckError(r, lang);
+  if (error62) {
+    const cleanErr = sanitizeInlineText(error62, 300);
+    return lang === "zh" ? `${label}\uFF08${cleanErr}\uFF09` : cleanErr;
+  }
+  if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
+    return lang === "zh" ? `${label}\uFF08\u7F3A\u5C11\uFF1A${missing}\uFF09` : `${label} (missing: ${missing})`;
+  }
+  return label;
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
 function trustWeight(r) {
@@ -36677,23 +36873,26 @@ function compareCandidates(a, b) {
 }
 function createServer(checker = new Checker(checkerOptionsFromEnv())) {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
-  const lang = detectLang(null);
   server.registerTool(
     "check_repo",
     {
       title: "Check a repository, skill or MCP server before installing it",
       description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
-        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>")
-      }
+        target: external_exports.string().describe(
+          "owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"
+        ),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: checkResultShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ target }) => {
+    async ({ target, lang }) => {
+      const activeLang = resolveLang(lang);
       const r = await checker.check(target);
       return {
-        content: [
-          { type: "text", text: formatResult(r, lang, false) },
-          { type: "text", text: JSON.stringify(compact(r), null, 2) }
-        ]
+        content: [{ type: "text", text: formatResult(r, activeLang, false) }],
+        structuredContent: serializeResult(r, activeLang)
       };
     }
   );
@@ -36701,38 +36900,46 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "check_install_command",
     {
       title: "Check what a shell command would install",
-      description: "Finds every GitHub repo or npm package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
-      inputSchema: { command: external_exports.string().describe("The shell command you are about to run") }
+      description: "Finds every GitHub repo, npm package or PyPI package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/uv/pip/pipx, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
+      inputSchema: {
+        command: external_exports.string().describe("The shell command you are about to run"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: checkInstallCommandOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ command }) => {
+    async ({ command, lang }) => {
+      const activeLang = resolveLang(lang);
       const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
-        limit: 5
+        limit: MAX_COMMAND_TARGETS
       });
       if (targets.length === 0) {
+        const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
-          content: [
-            { type: "text", text: "No GitHub repository or npm package found in this command." }
-          ]
+          content: [{ type: "text", text: emptyText }],
+          structuredContent: {
+            results: [],
+            truncated: false,
+            totalTargets: 0,
+            uncheckedTargets: []
+          }
         };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
-      const textParts = results.map((r) => formatResult(r, lang, false));
-      const uncheckedIds = uncheckedTargets.map(formatTargetId);
+      const textParts = results.map((r) => formatResult(r, activeLang, false));
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
       if (truncated) {
-        const warning = lang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
+        const warning = activeLang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
         textParts.push(warning);
       }
-      const jsonPayload = truncated ? {
-        results: results.map(compact),
-        truncated: true,
-        totalCount,
-        uncheckedTargets: uncheckedIds
-      } : results.map(compact);
       return {
-        content: [
-          { type: "text", text: textParts.join("\n\n") },
-          { type: "text", text: JSON.stringify(jsonPayload, null, 2) }
-        ]
+        content: [{ type: "text", text: textParts.join("\n\n") }],
+        structuredContent: {
+          results: results.map((r) => serializeResult(r, activeLang)),
+          truncated,
+          totalTargets: totalCount,
+          uncheckedTargets: uncheckedIds
+        }
       };
     }
   );
@@ -36742,30 +36949,75 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Rank candidate repositories by provenance",
       description: "When a search turns up several repos, skills or MCP servers that claim to do the same thing, checks each and orders them from most to least trustworthy. Use it before recommending one. " + GUIDANCE,
       inputSchema: {
-        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>")
-      }
+        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: rankCandidatesOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ targets }) => {
+    async ({ targets, lang }) => {
+      const activeLang = resolveLang(lang);
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
-        const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
-        const scorePart = hideScore ? "" : ` (score ${r.score})`;
+        const isEdge = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const scorePart = isEdge ? "" : activeLang === "zh" ? ` (\u98CE\u9669\u5206 ${r.score})` : ` (score ${r.score})`;
         const flags = [];
-        if (r.stale || r.coverage.stale) flags.push("stale cache");
-        if (r.coverage.iocStale) flags.push("stale ioc");
-        if (r.coverage.missing.includes("ioc")) flags.push("missing ioc");
-        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        if (r.stale || r.coverage.stale)
+          flags.push(activeLang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
+        if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "\u8FC7\u671F IOC" : "stale ioc");
+        if (r.coverage.missing.includes("ioc"))
+          flags.push(activeLang === "zh" ? "\u7F3A\u5C11 IOC" : "missing ioc");
+        if (r.tokenInvalid || r.coverage.tokenInvalid)
+          flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
-        const note = r.evidence[0] ? `: ${sanitizeInlineText(r.evidence[0].title.en, 240)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]` : "";
+        const sep = activeLang === "zh" ? "\uFF1A" : ": ";
+        const trustSep = activeLang === "zh" ? "\uFF1B" : "; ";
+        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]` : "";
         return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
-        content: [
-          { type: "text", text: lines.join("\n") },
-          { type: "text", text: JSON.stringify(results.map(compact), null, 2) }
-        ]
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: {
+          results: results.map((r) => serializeResult(r, activeLang))
+        }
       };
+    }
+  );
+  server.registerTool(
+    "scan_local_config",
+    {
+      title: "Scan local MCP configs and installed skill directories",
+      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " + GUIDANCE,
+      inputSchema: {
+        paths: external_exports.array(external_exports.string()).optional().describe(
+          "Optional config files or skill directories to scan; omit to auto-discover local agent configs"
+        ),
+        scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
+        lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
+      },
+      outputSchema: scanReportOutputShape,
+      annotations: READ_ONLY_ANNOTATIONS
+    },
+    async ({ paths, scope, lang }) => {
+      const activeLang = resolveLang(lang);
+      try {
+        const report = await scanLocalConfigs(checker, {
+          paths: paths && paths.length > 0 ? paths : void 0,
+          scope: scope ?? "all"
+        });
+        return {
+          content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
+          structuredContent: serializeScanReport(report, activeLang)
+        };
+      } catch (err) {
+        if (err instanceof ScanPathError)
+          return {
+            isError: true,
+            content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }]
+          };
+        throw err;
+      }
     }
   );
   return server;
@@ -36775,8 +37027,8 @@ async function runMcpServer() {
   await server.connect(new StdioServerTransport());
 }
 export {
-  compact,
   compareCandidates,
   createServer,
-  runMcpServer
+  runMcpServer,
+  serializeResult
 };

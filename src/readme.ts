@@ -17,6 +17,8 @@ export interface ReadmeLink {
   linkOwner?: string;
   /** For github.com links into another repository: `owner/repo`, lower-cased. */
   otherRepo?: string;
+  /** The URL is a string assigned to a variable in sample code (`url = "https://…"`), not something to click. */
+  codeString?: true;
 }
 
 /** Windows-style payload containers used by FakeGit-style lures. */
@@ -65,6 +67,9 @@ function forwardFinder(s: string, re: RegExp): (from: number) => number {
     return at;
   };
 }
+
+/** `name = "` right before a URL: a string in sample code. Not `href = "`, and not PowerShell's `$url = "`, which is run. */
+const CODE_STRING_PREFIX = /[^$\w.-](?!(?:href|src)\b)[A-Za-z_]\w*[ \t]+=[ \t]+["']$/i;
 
 interface RelativeLink {
   start: number;
@@ -299,9 +304,17 @@ export function extractLinks(
     const otherRepo = otherRepoOf(url, selfKeys);
     const classified = classifyLinkWithPrefixes(url, selfPrefixes);
     const cleanUrl = sanitizeInlineText(url, Infinity);
+    // The context may start in the middle of a name, so only the start of the README counts as a boundary.
+    const codeString = CODE_STRING_PREFIX.test(contextIndex <= 80 ? `\n${context}` : context);
     found.push({
       index,
-      link: { url: cleanUrl, context, ...classified, ...(otherRepo ? { otherRepo } : {}) },
+      link: {
+        url: cleanUrl,
+        context,
+        ...classified,
+        ...(otherRepo ? { otherRepo } : {}),
+        ...(codeString ? { codeString } : {}),
+      },
     });
   };
 

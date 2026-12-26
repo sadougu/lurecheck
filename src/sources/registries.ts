@@ -4,8 +4,13 @@ import {
   type Http,
   type HttpResponse,
 } from "../github/http.js";
-import { githubRefFromString, refKey } from "../target.js";
-import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
+import {
+  githubRefFromString,
+  githubShortRefFromString,
+  normalizePypiName,
+  refKey,
+} from "../target.js";
+import type { McpRegistryInfo, NpmInfo, PypiInfo, RepoRef } from "../types.js";
 
 const MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
 const DAY = 24 * 60 * 60 * 1000;
@@ -62,13 +67,7 @@ export function isDomainNamespace(serverName: string): boolean {
 function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | null {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const direct = githubRefFromString(repoUrl);
-  if (direct) return direct;
-  const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean))
-    return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
-  if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
-  return null;
+  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
 }
 
 interface NpmVersionMeta {
@@ -143,4 +142,79 @@ export async function lookupNpm(
     parseRepoField(version?.bugs ?? data.bugs) ??
     parseRepoField(version?.homepage ?? data.homepage);
   return { name, repository, hasProvenance: extractProvenance(version), latest };
+}
+
+const PYPI_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "homepage",
+  "home",
+  "bug tracker",
+  "issues",
+  "tracker",
+];
+
+interface PypiJsonResponse {
+  info?: {
+    name?: string;
+    version?: string | null;
+    home_page?: string | null;
+    project_urls?: Record<string, string | null> | null;
+  };
+}
+
+function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
+  if (!info) return null;
+  const urls = info.project_urls;
+  if (urls && typeof urls === "object") {
+    const entries: [string, string][] = [];
+    for (const [k, v] of Object.entries(urls)) {
+      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+    }
+    for (const key of PYPI_URL_PRIORITY) {
+      for (const [k, v] of entries) {
+        if (k === key) {
+          const ref = githubRefFromString(v);
+          if (ref) return ref;
+        }
+      }
+    }
+    for (const [, v] of entries) {
+      const ref = githubRefFromString(v);
+      if (ref) return ref;
+    }
+  }
+  if (typeof info.home_page === "string" && info.home_page.trim()) {
+    return githubRefFromString(info.home_page);
+  }
+  return null;
+}
+
+/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+export async function lookupPypi(
+  http: Http,
+  name: string,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<PypiInfo | null> {
+  const normalized = normalizePypiName(name);
+  const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
+  const { response, stale, fetchedAt } = await http.get(
+    url,
+    { Accept: "application/json" },
+    DAY / 4,
+    signal,
+  );
+  if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("PyPI registry", response);
+  const data = JSON.parse(response.body) as PypiJsonResponse;
+  return {
+    name: normalized,
+    repository: extractPypiRepo(data.info),
+    latest: data.info?.version ?? null,
+  };
 }

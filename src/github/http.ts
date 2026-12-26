@@ -1,17 +1,12 @@
 import { createHash } from "node:crypto";
-import {
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  existsSync,
-} from "node:fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FailureReason } from "../types.js";
 
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
+export const DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** Safety limit for responses that must arrive whole; full npm metadata of a popular package already exceeds 30 MB. */
 export const DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 
@@ -238,9 +233,76 @@ interface CacheEntry {
   fetchedAt: number;
 }
 
+function estimateEntryBytes(entry: CacheEntry): number {
+  let bytes =
+    Buffer.byteLength(entry.body, "utf8") +
+    Buffer.byteLength(entry.url, "utf8") +
+    Buffer.byteLength(entry.accept, "utf8");
+  for (const [k, v] of Object.entries(entry.headers)) {
+    bytes += Buffer.byteLength(k, "utf8") + Buffer.byteLength(v, "utf8");
+  }
+  return bytes;
+}
+
+function abortError(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+class MemoryLruCache {
+  private readonly entries = new Map<string, { entry: CacheEntry; bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries: number,
+    private readonly maxBytes: number,
+  ) {}
+
+  get(key: string): CacheEntry | null {
+    const item = this.entries.get(key);
+    if (!item) return null;
+    // Refresh recency in insertion-ordered Map.
+    this.entries.delete(key);
+    this.entries.set(key, item);
+    return item.entry;
+  }
+
+  set(key: string, entry: CacheEntry): void {
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes -= existing.bytes;
+    }
+
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
+
+    const bytes = estimateEntryBytes(entry);
+    if (bytes > this.maxBytes) return;
+
+    this.entries.set(key, { entry, bytes });
+    this.totalBytes += bytes;
+
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next().value;
+      if (!oldest) break;
+      this.entries.delete(oldest[0]);
+      this.totalBytes -= oldest[1].bytes;
+    }
+  }
+}
+
+interface InFlightEntry {
+  promise: Promise<HttpGetResult>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+}
+
 export interface HttpOptions {
   transport?: Transport;
-  /** Directory for the on-disk response cache; null disables caching. */
+  /** Directory for the on-disk response cache; null disables disk caching. */
   cacheDir?: string | null;
   /** Replay responses from this directory instead of the network (tests). */
   fixtureDir?: string | null;
@@ -249,6 +311,10 @@ export interface HttpOptions {
   userAgent?: string;
   /** Maximum age (ms) of a stale cache entry eligible for stale-if-error fallback. Default: 24h. */
   maxStaleMs?: number;
+  /** Maximum number of entries in the in-memory LRU cache. Default: 256. Set to 0 to disable. */
+  memoryCacheMaxEntries?: number;
+  /** Maximum total approximate payload bytes in the in-memory LRU cache. Default: 16 MiB. Set to 0 to disable. */
+  memoryCacheMaxBytes?: number;
 }
 
 export interface HttpGetOptions {
@@ -273,7 +339,8 @@ export interface HttpGetResult {
 
 /**
  * Small HTTP layer shared by the GitHub client and the other sources:
- * on-disk cache with ETag revalidation, bounded stale-if-error fallback, fixture replay and fixture recording.
+ * single-flight coalescing, bounded in-memory LRU cache, async on-disk cache with ETag revalidation,
+ * bounded stale-if-error fallback, fixture replay and fixture recording.
  */
 export class Http {
   readonly transport: Transport;
@@ -282,6 +349,8 @@ export class Http {
   readonly recordDir: string | null;
   readonly userAgent: string;
   readonly maxStaleMs: number;
+  private readonly memoryCache: MemoryLruCache;
+  private readonly inFlight = new Map<string, InFlightEntry>();
 
   constructor(opts: HttpOptions = {}) {
     this.transport = opts.transport ?? fetchTransport;
@@ -298,11 +367,15 @@ export class Http {
         : Number.isFinite(envMaxStale) && envMaxStale >= 0
           ? envMaxStale
           : DEFAULT_MAX_STALE_MS;
+    const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
+    const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
+    this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
   }
 
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation or coalesced in-flight
+   * hit counts as not from the network.
    * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
    * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
@@ -318,20 +391,24 @@ export class Http {
 
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
-      if (!existsSync(file)) {
+      try {
+        const entry = JSON.parse(await readFile(file, "utf8")) as CacheEntry;
         return {
-          response: { status: 599, headers: {}, body: `no fixture for ${url}` },
+          response: { status: entry.status, headers: entry.headers, body: entry.body },
           fromNetwork: false,
         };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+          return {
+            response: { status: 599, headers: {}, body: `no fixture for ${url}` },
+            fromNetwork: false,
+          };
+        }
+        throw err;
       }
-      const entry = JSON.parse(readFileSync(file, "utf8")) as CacheEntry;
-      return {
-        response: { status: entry.status, headers: entry.headers, body: entry.body },
-        fromNetwork: false,
-      };
     }
 
-    const cached = this.readCache(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed);
     // LURECHECK_CACHE_TTL_MS lets an evaluation re-score cached responses without touching the network.
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS
@@ -339,18 +416,43 @@ export class Http {
       : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
-    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+
+    const memCached = this.memoryCache.get(cacheKey);
+    if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      return {
+        response: memCached,
+        fromNetwork: false,
+        stale: false,
+        fetchedAt: memCached.fetchedAt,
+      };
+    }
+
+    // Coalesce with an already-running network request for the same cache key (skip for forced ttlMs === 0).
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+    }
+
+    // The memory copy is out of date. Another process (a hook, `update-ioc`) may have refreshed the file since.
+    const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
+    const cached =
+      onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
+      this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
 
+    const checkNow = Date.now();
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
     const staleEligible = opts?.staleIfError
       ? ttlMs > 0 &&
         cached !== null &&
         cached.status === 200 &&
         (opts.maxStaleMs === undefined ||
-          (opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs))
-      : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+          (opts.maxStaleMs > 0 && checkNow - cached.fetchedAt <= opts.maxStaleMs))
+      : ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
 
     if (opts?.beforeNetwork) {
       try {
@@ -366,6 +468,115 @@ export class Http {
     const reqHeaders: Record<string, string> = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
 
+    if (ttlMs > 0) {
+      // Re-check in-flight map after async disk read / beforeNetwork so same-tick racers coalesce.
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+
+      const controller = new AbortController();
+      if (signal?.aborted) {
+        controller.abort(signal.reason);
+      }
+      const entry: InFlightEntry = {
+        promise: undefined as unknown as Promise<HttpGetResult>,
+        controller,
+        waiters: 0,
+        settled: false,
+      };
+      entry.promise = this.fetchAndCache(
+        url,
+        accept,
+        cacheKey,
+        reqHeaders,
+        cached,
+        staleEligible,
+        controller.signal,
+        opts,
+      ).finally(() => {
+        entry.settled = true;
+        if (this.inFlight.get(cacheKey) === entry) {
+          this.inFlight.delete(cacheKey);
+        }
+      });
+      // Prevent unhandled rejection if all waiters abort before the upstream transport settles.
+      entry.promise.catch(() => {});
+
+      if (!signal?.aborted) {
+        this.inFlight.set(cacheKey, entry);
+      }
+      return this.awaitInFlight(cacheKey, entry, signal, true);
+    }
+
+    return this.fetchAndCache(
+      url,
+      accept,
+      cacheKey,
+      reqHeaders,
+      cached,
+      staleEligible,
+      signal,
+      opts,
+    );
+  }
+
+  private awaitInFlight(
+    cacheKey: string,
+    entry: InFlightEntry,
+    signal: AbortSignal | undefined,
+    isLeader: boolean,
+  ): Promise<HttpGetResult> {
+    if (signal?.aborted) {
+      return Promise.reject(abortError(signal));
+    }
+
+    entry.waiters++;
+    return new Promise<HttpGetResult>((resolve, reject) => {
+      let done = false;
+
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        entry.waiters--;
+        if (entry.waiters === 0 && !entry.settled) {
+          if (this.inFlight.get(cacheKey) === entry) {
+            this.inFlight.delete(cacheKey);
+          }
+          entry.controller.abort(signal?.reason);
+        }
+        reject(abortError(signal!));
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      entry.promise.then(
+        (res) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve(isLeader ? res : { ...res, fromNetwork: false });
+        },
+        (err) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private async fetchAndCache(
+    url: string,
+    accept: string,
+    cacheKey: string,
+    reqHeaders: Record<string, string>,
+    cached: CacheEntry | null,
+    staleEligible: boolean,
+    signal: AbortSignal | undefined,
+    opts: HttpGetOptions | undefined,
+  ): Promise<HttpGetResult> {
     let res: HttpResponse;
     try {
       res = await this.transport(
@@ -383,7 +594,9 @@ export class Http {
 
     if (res.status === 304 && cached) {
       const refreshedAt = Date.now();
-      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      const refreshed: CacheEntry = { ...cached, fetchedAt: refreshedAt };
+      this.memoryCache.set(cacheKey, refreshed);
+      await this.writeCache(cacheKey, refreshed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
 
@@ -405,40 +618,46 @@ export class Http {
       body: res.body,
       fetchedAt,
     };
-    if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
+    if (res.status === 200 || res.status === 404) {
+      this.memoryCache.set(cacheKey, entry);
+      await this.writeCache(cacheKey, entry);
+    }
     if (this.recordDir) {
-      mkdirSync(this.recordDir, { recursive: true });
-      writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
+      await mkdir(this.recordDir, { recursive: true });
+      await writeFile(
+        join(this.recordDir, fixtureName(url, accept)),
+        JSON.stringify(entry, null, 1),
+      );
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
 
-  private readCache(url: string, accept: string, authed: boolean): CacheEntry | null {
+  private async readCache(cacheKey: string): Promise<CacheEntry | null> {
     if (!this.cacheDir) return null;
-    const file = join(this.cacheDir, "http", `${cacheKeyFor(url, accept, authed)}.json`);
+    const file = join(this.cacheDir, "http", `${cacheKey}.json`);
     try {
-      return JSON.parse(readFileSync(file, "utf8")) as CacheEntry;
+      return JSON.parse(await readFile(file, "utf8")) as CacheEntry;
     } catch {
       return null;
     }
   }
 
-  private writeCache(entry: CacheEntry, authed: boolean): void {
+  private async writeCache(cacheKey: string, entry: CacheEntry): Promise<void> {
     if (!this.cacheDir) return;
     let tmp: string | null = null;
     try {
       const dir = join(this.cacheDir, "http");
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `${cacheKeyFor(entry.url, entry.accept, authed)}.json`);
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(entry));
-      renameSync(tmp, file);
+      await writeFile(tmp, JSON.stringify(entry));
+      await rename(tmp, file);
       tmp = null;
     } catch {
       // A read-only cache directory must never break a check.
       if (tmp) {
         try {
-          unlinkSync(tmp);
+          await unlink(tmp);
         } catch {
           /* ignore */
         }

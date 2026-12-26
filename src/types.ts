@@ -27,7 +27,9 @@ export interface RepoRef {
 }
 
 export type Target =
-  { kind: "github"; ref: RepoRef; raw: string } | { kind: "npm"; name: string; raw: string };
+  | { kind: "github"; ref: RepoRef; raw: string }
+  | { kind: "npm"; name: string; raw: string }
+  | { kind: "pypi"; name: string; raw: string };
 
 export type FailureReason =
   | "rate-limit"
@@ -64,18 +66,43 @@ export interface Coverage {
   tokenInvalid?: boolean;
 }
 
+export type TrustIgnoredReason = "unverified-package-repository";
+
+export interface ScoreBreakdown {
+  /** Sum of non-critical risk signal weights. */
+  riskTotal: number;
+  /** Raw sum of trust signal weights (0 or negative). */
+  trustOffset: number;
+  /** Effective trust offset applied to the score (0 when trust is ignored). */
+  appliedTrustOffset: number;
+  /** Reason why trustOffset was ignored, when applicable. */
+  trustIgnoredReason?: TrustIgnoredReason;
+  /** Whether a decisive (critical) rule fired and forced score to 100. */
+  critical: boolean;
+  /** Score thresholds used to classify review and high risk. */
+  thresholds: {
+    review: number;
+    high: number;
+  };
+}
+
 export interface CheckResult {
   target: string;
   repo: string | null;
   npmPackage?: string;
+  pypiPackage?: string;
   verdict: Verdict;
   score: number;
+  /** Additive breakdown of how the risk score was computed. */
+  scoreBreakdown?: ScoreBreakdown;
   evidence: Evidence[];
   trust: Evidence[];
   coverage: Coverage;
   apiCalls: number;
   checkedAt: string;
   error?: string;
+  /** Localized error message corresponding to `error`, when available. */
+  errorLocalized?: Localized;
   /** Structured primary failure reason when the check could not complete cleanly. */
   failureReason?: FailureReason;
   /** ISO timestamp when the GitHub core quota resets, if known. */
@@ -86,6 +113,80 @@ export interface CheckResult {
   tokenInvalid?: boolean;
   /** True when a GitHub repository was not found while running unauthenticated. */
   unauthenticated?: boolean;
+}
+
+// ---- local config & skill scan --------------------------------------------
+
+export type ScanScope = "user" | "project" | "all";
+
+export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
+
+export type ScanEntryKind = "mcp-server" | "skill";
+
+export type SkipReason = "local-only" | "non-github-url" | "unsupported-source" | "no-targets";
+
+export interface DiscoveredSource {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+}
+
+export interface ScannedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  target: string;
+  repo: string | null;
+  npmPackage?: string;
+  pypiPackage?: string;
+  verdict: Verdict;
+  score: number;
+  result: CheckResult;
+}
+
+export interface SkippedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  reason: SkipReason;
+}
+
+/** A discovered file that could not be read or parsed, so nothing in it was checked. */
+export interface UnreadableSource {
+  source: string;
+  agent: string;
+  error: string;
+}
+
+export interface ScanSourceReport {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+  entries: ScannedEntry[];
+  skipped: SkippedEntry[];
+}
+
+export interface ScanSummary {
+  sources: number;
+  unreadable: number;
+  entries: number;
+  targets: number;
+  uniqueTargets: number;
+  skipped: number;
+  verdicts: Partial<Record<Verdict, number>>;
+  worstVerdict: Verdict | null;
+}
+
+export interface ScanReport {
+  scope: ScanScope | "explicit";
+  scannedAt: string;
+  summary: ScanSummary;
+  sources: ScanSourceReport[];
+  results: ScannedEntry[];
+  skipped: SkippedEntry[];
+  unreadable: UnreadableSource[];
 }
 
 // ---- collected data -------------------------------------------------------
@@ -174,6 +275,12 @@ export interface NpmInfo {
   latest: string | null;
 }
 
+export interface PypiInfo {
+  name: string;
+  repository: RepoRef | null;
+  latest: string | null;
+}
+
 export interface RepoData {
   ref: RepoRef;
   meta?: RepoMeta;
@@ -188,6 +295,7 @@ export interface RepoData {
   impersonation?: ImpersonationInfo | null;
   mcpRegistry?: McpRegistryInfo;
   npm?: NpmInfo;
+  pypi?: PypiInfo;
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
   missing: string[];

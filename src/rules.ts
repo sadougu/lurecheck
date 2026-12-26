@@ -1,3 +1,4 @@
+import { formatPatternList, OBFUSCATED_INSTALL_LABELS, RUN_ANYWAY_LABELS } from "./i18n.js";
 import {
   dominantOtherRepo,
   fakeMetricBadges,
@@ -11,6 +12,7 @@ import {
   type ReadmeStats,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
+import { normalizePypiName } from "./target.js";
 import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
 import {
   daysBetween,
@@ -219,8 +221,11 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
   const coaching = cachedRunAnywayHits(ctx);
-  const maxSameSuspicious = maxSameUrlCount(links);
-  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
+  // Sample code may name one external file again and again without sending anybody there. A file on GitHub still
+  // counts: lures copy a README and point every URL in it, sample code included, at their own archive.
+  const isSample = (l: ReadmeLink) => l.codeString === true && l.location === "external";
+  const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
+  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
 
   const funnelShare = links.length >= 2 && share >= 0.5;
@@ -276,8 +281,8 @@ const obfuscatedInstall: Rule = (ctx) => {
       zh: "README 引导你执行经过混淆的命令",
     },
     {
-      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `检测到 ${hits.join(", ")}（将 base64 解码后直接管道给 shell 执行，或编码后的 PowerShell 命令）。正规项目不会把安装命令藏在编码载荷里。`,
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `检测到${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}。正规项目不会把安装命令藏在编码载荷里。`,
     },
     { hits },
   );
@@ -421,8 +426,8 @@ const lureStyleArchiveName: Rule = (ctx) => {
       zh: "仓库里的压缩包命名方式和已知恶意包一致",
     },
     {
-      en: `${short(files.map((f) => f.path))}. FakeGit payloads use "<name>_<version>.zip" with a two-part or alpha/beta version.`,
-      zh: `${short(files.map((f) => f.path))}。FakeGit 的载荷都用"<名称>_<版本>.zip"命名，版本号是两段式或带 alpha/beta。`,
+      en: `${short(files.map((f) => f.path))}. Known lure campaigns commonly package payloads as "<name>_<version>.zip" with a two-part or alpha/beta version.`,
+      zh: `${short(files.map((f) => f.path))}。常见的恶意诱饵仓库通常会把载荷命名为"<名称>_<版本>.zip"（使用两段式或带 alpha/beta 的版本号）。`,
     },
     { files: files.slice(0, 5).map((f) => f.path) },
   );
@@ -653,6 +658,68 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   );
 };
 
+const PYPI_PROJECT_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
+
+const pypiRepositoryMismatch: Rule = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+
+  const pkgNorm = normalizePypiName(pypi.name);
+  const pkgUnder = pkgNorm.replace(/-/g, "_");
+  const pkgRaw = pypi.name.toLowerCase();
+  const repoNorm = normalizePypiName(ctx.meta.name);
+  const ownerNorm = normalizePypiName(ctx.meta.owner);
+  const readmeL = ctx.data.readme.toLowerCase();
+
+  // The claimed name counts too: GitHub redirects it here only if this repository used to have it (dbt-core, now dbt).
+  const matchesName =
+    repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
+  // Monorepos keep each package in its own directory, often without the common prefix:
+  // langgraph-cli in langgraph/libs/cli, awslabs.core-mcp-server in awslabs/mcp/src/core-mcp-server.
+  const isPackageDir = (dir: string) => {
+    const name = normalizePypiName(dir);
+    return (
+      name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm
+    );
+  };
+  const matchesReadme =
+    readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesTree =
+    pkgNorm.length >= 2 &&
+    !GENERIC_TREE_NAMES.has(pkgNorm) &&
+    !GENERIC_TREE_NAMES.has(pkgUnder) &&
+    ctx.data.tree.files.some((f) => {
+      const parts = f.path.toLowerCase().split("/");
+      const file = parts[parts.length - 1] ?? "";
+      if (PYPI_PROJECT_FILES.has(file))
+        return parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      if (file !== "__init__.py") return false;
+      if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
+      if (parts.length === 3)
+        return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
+      return false;
+    });
+  if (matchesName || matchesReadme || matchesTree) return null;
+
+  const pkgDisplay = sanitizeInlineText(pypi.name);
+  const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  return ev(
+    "PYPI_REPOSITORY_MISMATCH",
+    "signal",
+    40,
+    {
+      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
+      zh: `PyPI 包 "${pkgDisplay}" 未被 ${fullNameDisplay} 提及`,
+    },
+    {
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+    },
+    { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName },
+  );
+};
+
 const pagesRedirect: Rule = (ctx) => {
   const owner = ctx.meta.owner.toLowerCase();
   const hit = ctx.readme?.clickable.find(
@@ -685,8 +752,8 @@ const runAnyway: Rule = (ctx) => {
     Math.min(25, hits.length * 12),
     { en: "README coaches you past security warnings", zh: "README 教你绕过安全警告" },
     {
-      en: `Found: ${hits.join(", ")}. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.`,
-      zh: `命中：${hits.join(", ")}。正规项目很少会让用户忽略 SmartScreen、关闭杀毒软件或者"不需要任何技术知识"。`,
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `发现以下引导：${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}。正规项目很少会让用户忽略系统安全警告、关闭杀毒软件或跳过检查。`,
     },
     { hits },
   );
@@ -816,8 +883,8 @@ const generatedUsername: Rule = ({ meta }) => {
     8,
     { en: "Username looks machine-generated", zh: "用户名像是批量生成的" },
     {
-      en: `"${ownerDisplay}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
-      zh: `"${ownerDisplay}"符合"拼接单词 + 三位数字"的模式，FakeGit 的数千个假账号都是这样。`,
+      en: `"${ownerDisplay}" follows the concatenated-words-plus-three-digits pattern commonly seen across bulk-created lure accounts.`,
+      zh: `"${ownerDisplay}"符合"拼接单词 + 三位数字"的命名模式，常见于批量注册的仿冒诱饵账号。`,
     },
   );
 };
@@ -936,6 +1003,7 @@ export const RULES: Rule[] = [
   redirectsToOtherRepo,
   filehostDownload,
   npmRepositoryMismatch,
+  pypiRepositoryMismatch,
   agentArtifactAsBinary,
   starBurst,
   popularityWithoutEngagement,
