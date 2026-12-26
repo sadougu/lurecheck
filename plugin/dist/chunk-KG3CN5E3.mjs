@@ -34,10 +34,12 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
+var DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
     super(message);
@@ -135,6 +137,54 @@ function fixtureName(url, accept) {
   const slug = (u.host + u.pathname + u.search).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 80);
   return `${slug}__${keyFor(url, accept).slice(0, 8)}.json`;
 }
+function estimateEntryBytes(entry) {
+  let bytes = Buffer.byteLength(entry.body, "utf8") + Buffer.byteLength(entry.url, "utf8") + Buffer.byteLength(entry.accept, "utf8");
+  for (const [k, v] of Object.entries(entry.headers)) {
+    bytes += Buffer.byteLength(k, "utf8") + Buffer.byteLength(v, "utf8");
+  }
+  return bytes;
+}
+function abortError(signal) {
+  if (signal.reason !== void 0) return signal.reason;
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+var MemoryLruCache = class {
+  constructor(maxEntries, maxBytes) {
+    this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
+  }
+  maxEntries;
+  maxBytes;
+  entries = /* @__PURE__ */ new Map();
+  totalBytes = 0;
+  get(key) {
+    const item = this.entries.get(key);
+    if (!item) return null;
+    this.entries.delete(key);
+    this.entries.set(key, item);
+    return item.entry;
+  }
+  set(key, entry) {
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes -= existing.bytes;
+    }
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
+    const bytes = estimateEntryBytes(entry);
+    if (bytes > this.maxBytes) return;
+    this.entries.set(key, { entry, bytes });
+    this.totalBytes += bytes;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldest = this.entries.entries().next().value;
+      if (!oldest) break;
+      this.entries.delete(oldest[0]);
+      this.totalBytes -= oldest[1].bytes;
+    }
+  }
+};
 var Http = class {
   transport;
   cacheDir;
@@ -142,6 +192,8 @@ var Http = class {
   recordDir;
   userAgent;
   maxStaleMs;
+  memoryCache;
+  inFlight = /* @__PURE__ */ new Map();
   constructor(opts = {}) {
     this.transport = opts.transport ?? fetchTransport;
     this.cacheDir = opts.cacheDir === void 0 ? defaultCacheDir() : opts.cacheDir;
@@ -150,10 +202,14 @@ var Http = class {
     this.userAgent = opts.userAgent ?? "lurecheck";
     const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs = opts.maxStaleMs !== void 0 ? opts.maxStaleMs : Number.isFinite(envMaxStale) && envMaxStale >= 0 ? envMaxStale : DEFAULT_MAX_STALE_MS;
+    const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
+    const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
+    this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
   }
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation or coalesced in-flight
+   * hit counts as not from the network.
    * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
    * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
@@ -162,21 +218,38 @@ var Http = class {
     const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
-      if (!existsSync(file)) {
-        return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
+      try {
+        const entry = JSON.parse(await readFile(file, "utf8"));
+        return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
+      } catch (err) {
+        if (err?.code === "ENOENT") {
+          return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
+        }
+        throw err;
       }
-      const entry2 = JSON.parse(readFileSync(file, "utf8"));
-      return { response: { status: entry2.status, headers: entry2.headers, body: entry2.body }, fromNetwork: false };
     }
-    const cached = this.readCache(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed);
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
-    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+    const memCached = this.memoryCache.get(cacheKey);
+    if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      return { response: memCached, fromNetwork: false, stale: false, fetchedAt: memCached.fetchedAt };
+    }
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+    }
+    const cached = memCached ?? await this.readCache(cacheKey);
+    if (ttl > 0 && cached && !memCached && Date.now() - cached.fetchedAt < ttl) {
+      this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
+    const checkNow = Date.now();
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && checkNow - cached.fetchedAt <= maxStaleMs;
     if (opts?.beforeNetwork) {
       try {
         await opts.beforeNetwork();
@@ -189,6 +262,73 @@ var Http = class {
     }
     const reqHeaders = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
+    if (ttlMs > 0) {
+      const existing = this.inFlight.get(cacheKey);
+      if (existing) {
+        return this.awaitInFlight(cacheKey, existing, signal, false);
+      }
+      const controller = new AbortController();
+      if (signal?.aborted) {
+        controller.abort(signal.reason);
+      }
+      const entry = {
+        promise: void 0,
+        controller,
+        waiters: 0,
+        settled: false
+      };
+      entry.promise = this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, controller.signal, opts).finally(() => {
+        entry.settled = true;
+        if (this.inFlight.get(cacheKey) === entry) {
+          this.inFlight.delete(cacheKey);
+        }
+      });
+      entry.promise.catch(() => {
+      });
+      if (!signal?.aborted) {
+        this.inFlight.set(cacheKey, entry);
+      }
+      return this.awaitInFlight(cacheKey, entry, signal, true);
+    }
+    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts);
+  }
+  awaitInFlight(cacheKey, entry, signal, isLeader) {
+    if (signal?.aborted) {
+      return Promise.reject(abortError(signal));
+    }
+    entry.waiters++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        entry.waiters--;
+        if (entry.waiters === 0 && !entry.settled) {
+          if (this.inFlight.get(cacheKey) === entry) {
+            this.inFlight.delete(cacheKey);
+          }
+          entry.controller.abort(signal?.reason);
+        }
+        reject(abortError(signal));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (res) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve(isLeader ? res : { ...res, fromNetwork: false });
+        },
+        (err) => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        }
+      );
+    });
+  }
+  async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
       res = await this.transport(url, reqHeaders, signal);
@@ -200,7 +340,9 @@ var Http = class {
     }
     if (res.status === 304 && cached) {
       const refreshedAt = Date.now();
-      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      const refreshed = { ...cached, fetchedAt: refreshedAt };
+      this.memoryCache.set(cacheKey, refreshed);
+      await this.writeCache(cacheKey, refreshed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
     if (staleEligible && cached && isStaleFallbackStatus(res)) {
@@ -209,37 +351,40 @@ var Http = class {
     }
     const fetchedAt = Date.now();
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
-    if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
+    if (res.status === 200 || res.status === 404) {
+      this.memoryCache.set(cacheKey, entry);
+      await this.writeCache(cacheKey, entry);
+    }
     if (this.recordDir) {
-      mkdirSync(this.recordDir, { recursive: true });
-      writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
+      await mkdir(this.recordDir, { recursive: true });
+      await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
-  readCache(url, accept, authed) {
+  async readCache(cacheKey) {
     if (!this.cacheDir) return null;
-    const file = join(this.cacheDir, "http", `${cacheKeyFor(url, accept, authed)}.json`);
+    const file = join(this.cacheDir, "http", `${cacheKey}.json`);
     try {
-      return JSON.parse(readFileSync(file, "utf8"));
+      return JSON.parse(await readFile(file, "utf8"));
     } catch {
       return null;
     }
   }
-  writeCache(entry, authed) {
+  async writeCache(cacheKey, entry) {
     if (!this.cacheDir) return;
     let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `${cacheKeyFor(entry.url, entry.accept, authed)}.json`);
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(entry));
-      renameSync(tmp, file);
+      await writeFile(tmp, JSON.stringify(entry));
+      await rename(tmp, file);
       tmp = null;
     } catch {
       if (tmp) {
         try {
-          unlinkSync(tmp);
+          await unlink(tmp);
         } catch {
         }
       }
@@ -669,7 +814,7 @@ var GitHubClient = class _GitHubClient {
 };
 
 // src/sources/ioc.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync } from "fs";
 var IOC_SOURCES = [
   {
     id: "island-agentbaiting-2026-07",
@@ -708,7 +853,7 @@ var IocStore = class _IocStore {
     const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
     if (local) {
       try {
-        store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
         store.loaded.push("local");
       } catch {
         store.failed.push("local");
