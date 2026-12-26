@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-EM3ST6JR.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-EZUT4BEY.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-RHYNZYFI.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36645,7 +36645,12 @@ function compact(r) {
     npmPackage: r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
+    signals: r.evidence.map((e) => ({
+      id: e.ruleId,
+      severity: e.severity,
+      title: e.title.en,
+      detail: e.detail.en
+    })),
     trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
     ...r.failureReason ? { failureReason: r.failureReason } : {},
@@ -36694,7 +36699,11 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return {
+          content: [
+            { type: "text", text: "No GitHub repository or npm package found in this command." }
+          ]
+        };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {

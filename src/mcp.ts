@@ -16,7 +16,12 @@ function compact(r: CheckResult) {
     npmPackage: r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
+    signals: r.evidence.map((e) => ({
+      id: e.ruleId,
+      severity: e.severity,
+      title: e.title.en,
+      detail: e.detail.en,
+    })),
     trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
     ...(r.failureReason ? { failureReason: r.failureReason } : {}),
@@ -59,7 +64,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
         GUIDANCE,
       inputSchema: {
-        target: z.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+        target: z
+          .string()
+          .describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
       },
     },
     async ({ target }) => {
@@ -87,7 +94,11 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return {
+          content: [
+            { type: "text", text: "No GitHub repository or npm package found in this command." },
+          ],
+        };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {
@@ -108,14 +119,19 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         "checks each and orders them from most to least trustworthy. Use it before recommending one. " +
         GUIDANCE,
       inputSchema: {
-        targets: z.array(z.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        targets: z
+          .array(z.string())
+          .min(1)
+          .max(8)
+          .describe("Candidate repos: owner/repo, URLs or npm:<package>"),
       },
     },
     async ({ targets }) => {
       const results = await mapLimited(targets, 4, (t) => checker.check(t));
       results.sort(compareCandidates);
       const lines = results.map((r, i) => {
-        const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+        const hideScore =
+          r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags: string[] = [];
         if (r.stale || r.coverage.stale) flags.push("stale cache");

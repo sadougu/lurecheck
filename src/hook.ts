@@ -39,7 +39,10 @@ export function hookTargets(input: HookInput): { targets: Target[]; mode: "gate"
   const cmd = rawCommandOf(input);
   if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) return { targets: [], mode: "gate" };
   const opts = { skipCommon: true, limit: 3 };
-  return { targets: Array.isArray(cmd) ? extractTargetsFromArgv(cmd, opts) : extractTargets(cmd, opts), mode: "gate" };
+  return {
+    targets: Array.isArray(cmd) ? extractTargetsFromArgv(cmd, opts) : extractTargets(cmd, opts),
+    mode: "gate",
+  };
 }
 
 function inspectTarget(r: CheckResult): string {
@@ -50,11 +53,7 @@ function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.CLAUDE_PLUGIN_ROOT?.trim());
 }
 
-function reasonText(
-  results: CheckResult[],
-  lang: Lang,
-  opts: { plugin?: boolean } = {},
-): string {
+function reasonText(results: CheckResult[], lang: Lang, opts: { plugin?: boolean } = {}): string {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
     const header = `${resultSubject(r)}: ${VERDICT_LABEL[r.verdict][lang]}`;
@@ -85,10 +84,19 @@ function overrideHint(lang: Lang): string {
 /** Pure decision logic, shared by the hook entry point and tests. */
 export function decideHook(
   results: CheckResult[],
-  opts: { agent: Agent; mode: "gate" | "context"; lang: Lang; highAction?: "deny" | "ask"; plugin?: boolean },
+  opts: {
+    agent: Agent;
+    mode: "gate" | "context";
+    lang: Lang;
+    highAction?: "deny" | "ask";
+    plugin?: boolean;
+  },
 ): string | null {
-  if (results.length === 0) return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
-  const worst = results.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w));
+  if (results.length === 0)
+    return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
+  const worst = results.reduce((w, r) =>
+    VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w,
+  );
   const v = worst.verdict;
   const lang = opts.lang;
   const isHigh = v === "high" || v === "known-malicious";
@@ -98,7 +106,9 @@ export function decideHook(
     if (!isHigh && !isReview) return null;
     const ctx = reasonText(results, lang, { plugin: opts.plugin });
     return opts.agent === "claude"
-      ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } })
+      ? JSON.stringify({
+          hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx },
+        })
       : null;
   }
 
@@ -112,12 +122,24 @@ export function decideHook(
     }
     if (opts.agent === "codex") {
       // Codex hooks only support deny; a review result is left to Codex's own approval flow.
-      return isHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
+      return isHigh
+        ? JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          })
+        : null;
     }
     // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
     return JSON.stringify({
       ...(userHint ? { systemMessage: userHint } : {}),
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: action,
+        permissionDecisionReason: reason,
+      },
     });
   }
 
@@ -127,7 +149,9 @@ export function decideHook(
       lang === "zh"
         ? `[lurecheck] 未能完整检查 ${subject}（${VERDICT_LABEL.incomplete.zh}）。如果来源不熟悉，请先让用户确认。`
         : `[lurecheck] Could not fully check ${subject} (${VERDICT_LABEL.incomplete.en}). If the source is unfamiliar, ask the user before installing.`;
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } });
+    return JSON.stringify({
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note },
+    });
   }
   return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
 }
@@ -161,13 +185,21 @@ function parsePositiveMs(raw: string | undefined, fallback: number): number {
 
 export async function runHookOnInput(
   input: HookInput,
-  opts: { agent?: Agent; checker?: Checker; lang?: Lang; timeoutMs?: number; plugin?: boolean } = {},
+  opts: {
+    agent?: Agent;
+    checker?: Checker;
+    lang?: Lang;
+    timeoutMs?: number;
+    plugin?: boolean;
+  } = {},
 ): Promise<HookDecision> {
-  const agent: Agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
+  const agent: Agent =
+    opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
   const { targets, mode } = hookTargets(input);
-  if (targets.length === 0) return { stdout: decideHook([], { agent, mode, lang, plugin }), results: [] };
+  if (targets.length === 0)
+    return { stdout: decideHook([], { agent, mode, lang, plugin }), results: [] };
 
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
   const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15000);

@@ -29,13 +29,29 @@ describe("compareCandidates", () => {
       repo: "github/github-mcp-server",
       score: 0,
       trust: [
-        { ruleId: "VERIFIED_ORGANIZATION", severity: "trust", weight: -40, title: { en: "", zh: "" }, detail: { en: "", zh: "" } },
-        { ruleId: "ESTABLISHED_OWNER", severity: "trust", weight: -15, title: { en: "", zh: "" }, detail: { en: "", zh: "" } },
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "", zh: "" },
+          detail: { en: "", zh: "" },
+        },
+        {
+          ruleId: "ESTABLISHED_OWNER",
+          severity: "trust",
+          weight: -15,
+          title: { en: "", zh: "" },
+          detail: { en: "", zh: "" },
+        },
       ],
     });
     const lure = makeResult({ repo: "evil/some-mcp", verdict: "high", score: 100 });
     const ordered = [lure, unknown, official].sort(compareCandidates);
-    expect(ordered.map((r) => r.repo)).toEqual(["github/github-mcp-server", "newuser/some-mcp", "evil/some-mcp"]);
+    expect(ordered.map((r) => r.repo)).toEqual([
+      "github/github-mcp-server",
+      "newuser/some-mcp",
+      "evil/some-mcp",
+    ]);
   });
 });
 
@@ -51,7 +67,9 @@ describe("registries", () => {
             versions: {
               "1.0.0": {
                 repository: "github:acme/pkg-a#main",
-                dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
+                dist: {
+                  attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } },
+                },
               },
             },
           }),
@@ -97,7 +115,11 @@ describe("registries", () => {
           body: JSON.stringify({
             version: "2.3.4",
             repository: { url: "https://github.com/acme/fast-pkg.git" },
-            dist: { attestations: { url: "https://registry.npmjs.org/-/npm/v1/attestations/fast-pkg@2.3.4" } },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/fast-pkg@2.3.4",
+              },
+            },
           }),
         };
       }
@@ -162,7 +184,9 @@ describe("registries", () => {
             versions: {
               "1.2.0": {
                 bugs: { url: "https://github.com/acme/method-not-allowed/issues" },
-                dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
+                dist: {
+                  attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } },
+                },
               },
             },
           }),
@@ -220,7 +244,11 @@ describe("registries", () => {
       body: JSON.stringify(
         url.endsWith("/latest")
           ? { version: "1.0.0" }
-          : { repository: "github:acme/top-level", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": {} } },
+          : {
+              repository: "github:acme/top-level",
+              "dist-tags": { latest: "1.0.0" },
+              versions: { "1.0.0": {} },
+            },
       ),
     });
     expect(await lookupNpm(new Http({ transport, cacheDir: null }), "top-level")).toMatchObject({
@@ -235,8 +263,18 @@ describe("registries", () => {
       headers: {},
       body: JSON.stringify({
         servers: [
-          { server: { name: "com.acme/mcp", repository: { url: "https://github.com/acme/mcp-server.git" } } },
-          { server: { name: "io.github.other/mcp", repository: { url: "https://github.com/other/mcp-server" } } },
+          {
+            server: {
+              name: "com.acme/mcp",
+              repository: { url: "https://github.com/acme/mcp-server.git" },
+            },
+          },
+          {
+            server: {
+              name: "io.github.other/mcp",
+              repository: { url: "https://github.com/other/mcp-server" },
+            },
+          },
         ],
       }),
     });
@@ -287,23 +325,37 @@ describe("MCP server diagnostics", () => {
       }
       if (url.includes("/readme")) return { status: 200, headers: {}, body: "# good" };
       if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/git/trees/"))
+        return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
       if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
       if (url.includes("/users/acme")) {
-        return { status: 200, headers: {}, body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
+        };
       }
       if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
       return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
     };
 
-    const checker = new Checker({ transport, cacheDir: null, token: "revoked_tok", ioc: null, skipRegistry: true });
+    const checker = new Checker({
+      transport,
+      cacheDir: null,
+      token: "revoked_tok",
+      ioc: null,
+      skipRegistry: true,
+    });
     const server = createServer(checker);
     const client = new Client({ name: "test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
-      const checkRes = await client.callTool({ name: "check_repo", arguments: { target: "acme/good" } });
+      const checkRes = await client.callTool({
+        name: "check_repo",
+        arguments: { target: "acme/good" },
+      });
       const checkContent = checkRes.content as Array<{ type: string; text: string }>;
       expect(checkContent[0]?.text).toContain("HTTP 401");
       expect(JSON.parse(checkContent[1]!.text)).toMatchObject({

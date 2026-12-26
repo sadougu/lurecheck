@@ -3,7 +3,7 @@ import {
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-RHYNZYFI.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -103,7 +103,19 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "powershell",
   "pwsh"
 ]);
-var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
+var WRAPPERS = /* @__PURE__ */ new Set([
+  "sudo",
+  "env",
+  "time",
+  "nohup",
+  "command",
+  "exec",
+  "nice",
+  "doas",
+  "timeout",
+  "stdbuf",
+  "caffeinate"
+]);
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
 var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
@@ -142,8 +154,13 @@ var NON_FETCH_SUBCOMMANDS = {
     "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree"
   ),
   gh: /* @__PURE__ */ new Set([
-    ...words("issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"),
-    ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
+    ...words(
+      "issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"
+    ),
+    ...phrases(
+      "pr",
+      "create comment edit view list review close merge diff ready reopen status checks lock unlock"
+    ),
     ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
     ...phrases("release", "create view list edit delete upload delete-asset"),
     ...phrases("run", "view list watch rerun cancel delete")
@@ -154,10 +171,17 @@ var NON_FETCH_SUBCOMMANDS = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
-  uv: /* @__PURE__ */ new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
+  uv: /* @__PURE__ */ new Set([
+    ...words("tree version cache help self"),
+    ...phrases("pip", "list show freeze check tree uninstall")
+  ]),
   go: words("test vet fmt doc list version env clean help"),
-  cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
-  brew: words("info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"),
+  cargo: words(
+    "test publish build run check clippy doc fmt bench login search info tree update clean version help"
+  ),
+  brew: words(
+    "info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"
+  ),
   deno: words("fmt lint doc info task help")
 };
 var GLOBAL_VALUE_FLAGS = {
@@ -167,7 +191,9 @@ var GLOBAL_VALUE_FLAGS = {
   cargo: words("-C --config --color --manifest-path")
 };
 var AGENT_CLIS = /* @__PURE__ */ new Set(["claude", "codex", "gemini"]);
-var AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+var AGENT_INSTALL_SUBCOMMANDS = words(
+  "mcp plugin plugins extension extensions skill skills marketplace"
+);
 var CURL_DATA_FLAGS = words(
   "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out"
 );
@@ -247,7 +273,8 @@ function tokenize(command) {
         i++;
         continue;
       }
-      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&")) i++;
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&"))
+        i++;
       while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "	")) i++;
       let rq = null;
       while (i + 1 < command.length) {
@@ -310,7 +337,8 @@ function packageTarget(spec, out, opts) {
   }
   const name = stripVersion(spec).toLowerCase();
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+    return;
   out.push({ kind: "npm", name, raw: spec });
 }
 function runnerPackage(args) {
@@ -548,7 +576,8 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
+    if (sub[0])
+      packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
   }
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
@@ -586,7 +615,16 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     return;
   }
   if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
-    const mcpFlags = /* @__PURE__ */ new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
+    const mcpFlags = /* @__PURE__ */ new Set([
+      "-s",
+      "--scope",
+      "-t",
+      "--transport",
+      "-e",
+      "--env",
+      "-H",
+      "--header"
+    ]);
     const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
@@ -598,7 +636,8 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
         const cmdIdx = args.findIndex(
           (a, idx) => idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a)))
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1)
+          analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -655,7 +694,14 @@ var VERDICT_LABEL = {
   "not-found": { en: "NOT FOUND", zh: "\u627E\u4E0D\u5230\u8BE5\u4ED3\u5E93\u6216\u5305" },
   error: { en: "ERROR", zh: "\u51FA\u9519" }
 };
-var COLORS = { red: "\x1B[31m", yellow: "\x1B[33m", green: "\x1B[32m", dim: "\x1B[2m", bold: "\x1B[1m", reset: "\x1B[0m" };
+var COLORS = {
+  red: "\x1B[31m",
+  yellow: "\x1B[33m",
+  green: "\x1B[32m",
+  dim: "\x1B[2m",
+  bold: "\x1B[1m",
+  reset: "\x1B[0m"
+};
 function painter(enabled) {
   return (color, s) => enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
 }
@@ -717,7 +763,10 @@ function formatResult(r, lang, color = false) {
   if (r.verdict !== "not-found" && r.verdict !== "error") {
     const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
     lines.push(
-      paint("dim", lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`)
+      paint(
+        "dim",
+        lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`
+      )
     );
   }
   const isStale = Boolean(r.stale || r.coverage.stale);

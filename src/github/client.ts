@@ -80,12 +80,20 @@ export class GitHubClient {
   private readonly waitOnSearchLimit: boolean;
   private readonly state: PoolState;
 
-  constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; token: string | null; state: PoolState; signal?: AbortSignal }) {
+  constructor(
+    opts: GitHubClientOptions = {},
+    shared?: { http: Http; token: string | null; state: PoolState; signal?: AbortSignal },
+  ) {
     this.http = shared?.http ?? new Http(opts);
-    this.token = shared ? shared.token : (opts.token === undefined ? discoverToken() : opts.token);
+    this.token = shared ? shared.token : opts.token === undefined ? discoverToken() : opts.token;
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
-    this.state = shared?.state ?? { limited: new Set(), remainingBy: {}, resetBy: {}, tokenInvalid: false };
+    this.state = shared?.state ?? {
+      limited: new Set(),
+      remainingBy: {},
+      resetBy: {},
+      tokenInvalid: false,
+    };
     this.signal = shared?.signal;
   }
 
@@ -142,12 +150,19 @@ export class GitHubClient {
 
   private recordStale(fetchedAt?: number): void {
     this.stale = true;
-    if (fetchedAt !== undefined && (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)) {
+    if (
+      fetchedAt !== undefined &&
+      (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)
+    ) {
       this.staleFetchedAt = fetchedAt;
     }
   }
 
-  private recordResponseHeaders(response: HttpResponse, pool: "core" | "search", countCall: boolean): "core" | "search" {
+  private recordResponseHeaders(
+    response: HttpResponse,
+    pool: "core" | "search",
+    countCall: boolean,
+  ): "core" | "search" {
     if (countCall) this.calls++;
     const reported = response.headers["x-ratelimit-resource"];
     const resource = reported === "core" || reported === "search" ? reported : pool;
@@ -184,7 +199,11 @@ export class GitHubClient {
    * GET an api.github.com path. Checks fresh disk cache before quota/budget gates.
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
-  async get(path: string, accept = "application/vnd.github+json", allowRetry = true): Promise<{ status: number; body: string } | null> {
+  async get(
+    path: string,
+    accept = "application/vnd.github+json",
+    allowRetry = true,
+  ): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
     const token = this.activeToken();
@@ -198,7 +217,13 @@ export class GitHubClient {
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
             const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
-            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 70_000) {
+            if (
+              pool === "search" &&
+              this.waitOnSearchLimit &&
+              allowRetry &&
+              resetMs > 0 &&
+              resetMs < 70_000
+            ) {
               await sleep(resetMs + 1500, this.signal);
               this.state.limited.delete(pool);
             } else if (resetMs <= 0 && this.state.resetBy[pool]) {
@@ -252,7 +277,11 @@ export class GitHubClient {
     if (response.status === 404 || response.status === 409) return null;
     if (response.status === 599) throw new Error(response.body);
     if (response.status >= 500 && response.status < 600) {
-      throw new HttpStatusError(response.status, "server-error", `GitHub API ${response.status} for ${path}`);
+      throw new HttpStatusError(
+        response.status,
+        "server-error",
+        `GitHub API ${response.status} for ${path}`,
+      );
     }
     if (response.status >= 400) throw new Error(`GitHub API ${response.status} for ${path}`);
     return { status: response.status, body: response.body };

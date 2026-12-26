@@ -18,7 +18,15 @@ function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult 
     evidence:
       verdict === "no-lure-signals"
         ? []
-        : [{ ruleId: "README_ARCHIVE_LURE", severity: "critical", weight: 100, title: { en: "Lure", zh: "诱饵" }, detail: { en: "zip", zh: "zip" } }],
+        : [
+            {
+              ruleId: "README_ARCHIVE_LURE",
+              severity: "critical",
+              weight: 100,
+              title: { en: "Lure", zh: "诱饵" },
+              detail: { en: "zip", zh: "zip" },
+            },
+          ],
     trust: [],
     coverage: { complete: true, missing: [] },
     apiCalls: 8,
@@ -33,7 +41,10 @@ function spoofedNpmResult(verdict: Verdict = "high"): CheckResult {
       ruleId: "NPM_REPOSITORY_MISMATCH",
       severity: "signal",
       weight: 60,
-      title: { en: "npm package claims an unverified GitHub repo", zh: "npm 包声称的 GitHub 仓库未得到证实" },
+      title: {
+        en: "npm package claims an unverified GitHub repo",
+        zh: "npm 包声称的 GitHub 仓库未得到证实",
+      },
       detail: {
         en: "evil-mcp claims github/github-mcp-server without npm provenance.",
         zh: "evil-mcp 声称来自 github/github-mcp-server 但缺少 npm provenance。",
@@ -85,8 +96,13 @@ describe("decideHook", () => {
   });
 
   it("asks on review and can downgrade deny to ask", () => {
-    expect(parse(decideHook([result("review")], base)).hookSpecificOutput.permissionDecision).toBe("ask");
-    expect(parse(decideHook([result("high")], { ...base, highAction: "ask" })).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(parse(decideHook([result("review")], base)).hookSpecificOutput.permissionDecision).toBe(
+      "ask",
+    );
+    expect(
+      parse(decideHook([result("high")], { ...base, highAction: "ask" })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("ask");
   });
 
   it("stays silent when nothing is wrong or the repo does not exist", () => {
@@ -102,10 +118,15 @@ describe("decideHook", () => {
   });
 
   it("uses Cursor's format and Codex's deny-only model", () => {
-    expect(parse(decideHook([result("review")], { ...base, agent: "cursor" })).permission).toBe("ask");
+    expect(parse(decideHook([result("review")], { ...base, agent: "cursor" })).permission).toBe(
+      "ask",
+    );
     expect(parse(decideHook([], { ...base, agent: "cursor" })).permission).toBe("allow");
     expect(decideHook([result("review")], { ...base, agent: "codex" })).toBeNull();
-    expect(parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(
+      parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("deny");
   });
 
   it("writes the reason in Chinese when asked", () => {
@@ -118,23 +139,38 @@ describe("decideHook", () => {
     expect(oneLineReason(spoofed, "en")).toContain("evil-mcp → github/github-mcp-server");
     expect(oneLineReason(spoofed, "zh")).toContain("evil-mcp → github/github-mcp-server");
 
-    const denyEn = parse(decideHook([spoofed], base)).hookSpecificOutput.permissionDecisionReason as string;
+    const denyEn = parse(decideHook([spoofed], base)).hookSpecificOutput
+      .permissionDecisionReason as string;
     expect(denyEn).toContain("evil-mcp → github/github-mcp-server: HIGH RISK — do not install");
     expect(denyEn).toContain("Details: lurecheck check npm:evil-mcp");
     expect(denyEn).not.toContain("lurecheck check github/github-mcp-server");
 
-    const denyZh = parse(decideHook([spoofed], { ...base, lang: "zh" })).hookSpecificOutput.permissionDecisionReason as string;
+    const denyZh = parse(decideHook([spoofed], { ...base, lang: "zh" })).hookSpecificOutput
+      .permissionDecisionReason as string;
     expect(denyZh).toContain("evil-mcp → github/github-mcp-server: 高风险 —— 不要安装");
     expect(denyZh).toContain("详情：lurecheck check npm:evil-mcp");
 
-    const incompleteWithRepo = result("incomplete", { target: "evil-mcp", repo: "github/github-mcp-server", npmPackage: "evil-mcp", evidence: [] });
-    const noteEn = parse(decideHook([incompleteWithRepo], base)).hookSpecificOutput.additionalContext as string;
+    const incompleteWithRepo = result("incomplete", {
+      target: "evil-mcp",
+      repo: "github/github-mcp-server",
+      npmPackage: "evil-mcp",
+      evidence: [],
+    });
+    const noteEn = parse(decideHook([incompleteWithRepo], base)).hookSpecificOutput
+      .additionalContext as string;
     expect(noteEn).toContain("evil-mcp → github/github-mcp-server");
-    const noteZh = parse(decideHook([incompleteWithRepo], { ...base, lang: "zh" })).hookSpecificOutput.additionalContext as string;
+    const noteZh = parse(decideHook([incompleteWithRepo], { ...base, lang: "zh" }))
+      .hookSpecificOutput.additionalContext as string;
     expect(noteZh).toContain("evil-mcp → github/github-mcp-server");
 
-    const incompleteNoRepo = result("incomplete", { target: "evil-mcp", repo: null, npmPackage: "evil-mcp", evidence: [] });
-    const noteNoRepo = parse(decideHook([incompleteNoRepo], base)).hookSpecificOutput.additionalContext as string;
+    const incompleteNoRepo = result("incomplete", {
+      target: "evil-mcp",
+      repo: null,
+      npmPackage: "evil-mcp",
+      evidence: [],
+    });
+    const noteNoRepo = parse(decideHook([incompleteNoRepo], base)).hookSpecificOutput
+      .additionalContext as string;
     expect(noteNoRepo).toContain("Could not fully check evil-mcp (");
   });
 
@@ -143,9 +179,12 @@ describe("decideHook", () => {
     const titlesEn = spoofed.evidence.slice(0, 3).map((e) => e.title.en);
     const fourthEn = spoofed.evidence[3]!.title.en;
 
-    const denyMsg = parse(decideHook([spoofed], base)).hookSpecificOutput.permissionDecisionReason as string;
-    const askMsg = parse(decideHook([spoofedNpmResult("review")], base)).hookSpecificOutput.permissionDecisionReason as string;
-    const ctxMsg = parse(decideHook([spoofed], { ...base, mode: "context" })).hookSpecificOutput.additionalContext as string;
+    const denyMsg = parse(decideHook([spoofed], base)).hookSpecificOutput
+      .permissionDecisionReason as string;
+    const askMsg = parse(decideHook([spoofedNpmResult("review")], base)).hookSpecificOutput
+      .permissionDecisionReason as string;
+    const ctxMsg = parse(decideHook([spoofed], { ...base, mode: "context" })).hookSpecificOutput
+      .additionalContext as string;
 
     for (const msg of [denyMsg, askMsg, ctxMsg]) {
       for (const title of titlesEn) {
@@ -154,7 +193,8 @@ describe("decideHook", () => {
       expect(msg).not.toContain(fourthEn);
     }
 
-    const denyZh = parse(decideHook([spoofed], { ...base, lang: "zh" })).hookSpecificOutput.permissionDecisionReason as string;
+    const denyZh = parse(decideHook([spoofed], { ...base, lang: "zh" })).hookSpecificOutput
+      .permissionDecisionReason as string;
     for (const e of spoofed.evidence.slice(0, 3)) {
       expect(countOccurrences(denyZh, e.title.zh)).toBe(1);
       expect(denyZh).toContain(`- ${e.title.zh}: ${e.detail.zh}`);
@@ -164,24 +204,31 @@ describe("decideHook", () => {
   it("adapts inspection hints for plugin vs CLI execution and avoids bare lurecheck check in plugin mode", () => {
     const spoofed = spoofedNpmResult("high");
 
-    const pluginEn = parse(decideHook([spoofed], { ...base, plugin: true })).hookSpecificOutput.permissionDecisionReason as string;
+    const pluginEn = parse(decideHook([spoofed], { ...base, plugin: true })).hookSpecificOutput
+      .permissionDecisionReason as string;
     expect(pluginEn).toContain("check_repo");
     expect(pluginEn).toContain("npx lurecheck check npm:evil-mcp");
     expect(pluginEn).not.toMatch(/(?<!npx )lurecheck check/);
 
-    const pluginZh = parse(decideHook([spoofed], { ...base, lang: "zh", plugin: true })).hookSpecificOutput.permissionDecisionReason as string;
+    const pluginZh = parse(decideHook([spoofed], { ...base, lang: "zh", plugin: true }))
+      .hookSpecificOutput.permissionDecisionReason as string;
     expect(pluginZh).toContain("check_repo");
     expect(pluginZh).toContain("npx lurecheck check npm:evil-mcp");
     expect(pluginZh).not.toMatch(/(?<!npx )lurecheck check/);
 
-    const cliEn = parse(decideHook([spoofed], { ...base, plugin: false })).hookSpecificOutput.permissionDecisionReason as string;
+    const cliEn = parse(decideHook([spoofed], { ...base, plugin: false })).hookSpecificOutput
+      .permissionDecisionReason as string;
     expect(cliEn).toContain("Details: lurecheck check npm:evil-mcp");
     expect(cliEn).not.toContain("npx lurecheck check");
 
-    const hooksJson = JSON.parse(readFileSync(join(import.meta.dirname, "..", "plugin", "hooks", "hooks.json"), "utf8")) as {
+    const hooksJson = JSON.parse(
+      readFileSync(join(import.meta.dirname, "..", "plugin", "hooks", "hooks.json"), "utf8"),
+    ) as {
       hooks: { PreToolUse: { hooks: { command: string }[] }[] };
     };
-    const commands = hooksJson.hooks.PreToolUse.flatMap((entry) => entry.hooks.map((h) => h.command));
+    const commands = hooksJson.hooks.PreToolUse.flatMap((entry) =>
+      entry.hooks.map((h) => h.command),
+    );
     expect(commands.length).toBeGreaterThan(0);
     for (const cmd of commands) {
       expect(cmd).toContain("hook --plugin");
@@ -202,13 +249,17 @@ describe("decideHook", () => {
         expect(cursor.userMessage).toContain(`${HINT}=ask`);
         expect(cursor.agentMessage).not.toContain(HINT);
 
-        expect(decideHook([result(verdict)], { ...base, lang, agent: "codex" })).not.toContain(HINT);
+        expect(decideHook([result(verdict)], { ...base, lang, agent: "codex" })).not.toContain(
+          HINT,
+        );
       }
       // Nothing to relax when the command is not hard-blocked.
       for (const agent of ["claude", "cursor", "codex"] as const) {
         expect(decideHook([result("review")], { ...base, lang, agent }) ?? "").not.toContain(HINT);
       }
-      expect(decideHook([result("high")], { ...base, lang, highAction: "ask" })).not.toContain(HINT);
+      expect(decideHook([result("high")], { ...base, lang, highAction: "ask" })).not.toContain(
+        HINT,
+      );
       expect(decideHook([result("high")], { ...base, lang, mode: "context" })).not.toContain(HINT);
     }
   });
@@ -216,42 +267,106 @@ describe("decideHook", () => {
 
 describe("hookTargets", () => {
   it("reads Claude Code Bash input", () => {
-    const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/b" } });
+    const { targets, mode } = hookTargets({
+      tool_name: "Bash",
+      tool_input: { command: "git clone https://github.com/a/b" },
+    });
     expect(mode).toBe("gate");
     expect(targets).toHaveLength(1);
   });
 
   it("reads Codex array commands (including bash -lc) and Cursor top-level commands", () => {
-    expect(hookTargets({ tool_name: "Bash", tool_input: { command: ["git", "clone", "https://github.com/a/b"] } }).targets).toHaveLength(1);
-    expect(hookTargets({ tool_name: "Bash", tool_input: { command: ["bash", "-lc", "git clone https://github.com/a/b"] } }).targets).toHaveLength(1);
-    expect(hookTargets({ hook_event_name: "beforeShellExecution", command: "gh repo clone a/b" }).targets).toHaveLength(1);
+    expect(
+      hookTargets({
+        tool_name: "Bash",
+        tool_input: { command: ["git", "clone", "https://github.com/a/b"] },
+      }).targets,
+    ).toHaveLength(1);
+    expect(
+      hookTargets({
+        tool_name: "Bash",
+        tool_input: { command: ["bash", "-lc", "git clone https://github.com/a/b"] },
+      }).targets,
+    ).toHaveLength(1);
+    expect(
+      hookTargets({ hook_event_name: "beforeShellExecution", command: "gh repo clone a/b" })
+        .targets,
+    ).toHaveLength(1);
   });
 
   it("treats WebFetch of a repo page as context only, and ignores other URLs", () => {
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode).toBe("context");
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://example.com/github.com/a/b" } }).targets).toHaveLength(0);
+    expect(
+      hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com/a/b" } }).mode,
+    ).toBe("context");
+    expect(
+      hookTargets({
+        tool_name: "WebFetch",
+        tool_input: { url: "https://example.com/github.com/a/b" },
+      }).targets,
+    ).toHaveLength(0);
   });
 
   it("canonicalizes non-canonical GitHub URLs in WebFetch and rejects non-repo GitHub hosts", () => {
-    const portRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com:443/test-lure/blocked-repo" } });
+    const portRes = hookTargets({
+      tool_name: "WebFetch",
+      tool_input: { url: "https://github.com:443/test-lure/blocked-repo" },
+    });
     expect(portRes.mode).toBe("context");
     expect(portRes.targets).toEqual([
-      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com:443/test-lure/blocked-repo" },
+      {
+        kind: "github",
+        ref: { owner: "test-lure", repo: "blocked-repo" },
+        raw: "https://github.com:443/test-lure/blocked-repo",
+      },
     ]);
 
-    const dotRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://github.com./test-lure/blocked-repo" } });
+    const dotRes = hookTargets({
+      tool_name: "WebFetch",
+      tool_input: { url: "https://github.com./test-lure/blocked-repo" },
+    });
     expect(dotRes.mode).toBe("context");
     expect(dotRes.targets).toEqual([
-      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com./test-lure/blocked-repo" },
+      {
+        kind: "github",
+        ref: { owner: "test-lure", repo: "blocked-repo" },
+        raw: "https://github.com./test-lure/blocked-repo",
+      },
     ]);
 
-    const encodedRes = hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://user@www.github.com.:443//%74est-lure/blocked-repo" } });
-    expect(encodedRes.targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+    const encodedRes = hookTargets({
+      tool_name: "WebFetch",
+      tool_input: { url: "https://user@www.github.com.:443//%74est-lure/blocked-repo" },
+    });
+    expect(encodedRes.targets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
 
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://raw.githubusercontent.com/test-lure/blocked-repo/main/README.md" } }).targets).toHaveLength(0);
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://codeload.github.com/test-lure/blocked-repo/zip/main" } }).targets).toHaveLength(0);
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "https://api.github.com/repos/test-lure/blocked-repo" } }).targets).toHaveLength(0);
-    expect(hookTargets({ tool_name: "WebFetch", tool_input: { url: "ssh://git@github.com:22/test-lure/blocked-repo" } }).targets).toHaveLength(0);
+    expect(
+      hookTargets({
+        tool_name: "WebFetch",
+        tool_input: {
+          url: "https://raw.githubusercontent.com/test-lure/blocked-repo/main/README.md",
+        },
+      }).targets,
+    ).toHaveLength(0);
+    expect(
+      hookTargets({
+        tool_name: "WebFetch",
+        tool_input: { url: "https://codeload.github.com/test-lure/blocked-repo/zip/main" },
+      }).targets,
+    ).toHaveLength(0);
+    expect(
+      hookTargets({
+        tool_name: "WebFetch",
+        tool_input: { url: "https://api.github.com/repos/test-lure/blocked-repo" },
+      }).targets,
+    ).toHaveLength(0);
+    expect(
+      hookTargets({
+        tool_name: "WebFetch",
+        tool_input: { url: "ssh://git@github.com:22/test-lure/blocked-repo" },
+      }).targets,
+    ).toHaveLength(0);
   });
 
   it("extracts real targets across hardened shell and npm invocation forms", () => {
@@ -275,7 +390,9 @@ describe("hookTargets", () => {
     for (const command of ghCases) {
       const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
       expect(mode).toBe("gate");
-      expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+      expect(targets).toMatchObject([
+        { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+      ]);
     }
   });
 });
@@ -325,15 +442,24 @@ describe("runHookOnInput", () => {
           };
         }
         if (rest === "/readme") {
-          return { status: 200, headers: {}, body: "Download https://raw.githubusercontent.com/a/evil/main/app.zip https://raw.githubusercontent.com/a/evil/main/app.zip" };
+          return {
+            status: 200,
+            headers: {},
+            body: "Download https://raw.githubusercontent.com/a/evil/main/app.zip https://raw.githubusercontent.com/a/evil/main/app.zip",
+          };
         }
         if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
-        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/git/trees"))
+          return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
         if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
         if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
       }
       if (url.includes("/users/")) {
-        return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
+        };
       }
       if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
       return { status: 404, headers: {}, body: "{}" };
@@ -405,12 +531,17 @@ describe("runHookOnInput", () => {
           return { status: 200, headers: {}, body };
         }
         if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
-        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/git/trees"))
+          return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
         if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
         if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
       }
       if (url.includes("/users/")) {
-        return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
+        };
       }
       if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
       return { status: 404, headers: {}, body: "{}" };
@@ -419,7 +550,10 @@ describe("runHookOnInput", () => {
     const decision = await runHookOnInput(
       {
         tool_name: "Bash",
-        tool_input: { command: "git clone https://github.com/a/good1 && git clone https://github.com/a/good2 && git clone https://github.com/a/evil" },
+        tool_input: {
+          command:
+            "git clone https://github.com/a/good1 && git clone https://github.com/a/good2 && git clone https://github.com/a/evil",
+        },
       },
       { checker, lang: "en" },
     );
@@ -443,7 +577,10 @@ describe("runHookOnInput", () => {
       `curl -d '{"repo":"https://github.com/evil/lure"}' https://example.com/hook`,
     ];
     for (const command of commands) {
-      const decision = await runHookOnInput({ tool_name: "Bash", tool_input: { command } }, { checker, lang: "en" });
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, lang: "en" },
+      );
       expect(decision).toEqual({ stdout: null, results: [] });
     }
     expect(calls).toBe(0);
@@ -453,7 +590,8 @@ describe("runHookOnInput", () => {
     const transport: Transport = async (url): Promise<HttpResponse> => {
       if (url.startsWith("https://registry.npmjs.org/")) {
         const pkg = decodeURIComponent(url.slice("https://registry.npmjs.org/".length));
-        const repo = pkg === "unrelated-truncated-pkg" ? "verified-org/huge-repo" : "verified-org/demo-lib";
+        const repo =
+          pkg === "unrelated-truncated-pkg" ? "verified-org/huge-repo" : "verified-org/demo-lib";
         return {
           status: 200,
           headers: {},
@@ -491,14 +629,18 @@ describe("runHookOnInput", () => {
             }),
           };
         }
-        if (rest === "/readme") return { status: 200, headers: {}, body: `# ${repo}\nOfficial verified repository.` };
+        if (rest === "/readme")
+          return { status: 200, headers: {}, body: `# ${repo}\nOfficial verified repository.` };
         if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
         if (rest.startsWith("/git/trees")) {
           const truncated = repo === "huge-repo";
           return {
             status: 200,
             headers: {},
-            body: JSON.stringify({ truncated, tree: [{ path: "src/index.ts", type: "blob", size: 200 }] }),
+            body: JSON.stringify({
+              truncated,
+              tree: [{ path: "src/index.ts", type: "blob", size: 200 }],
+            }),
           };
         }
         if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
@@ -522,8 +664,18 @@ describe("runHookOnInput", () => {
       return { status: 404, headers: {}, body: "{}" };
     };
 
-    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
-    for (const pkg of ["@untrusted-scope/demo-lib", "@untrusted-scope/src", "unrelated-truncated-pkg"]) {
+    const checker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
+    for (const pkg of [
+      "@untrusted-scope/demo-lib",
+      "@untrusted-scope/src",
+      "unrelated-truncated-pkg",
+    ]) {
       const decision = await runHookOnInput(
         { tool_name: "Bash", tool_input: { command: `npx ${pkg}` } },
         { checker, agent: "cursor", lang: "en" },
@@ -531,7 +683,9 @@ describe("runHookOnInput", () => {
       expect(decision.results).toHaveLength(1);
       expect(decision.results[0]?.verdict).toBe("review");
       expect(decision.results[0]?.score).toBe(40);
-      expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+      expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain(
+        "NPM_REPOSITORY_MISMATCH",
+      );
       expect(parse(decision.stdout).permission).toBe("ask");
     }
   });
@@ -539,12 +693,29 @@ describe("runHookOnInput", () => {
 
 describe("targets and IOC lists", () => {
   it("parses the supported target forms", () => {
-    expect(parseTarget("owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
-    expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({ kind: "github", ref: { repo: "repo" } });
-    expect(parseTarget("https://codeload.github.com/owner/repo/zip/refs/heads/main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
-    expect(parseTarget("github:owner/repo#main")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
-    expect(parseTarget("gh:owner/repo")).toMatchObject({ kind: "github", ref: { owner: "owner", repo: "repo" } });
-    expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
+    expect(parseTarget("owner/repo")).toMatchObject({
+      kind: "github",
+      ref: { owner: "owner", repo: "repo" },
+    });
+    expect(parseTarget("https://github.com/owner/repo/tree/main/src")).toMatchObject({
+      kind: "github",
+      ref: { repo: "repo" },
+    });
+    expect(parseTarget("https://codeload.github.com/owner/repo/zip/refs/heads/main")).toMatchObject(
+      { kind: "github", ref: { owner: "owner", repo: "repo" } },
+    );
+    expect(parseTarget("github:owner/repo#main")).toMatchObject({
+      kind: "github",
+      ref: { owner: "owner", repo: "repo" },
+    });
+    expect(parseTarget("gh:owner/repo")).toMatchObject({
+      kind: "github",
+      ref: { owner: "owner", repo: "repo" },
+    });
+    expect(parseTarget("https://www.npmjs.com/package/@acme/mcp")).toMatchObject({
+      kind: "npm",
+      name: "@acme/mcp",
+    });
     expect(parseTarget("npm:@acme/mcp")).toMatchObject({ kind: "npm", name: "@acme/mcp" });
     expect(parseTarget("left-pad")).toMatchObject({ kind: "npm", name: "left-pad" });
     expect(parseTarget("https://github.com/settings/tokens")).toBeNull();
@@ -580,7 +751,9 @@ describe("targets and IOC lists", () => {
 
     expect(githubWebUrlRef("https://github.com:443/test-lure/blocked-repo")).toEqual(expected);
     expect(githubWebUrlRef("https://github.com./test-lure/blocked-repo")).toEqual(expected);
-    expect(githubWebUrlRef("https://raw.githubusercontent.com/test-lure/blocked-repo/main/x")).toBeNull();
+    expect(
+      githubWebUrlRef("https://raw.githubusercontent.com/test-lure/blocked-repo/main/x"),
+    ).toBeNull();
     expect(githubWebUrlRef("https://api.github.com/repos/test-lure/blocked-repo")).toBeNull();
     expect(githubWebUrlRef("git+https://github.com/test-lure/blocked-repo")).toBeNull();
 

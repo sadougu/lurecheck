@@ -15,10 +15,18 @@ export const VERDICT_LABEL: Record<Verdict, { en: string; zh: string }> = {
   error: { en: "ERROR", zh: "出错" },
 };
 
-const COLORS = { red: "\x1b[31m", yellow: "\x1b[33m", green: "\x1b[32m", dim: "\x1b[2m", bold: "\x1b[1m", reset: "\x1b[0m" };
+const COLORS = {
+  red: "\x1b[31m",
+  yellow: "\x1b[33m",
+  green: "\x1b[32m",
+  dim: "\x1b[2m",
+  bold: "\x1b[1m",
+  reset: "\x1b[0m",
+};
 
 function painter(enabled: boolean) {
-  return (color: keyof typeof COLORS, s: string) => (enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s);
+  return (color: keyof typeof COLORS, s: string) =>
+    enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
 }
 
 function verdictColor(v: Verdict): keyof typeof COLORS {
@@ -29,7 +37,12 @@ function verdictColor(v: Verdict): keyof typeof COLORS {
 }
 
 function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>): string[] {
-  const mark = e.severity === "critical" ? paint("red", "✖") : e.severity === "trust" ? paint("green", "✓") : paint("yellow", "!");
+  const mark =
+    e.severity === "critical"
+      ? paint("red", "✖")
+      : e.severity === "trust"
+        ? paint("green", "✓")
+        : paint("yellow", "!");
   return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
 }
 
@@ -45,7 +58,12 @@ export function oneLineReason(r: CheckResult, lang: Lang): string {
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
 
-function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenInvalidAlreadyShown = false): string | null {
+function failureHint(
+  reason: FailureReason,
+  lang: Lang,
+  resetAt?: string,
+  tokenInvalidAlreadyShown = false,
+): string | null {
   switch (reason) {
     case "rate-limit":
       if (resetAt) {
@@ -95,7 +113,8 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
-  const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  const hideScore =
+    r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
   if (r.error) lines.push(paint("dim", `  ${r.error}`));
   lines.push("");
@@ -109,10 +128,19 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
     const cov = r.coverage.complete
-      ? lang === "zh" ? "数据完整" : "complete"
-      : lang === "zh" ? `缺少：${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
+      ? lang === "zh"
+        ? "数据完整"
+        : "complete"
+      : lang === "zh"
+        ? `缺少：${r.coverage.missing.join(", ")}`
+        : `missing: ${r.coverage.missing.join(", ")}`;
     lines.push(
-      paint("dim", lang === "zh" ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次` : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`),
+      paint(
+        "dim",
+        lang === "zh"
+          ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次`
+          : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`,
+      ),
     );
   }
 
@@ -141,7 +169,9 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     );
   }
 
-  const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
+  const reason =
+    r.failureReason ??
+    (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
   const resetAt = r.resetAt ?? r.coverage.resetAt;
   if (reason) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);

@@ -1,4 +1,9 @@
-import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
+import {
+  HttpStatusError,
+  isRateLimitResponse,
+  type Http,
+  type HttpResponse,
+} from "../github/http.js";
 import { githubRefFromString, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
 
@@ -13,7 +18,8 @@ interface RegistryEntry {
 
 function registryError(registry: string, { status, ...rest }: HttpResponse): Error {
   const message = `${registry} HTTP ${status}`;
-  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
+  if (isRateLimitResponse({ status, ...rest }))
+    return new HttpStatusError(status, "rate-limit", message);
   if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
   return new Error(message);
 }
@@ -26,7 +32,12 @@ export async function lookupMcpRegistry(
   onStale?: (fetchedAt: number) => void,
 ): Promise<McpRegistryInfo> {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
+  const { response, stale, fetchedAt } = await http.get(
+    url,
+    { Accept: "application/json" },
+    DAY,
+    signal,
+  );
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status !== 200) throw registryError("MCP registry", response);
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
@@ -54,7 +65,8 @@ function parseRepoField(raw: string | { url?: string } | undefined): RepoRef | n
   const direct = githubRefFromString(repoUrl);
   if (direct) return direct;
   const clean = repoUrl.replace(/#.*$/, "");
-  if (/^(?:github|gh):/i.test(clean)) return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
+  if (/^(?:github|gh):/i.test(clean))
+    return githubRefFromString(`https://github.com/${clean.replace(/^(?:github|gh):/i, "")}`);
   if (/^[\w.-]+\/[\w.-]+$/.test(clean)) return githubRefFromString(`https://github.com/${clean}`);
   return null;
 }
@@ -82,7 +94,12 @@ export async function lookupNpm(
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
   const fetchMeta = async (suffix = "") => {
-    const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    const { response, stale, fetchedAt } = await http.get(
+      `https://registry.npmjs.org/${path}${suffix}`,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal,
+    );
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
     return response;
   };

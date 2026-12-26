@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FailureReason } from "../types.js";
@@ -12,7 +19,11 @@ export interface HttpResponse {
   body: string;
 }
 
-export type Transport = (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<HttpResponse>;
+export type Transport = (
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+) => Promise<HttpResponse>;
 
 export class RateLimitError extends Error {
   constructor(message = "GitHub API rate limit reached") {
@@ -63,7 +74,9 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
     const msg = typeof e.message === "string" ? e.message : "";
     const code = typeof e.code === "string" ? e.code : "";
     const causeCode =
-      e.cause && typeof e.cause === "object" && typeof (e.cause as { code?: unknown }).code === "string"
+      e.cause &&
+      typeof e.cause === "object" &&
+      typeof (e.cause as { code?: unknown }).code === "string"
         ? (e.cause as { code: string }).code
         : "";
 
@@ -91,7 +104,15 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
   return { reason: "network" };
 }
 
-const KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
+const KEPT_HEADERS = [
+  "etag",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "x-ratelimit-resource",
+  "retry-after",
+  "content-type",
+  "link",
+];
 
 function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -109,7 +130,11 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
 }
 
 export const fetchTransport: Transport = async (url, headers, signal) => {
-  const res = await fetch(url, { headers, signal: combinedSignal(10_000, signal), redirect: "follow" });
+  const res = await fetch(url, {
+    headers,
+    signal: combinedSignal(10_000, signal),
+    redirect: "follow",
+  });
   const out: Record<string, string> = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
@@ -195,7 +220,9 @@ export class Http {
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
-    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
+    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS
+      ? Number(process.env.LURECHECK_MAX_STALE_MS)
+      : Number.NaN;
     this.maxStaleMs =
       opts.maxStaleMs !== undefined
         ? opts.maxStaleMs
@@ -223,16 +250,24 @@ export class Http {
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       if (!existsSync(file)) {
-        return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
+        return {
+          response: { status: 599, headers: {}, body: `no fixture for ${url}` },
+          fromNetwork: false,
+        };
       }
       const entry = JSON.parse(readFileSync(file, "utf8")) as CacheEntry;
-      return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
+      return {
+        response: { status: entry.status, headers: entry.headers, body: entry.body },
+        fromNetwork: false,
+      };
     }
 
     const cached = this.readCache(url, accept, authed);
     // LURECHECK_CACHE_TTL_MS lets an evaluation re-score cached responses without touching the network.
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
-    const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
+    const envTtl = process.env.LURECHECK_CACHE_TTL_MS
+      ? Number(process.env.LURECHECK_CACHE_TTL_MS)
+      : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
     if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
@@ -240,7 +275,8 @@ export class Http {
     }
 
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible =
+      ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
 
     if (opts?.beforeNetwork) {
       try {
@@ -278,7 +314,14 @@ export class Http {
     }
 
     const fetchedAt = Date.now();
-    const entry: CacheEntry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
+    const entry: CacheEntry = {
+      url,
+      accept,
+      status: res.status,
+      headers: res.headers,
+      body: res.body,
+      fetchedAt,
+    };
     if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
     if (this.recordDir) {
       mkdirSync(this.recordDir, { recursive: true });

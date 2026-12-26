@@ -44,7 +44,9 @@ describe("recorded lures", () => {
   it("flags a FakeGit copy of claude-mem as high risk", async () => {
     const r = await replay("Aleksa1982/claude-mem");
     expect(r.verdict).toBe("high");
-    expect(ids(r)).toEqual(expect.arrayContaining(["README_ARCHIVE_LURE", "CLONED_HISTORY_IMPERSONATION"]));
+    expect(ids(r)).toEqual(
+      expect.arrayContaining(["README_ARCHIVE_LURE", "CLONED_HISTORY_IMPERSONATION"]),
+    );
     const clone = r.evidence.find((e) => e.ruleId === "CLONED_HISTORY_IMPERSONATION")!;
     expect(clone.data?.original).toBe("thedotmack/claude-mem");
     expect(r.coverage.complete).toBe(true);
@@ -53,7 +55,9 @@ describe("recorded lures", () => {
   it("flags a live FakeGit lure on heuristics alone (IOC list off)", async () => {
     const r = await replay("Stravinskyopticalglass907/papertrail");
     expect(r.verdict).toBe("high");
-    expect(ids(r)).toEqual(expect.arrayContaining(["README_ARCHIVE_LURE", "BYPASS_WARNINGS_COACHING"]));
+    expect(ids(r)).toEqual(
+      expect.arrayContaining(["README_ARCHIVE_LURE", "BYPASS_WARNINGS_COACHING"]),
+    );
     expect(ids(r)).not.toContain("AGENT_ARTIFACT_AS_BINARY");
   });
 
@@ -61,7 +65,9 @@ describe("recorded lures", () => {
     const r = await replay("pravinpote1985/serato-dj-pro-2026");
     expect(r.verdict).toBe("high");
     expect(r.evidence.some((e) => e.severity === "critical")).toBe(false);
-    expect(ids(r)).toEqual(expect.arrayContaining(["STAR_BURST_THEN_FLAT", "PIRACY_BAIT", "STARS_WITHOUT_ENGAGEMENT"]));
+    expect(ids(r)).toEqual(
+      expect.arrayContaining(["STAR_BURST_THEN_FLAT", "PIRACY_BAIT", "STARS_WITHOUT_ENGAGEMENT"]),
+    );
   });
 });
 

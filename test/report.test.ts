@@ -21,7 +21,10 @@ function ageCacheFiles(cacheDir: string, ageMs: number): number {
 }
 
 function makeRepoTransport(overrides?: {
-  onUrl?: (url: string, headers: Record<string, string>) => HttpResponse | Promise<HttpResponse> | null;
+  onUrl?: (
+    url: string,
+    headers: Record<string, string>,
+  ) => HttpResponse | Promise<HttpResponse> | null;
 }) {
   let networkCalls = 0;
   const transport: Transport = async (url, headers): Promise<HttpResponse> => {
@@ -57,7 +60,8 @@ function makeRepoTransport(overrides?: {
     }
     if (url.includes("/readme")) return { status: 200, headers: {}, body: "# demo" };
     if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
-    if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+    if (url.includes("/git/trees/"))
+      return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
     if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
     if (url.includes("/users/acme")) {
       return {
@@ -66,7 +70,8 @@ function makeRepoTransport(overrides?: {
         body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}',
       };
     }
-    if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
+    if (url.includes("/search/repositories"))
+      return { status: 200, headers: {}, body: '{"items":[]}' };
     return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
   };
   return {
@@ -88,7 +93,12 @@ describe("formatResult diagnostics and bilingual hints", () => {
     score: 0,
     evidence: [],
     trust: [],
-    coverage: { complete: false, missing: ["meta"], reason: "rate-limit", resetAt: "2026-12-25T21:00:00.000Z" },
+    coverage: {
+      complete: false,
+      missing: ["meta"],
+      reason: "rate-limit",
+      resetAt: "2026-12-25T21:00:00.000Z",
+    },
     failureReason: "rate-limit",
     resetAt: "2026-12-25T21:00:00.000Z",
     apiCalls: 1,
@@ -171,7 +181,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-e2e-"));
     try {
       const mock = makeRepoTransport();
-      const checker = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const checker = new Checker({
+        transport: mock.transport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
       const first = await checker.check("acme/demo");
       expect(first.verdict).toBe("no-lure-signals");
       expect(first.apiCalls).toBeGreaterThan(0);
@@ -191,7 +207,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         }
         throw new Error(`Unexpected network call for ${url}`);
       };
-      const limitedChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const limitedChecker = new Checker({
+        transport: limitTransport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
       const limited = await limitedChecker.check("other/limit");
       expect(limited.verdict).toBe("incomplete");
       expect(limited.failureReason).toBe("rate-limit");
@@ -205,7 +227,14 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       expect(cachedUnderLimit.stale).toBeUndefined();
 
       // And with budget: 0: zero network calls!
-      const zeroBudgetChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true, budget: 0 });
+      const zeroBudgetChecker = new Checker({
+        transport: limitTransport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+        budget: 0,
+      });
       const cachedZeroBudget = await zeroBudgetChecker.check("acme/demo");
       expect(cachedZeroBudget.verdict).toBe("no-lure-signals");
       expect(cachedZeroBudget.apiCalls).toBe(0);
@@ -220,7 +249,10 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         name: "403 rate-limit",
         transport: async () => ({
           status: 403,
-          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) },
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800),
+          },
           body: '{"message":"API rate limit exceeded"}',
         }),
       },
@@ -248,13 +280,25 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-"));
       try {
         const mock = makeRepoTransport();
-        const warm = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+        const warm = new Checker({
+          transport: mock.transport,
+          cacheDir: dir,
+          token: null,
+          ioc: null,
+          skipRegistry: true,
+        });
         expect((await warm.check("acme/demo")).verdict).toBe("no-lure-signals");
 
         // Age cache to 2 hours (expired past 15m TTL, within 24h maxStaleMs).
         ageCacheFiles(dir, 2 * 60 * 60 * 1000);
 
-        const checker = new Checker({ transport: sc.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+        const checker = new Checker({
+          transport: sc.transport,
+          cacheDir: dir,
+          token: null,
+          ioc: null,
+          skipRegistry: true,
+        });
         const r = await checker.check("acme/demo");
         // Expired data cannot clear a repository.
         expect(r.verdict, sc.name).toBe("incomplete");
@@ -277,9 +321,20 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       throw new TypeError("fetch failed");
     };
     const zip = "https://raw.githubusercontent.com/acme/demo/main/app.zip";
-    const cases: { readme?: string; missing?: boolean; warm: string; stale: string; hook: RegExp }[] = [
+    const cases: {
+      readme?: string;
+      missing?: boolean;
+      warm: string;
+      stale: string;
+      hook: RegExp;
+    }[] = [
       { warm: "no-lure-signals", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
-      { missing: true, warm: "not-found", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
+      {
+        missing: true,
+        warm: "not-found",
+        stale: "incomplete",
+        hook: /Could not fully check acme\/demo/,
+      },
       { readme: `${zip} ${zip}`, warm: "high", stale: "high", hook: /"permissionDecision":"deny"/ },
     ];
     for (const c of cases) {
@@ -288,15 +343,26 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         const mock = makeRepoTransport({
           onUrl: (url) => {
             if (c.missing) return { status: 404, headers: {}, body: "{}" };
-            return c.readme && url.includes("/readme") ? { status: 200, headers: {}, body: c.readme } : null;
+            return c.readme && url.includes("/readme")
+              ? { status: 200, headers: {}, body: c.readme }
+              : null;
           },
         });
         const opts = { cacheDir: dir, token: null, ioc: null, skipRegistry: true };
-        const input = { tool_name: "Bash", tool_input: { command: "git clone https://github.com/acme/demo" } };
-        const warm = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: mock.transport }), lang: "en" });
+        const input = {
+          tool_name: "Bash",
+          tool_input: { command: "git clone https://github.com/acme/demo" },
+        };
+        const warm = await runHookOnInput(input, {
+          checker: new Checker({ ...opts, transport: mock.transport }),
+          lang: "en",
+        });
         expect(warm.results[0]?.verdict).toBe(c.warm);
         ageCacheFiles(dir, 20 * 60 * 60 * 1000);
-        const stale = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: down }), lang: "en" });
+        const stale = await runHookOnInput(input, {
+          checker: new Checker({ ...opts, transport: down }),
+          lang: "en",
+        });
         expect(stale.results[0]).toMatchObject({ verdict: c.stale, stale: true });
         expect(stale.stdout).toMatch(c.hook);
       } finally {
@@ -315,7 +381,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
         return null;
       },
     });
-    const checker = new Checker({ transport: mock.transport, cacheDir: null, token: secretToken, ioc: null, skipRegistry: true });
+    const checker = new Checker({
+      transport: mock.transport,
+      cacheDir: null,
+      token: secretToken,
+      ioc: null,
+      skipRegistry: true,
+    });
     const r = await checker.check("acme/demo");
     expect(r.verdict).toBe("no-lure-signals");
     expect(r.tokenInvalid).toBe(true);
@@ -339,9 +411,18 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       const transport: Transport = async () => ({
         status,
         headers: {},
-        body: status === 403 ? '{"message":"Resource not accessible"}' : '{"message":"Repository access blocked"}',
+        body:
+          status === 403
+            ? '{"message":"Resource not accessible"}'
+            : '{"message":"Repository access blocked"}',
       });
-      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const checker = new Checker({
+        transport,
+        cacheDir: null,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
       const r = await checker.check("acme/restricted");
       expect(r.verdict).toBe("incomplete");
       expect(r.failureReason).toBe(expectedReason);
@@ -360,16 +441,32 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
   });
 
   it("includes private-repo hint on unauthenticated 404 and omits it when authenticated", async () => {
-    const transport: Transport = async () => ({ status: 404, headers: {}, body: '{"message":"Not Found"}' });
+    const transport: Transport = async () => ({
+      status: 404,
+      headers: {},
+      body: '{"message":"Not Found"}',
+    });
 
-    const anonChecker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const anonChecker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
     const rAnon = await anonChecker.check("acme/private-repo");
     expect(rAnon.verdict).toBe("not-found");
     expect(rAnon.unauthenticated).toBe(true);
     expect(formatResult(rAnon, "en")).toContain("private repositories");
     expect(formatResult(rAnon, "en")).not.toContain("Coverage: complete");
 
-    const authChecker = new Checker({ transport, cacheDir: null, token: "valid_tok", ioc: null, skipRegistry: true });
+    const authChecker = new Checker({
+      transport,
+      cacheDir: null,
+      token: "valid_tok",
+      ioc: null,
+      skipRegistry: true,
+    });
     const rAuth = await authChecker.check("acme/missing-repo");
     expect(rAuth.verdict).toBe("not-found");
     expect(rAuth.unauthenticated).toBeUndefined();
@@ -380,7 +477,13 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const failTransport: Transport = async () => {
       throw new TypeError("fetch failed");
     };
-    const failChecker = new Checker({ transport: failTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const failChecker = new Checker({
+      transport: failTransport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
     const rFail = await failChecker.check("npm:demo-pkg");
     expect(rFail.verdict).toBe("error");
     expect(rFail.failureReason).toBe("network");
@@ -397,7 +500,8 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     try {
       const repoMock = makeRepoTransport({
         onUrl: (url) => {
-          if (url === "https://registry.npmjs.org/demo/latest") return { status: 404, headers: {}, body: "{}" };
+          if (url === "https://registry.npmjs.org/demo/latest")
+            return { status: 404, headers: {}, body: "{}" };
           if (url === "https://registry.npmjs.org/demo") {
             return {
               status: 200,
@@ -411,13 +515,25 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
           return null;
         },
       });
-      const warm = new Checker({ transport: repoMock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const warm = new Checker({
+        transport: repoMock.transport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
       expect((await warm.check("npm:demo")).verdict).toBe("no-lure-signals");
 
       // Age cache to 7 hours (expired past npm 6h TTL and GitHub 15m TTL, within 24h maxStaleMs).
       ageCacheFiles(dir, 7 * 60 * 60 * 1000);
 
-      const offline = new Checker({ transport: failTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const offline = new Checker({
+        transport: failTransport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
       const rStale = await offline.check("npm:demo");
       expect(rStale.verdict).toBe("incomplete");
       expect(rStale.stale).toBe(true);

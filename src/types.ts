@@ -19,13 +19,7 @@ export interface Evidence {
 }
 
 export type Verdict =
-  | "known-malicious"
-  | "high"
-  | "review"
-  | "no-lure-signals"
-  | "incomplete"
-  | "not-found"
-  | "error";
+  "known-malicious" | "high" | "review" | "no-lure-signals" | "incomplete" | "not-found" | "error";
 
 export interface RepoRef {
   owner: string;
@@ -33,8 +27,7 @@ export interface RepoRef {
 }
 
 export type Target =
-  | { kind: "github"; ref: RepoRef; raw: string }
-  | { kind: "npm"; name: string; raw: string };
+  { kind: "github"; ref: RepoRef; raw: string } | { kind: "npm"; name: string; raw: string };
 
 export type FailureReason =
   | "rate-limit"

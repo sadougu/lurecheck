@@ -18,10 +18,13 @@ export function levenshtein(a: string, b: string): number {
 }
 
 // Deliberately narrow: lures stuff topics with generic words like "plugin", so those do not count.
-const AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
+const AGENT_WORDS =
+  /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
 
 /** True when the repo presents itself as an agent skill, MCP server or agent plugin. */
-export function looksLikeAgentArtifact(meta: Pick<RepoMeta, "name" | "description" | "topics">): boolean {
+export function looksLikeAgentArtifact(
+  meta: Pick<RepoMeta, "name" | "description" | "topics">,
+): boolean {
   const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
   return AGENT_WORDS.test(text);
 }
@@ -30,7 +33,11 @@ export function daysBetween(a: string | Date, b: string | Date): number {
   return (new Date(b).getTime() - new Date(a).getTime()) / 86_400_000;
 }
 
-export async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimited<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const concurrency = Math.min(Math.max(1, limit), items.length);

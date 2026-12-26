@@ -31,7 +31,14 @@ interface Flags {
 }
 
 function parseFlags(args: string[]): Flags {
-  const f: Flags = { json: false, lang: null, noIoc: false, help: false, unknown: [], positional: [] };
+  const f: Flags = {
+    json: false,
+    lang: null,
+    noIoc: false,
+    help: false,
+    unknown: [],
+    positional: [],
+  };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -72,16 +79,23 @@ async function cmdCheck(flags: Flags): Promise<number> {
     return 1;
   }
   const lang = detectLang(flags.lang);
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+  });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
 
   if (flags.json || !process.stdout.isTTY) {
-    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);
+    process.stdout.write(
+      `${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`,
+    );
   } else {
     const color = !process.env.NO_COLOR;
     process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}\n`);
   }
-  const worst = results.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w));
+  const worst = results.reduce((w, r) =>
+    VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w,
+  );
   return EXIT_CODES[worst.verdict];
 }
 
@@ -117,7 +131,9 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  console.log(
+    `IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`,
+  );
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
 }

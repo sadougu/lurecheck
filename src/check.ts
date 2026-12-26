@@ -6,7 +6,7 @@ import { lookupNpm } from "./sources/registries.js";
 import { runRules } from "./rules.js";
 import { decide } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, FailureReason, RepoData, Target } from "./types.js";
+import type { CheckResult, FailureReason, RepoData, RepoRef, Target } from "./types.js";
 
 function formatNpmError(pkgName: string, reason: FailureReason, status?: number): string {
   switch (reason) {
@@ -60,7 +60,8 @@ export class Checker {
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
     if (this.fixedIoc) return this.iocPromise!;
     const age = Date.now() - this.iocLoadedAt;
-    const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocFailedOnly && age > IOC_RETRY_MS));
+    const stale =
+      this.iocPromise && (age > IOC_REFRESH_MS || (this.iocFailedOnly && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
       this.iocFailedOnly = false;
@@ -87,19 +88,26 @@ export class Checker {
     const checkedAt = this.now().toISOString();
     const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
+      return {
+        ...base,
+        repo: null,
+        verdict: "error",
+        coverage: { complete: false, missing: [] },
+        error: `Not a GitHub repository or npm package: ${raw}`,
+      };
     }
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
     let npmStaleFetchedAt: number | null = null;
-    let ref;
+    let ref: RepoRef;
     if (target.kind === "npm") {
       try {
-        npmInfo = (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          npmStaleFetchedAt = ts;
-        })) ?? undefined;
+        npmInfo =
+          (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
+            npmStaleFetchedAt = ts;
+          })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
         return {
@@ -117,7 +125,8 @@ export class Checker {
           error: formatNpmError(target.name, reason, status),
         };
       }
-      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
+      const npmStaleIso =
+        npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
         return {
           ...base,
@@ -145,7 +154,8 @@ export class Checker {
             missing: ["repository"],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "The npm package does not name a GitHub repository, so its source cannot be checked.",
+          error:
+            "The npm package does not name a GitHub repository, so its source cannot be checked.",
         };
       }
       ref = npmInfo.repository;
@@ -163,7 +173,9 @@ export class Checker {
     if (npmStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
-      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      const oldest = Number.isFinite(existing)
+        ? Math.min(existing, npmStaleFetchedAt)
+        : npmStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 

@@ -60,7 +60,14 @@ describe("cli", () => {
       return true;
     });
 
-    const targets = ["org/repo-1", "org/repo-2", "org/repo-3", "org/repo-4", "org/repo-5", "org/repo-6"];
+    const targets = [
+      "org/repo-1",
+      "org/repo-2",
+      "org/repo-3",
+      "org/repo-4",
+      "org/repo-5",
+      "org/repo-6",
+    ];
     const delays = new Map<string, number>([
       ["org/repo-1", 70],
       ["org/repo-2", 20],

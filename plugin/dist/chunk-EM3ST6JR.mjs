@@ -2,7 +2,7 @@ import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-EZUT4BEY.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,7 +13,7 @@ import {
   checkerOptionsFromEnv,
   defaultCacheDir,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-RHYNZYFI.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.4";
@@ -30,7 +30,14 @@ Usage
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
 function parseFlags(args) {
-  const f = { json: false, lang: null, noIoc: false, help: false, unknown: [], positional: [] };
+  const f = {
+    json: false,
+    lang: null,
+    noIoc: false,
+    help: false,
+    unknown: [],
+    positional: []
+  };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -70,17 +77,24 @@ async function cmdCheck(flags) {
     return 1;
   }
   const lang = detectLang(flags.lang);
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {}
+  });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
-    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
-`);
+    process.stdout.write(
+      `${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
+`
+    );
   } else {
     const color = !process.env.NO_COLOR;
     process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
 `);
   }
-  const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
+  const worst = results.reduce(
+    (w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w
+  );
   return EXIT_CODES[worst.verdict];
 }
 function cmdParse(args) {
@@ -114,7 +128,9 @@ async function cmdUpdateIoc(args) {
     }
   }
   const store = await IocStore.load(http);
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`);
+  console.log(
+    `IOC entries: ${store.size.toLocaleString("en")} from ${store.loaded.join(", ") || "none"}`
+  );
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -126,11 +142,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-GCIDXEIU.mjs");
+      const { runHook } = await import("./hook-DDLW4AFX.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-VWH4V7F3.mjs");
+      const { runMcpServer } = await import("./mcp-WH636ZZQ.mjs");
       await runMcpServer();
       return -1;
     }

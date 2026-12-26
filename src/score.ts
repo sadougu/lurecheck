@@ -68,7 +68,8 @@ export function decide(
   else if (!data.meta) verdict = "incomplete";
   else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m)))
+    verdict = "incomplete";
   else verdict = "no-lure-signals";
 
   return { verdict, score, risk, trust, coverage };
