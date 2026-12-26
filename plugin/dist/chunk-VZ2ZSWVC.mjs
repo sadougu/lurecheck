@@ -1,11 +1,9 @@
-#!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   githubRefFromString,
   parseTarget,
   refFromMatch,
   refKey
-} from "./chunk-M263BGYK.mjs";
+} from "./chunk-YE462C63.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([

@@ -1,13 +1,11 @@
-#!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   VERSION
-} from "./chunk-M3YYXHWG.mjs";
+} from "./chunk-IP2XE2NF.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-X2F77YLR.mjs";
+} from "./chunk-VZ2ZSWVC.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -15,7 +13,7 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv
-} from "./chunk-M263BGYK.mjs";
+} from "./chunk-YE462C63.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
