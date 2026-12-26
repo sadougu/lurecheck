@@ -213,6 +213,51 @@ describe("decideHook", () => {
     }
   });
 
+  it("strips ANSI escapes, bidi overrides, and newlines from untrusted evidence and targets", () => {
+    const poisoned = result("high", {
+      target: "acme/\x1b[31mbad\x1b[0m\nINJECTED_TARGET",
+      repo: "acme/\x1b]8;;https://evil.test\x07badge-demo\x1b]8;;\x07\u202e\nINJECTED_REPO",
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "signal",
+          weight: 40,
+          title: {
+            en: "Fake badge \x1b[32mANSI_TITLE\x1b[0m\nINJECTED_TITLE",
+            zh: "伪造徽章\x1b[32mANSI_TITLE\x1b[0m\nINJECTED_TITLE",
+          },
+          detail: {
+            en: "Static badges such as downloads-10k\x1b[32mANSI_MARKER\x1b[0m\r\nINJECTED_LINE\u202e",
+            zh: "像 downloads-10k\x1b[32mANSI_MARKER\x1b[0m\r\nINJECTED_LINE\u202e",
+          },
+        },
+      ],
+    });
+
+    for (const agent of ["claude", "cursor", "codex"] as const) {
+      const out = parse(decideHook([poisoned], { ...base, agent }));
+      const msg: string =
+        agent === "cursor"
+          ? out.agentMessage
+          : out.hookSpecificOutput.permissionDecisionReason;
+      expect(msg).not.toContain("\x1b");
+      expect(msg).not.toContain("\u202e");
+      expect(msg).not.toMatch(/\r?\nINJECTED_LINE/);
+      expect(msg).not.toMatch(/\r?\nINJECTED_TITLE/);
+      expect(msg).not.toMatch(/\r?\nINJECTED_REPO/);
+      expect(msg).toContain("ANSI_MARKER INJECTED_LINE");
+    }
+
+    const incomplete = result("incomplete", {
+      target: "acme/x\x1b[31m\nINJECTED",
+      repo: "acme/x\x1b[31m\nINJECTED",
+      evidence: [],
+    });
+    const note = parse(decideHook([incomplete], base)).hookSpecificOutput.additionalContext as string;
+    expect(note).not.toContain("\x1b");
+    expect(note).not.toContain("\n");
+  });
+
   it("gates commands with truncated unchecked targets instead of silently allowing them", () => {
     const unchecked = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com/test-lure/blocked-repo" }];
     const clean = [result("no-lure-signals"), result("no-lure-signals"), result("no-lure-signals")];

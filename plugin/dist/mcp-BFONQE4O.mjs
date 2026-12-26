@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-56C7FXLN.mjs";
+} from "./chunk-Q45SJAZ6.mjs";
 import {
   detectLang,
   extractTargetsDetailed,
   formatResult
-} from "./chunk-JCY7MPYD.mjs";
+} from "./chunk-EKC4ZYY7.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -13,8 +13,9 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
-  mapLimited
-} from "./chunk-7IV7EDI7.mjs";
+  mapLimited,
+  sanitizeInlineText
+} from "./chunk-EJUCMQON.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36643,19 +36644,28 @@ function formatTargetId(t) {
 }
 function compact(r) {
   return {
-    target: r.target,
-    repo: r.repo,
-    npmPackage: r.npmPackage,
+    target: sanitizeInlineText(r.target),
+    repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
+    npmPackage: r.npmPackage ? sanitizeInlineText(r.npmPackage) : r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    signals: r.evidence.map((e) => ({
+      id: e.ruleId,
+      severity: e.severity,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600)
+    })),
+    trust: r.trust.map((e) => ({
+      id: e.ruleId,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600)
+    })),
     coverage: r.coverage,
     ...r.failureReason ? { failureReason: r.failureReason } : {},
-    ...r.resetAt ? { resetAt: r.resetAt } : {},
+    ...r.resetAt ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale ? { stale: true } : {},
     ...r.tokenInvalid ? { tokenInvalid: true } : {},
-    error: r.error
+    error: r.error ? sanitizeInlineText(r.error, 300) : r.error
   };
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
@@ -36741,8 +36751,8 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         if (r.coverage.missing.includes("ioc")) flags.push("missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
-        const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
-        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
+        const note = r.evidence[0] ? `: ${sanitizeInlineText(r.evidence[0].title.en, 240)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]` : "";
+        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [
@@ -36759,6 +36769,7 @@ async function runMcpServer() {
   await server.connect(new StdioServerTransport());
 }
 export {
+  compact,
   compareCandidates,
   createServer,
   runMcpServer

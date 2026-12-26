@@ -1,5 +1,5 @@
 import type { RepoRef } from "./types.js";
-import { safeDecodeURIComponent } from "./util.js";
+import { safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export type LinkKind = "archive" | "binary" | "releases-page" | "pages" | "filehost" | "image" | "other";
 
@@ -266,7 +266,9 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
   const push = (index: number, url: string, contextIndex = index) => {
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
     const otherRepo = otherRepoOf(url, selfKeys);
-    found.push({ index, link: { url, context, ...classifyLinkWithPrefixes(url, selfPrefixes), ...(otherRepo ? { otherRepo } : {}) } });
+    const classified = classifyLinkWithPrefixes(url, selfPrefixes);
+    const cleanUrl = sanitizeInlineText(url, Infinity);
+    found.push({ index, link: { url: cleanUrl, context, ...classified, ...(otherRepo ? { otherRepo } : {}) } });
   };
 
   // Include the full link tag/text as preceding context so CTA labels ("Download") are preserved.
@@ -392,20 +394,20 @@ const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active us
 export function fakeMetricBadges(markdown: string): string[] {
   const out: string[] = [];
   for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = safeDecodeURIComponent(m[1] ?? "");
+    const spec = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? ""));
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
-    if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
+    if (FAKE_METRIC_LABEL.test(label) && spec) out.push(spec);
   }
   for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
     const params = new URLSearchParams(m[1] ?? "");
-    const label = (params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const message = params.get("message") ?? "";
-    if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
+    const label = sanitizeInlineText(params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const message = sanitizeInlineText(params.get("message") ?? "");
+    if (FAKE_METRIC_LABEL.test(label) && message) out.push(sanitizeInlineText(`${label}-${message}`));
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = safeDecodeURIComponent(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const value = safeDecodeURIComponent(m[2] ?? "");
-    if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
+    const label = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? "")).toLowerCase().replace(/_/g, " ").trim();
+    const value = sanitizeInlineText(safeDecodeURIComponent(m[2] ?? ""));
+    if (FAKE_METRIC_LABEL.test(label) && value) out.push(sanitizeInlineText(`${label}/${value}`));
   }
   return out;
 }

@@ -4,13 +4,14 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-JCY7MPYD.mjs";
+} from "./chunk-EKC4ZYY7.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
-  githubWebUrlRef
-} from "./chunk-7IV7EDI7.mjs";
+  githubWebUrlRef,
+  sanitizeInlineText
+} from "./chunk-EJUCMQON.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -35,7 +36,7 @@ function hookTargets(input) {
   return { ...extracted, mode: "gate" };
 }
 function inspectTarget(r) {
-  return r.npmPackage ? `npm:${r.npmPackage}` : r.repo ?? r.target;
+  return r.npmPackage ? `npm:${sanitizeInlineText(r.npmPackage)}` : sanitizeInlineText(r.repo ?? r.target);
 }
 function formatTargetId(t) {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
@@ -65,7 +66,7 @@ function reasonText(results, lang, opts = {}) {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
     const header = `${resultSubject(r)}: ${VERDICT_LABEL[r.verdict][lang]}`;
-    const details = r.evidence.slice(0, 3).map((e) => `- ${e.title[lang]}: ${e.detail[lang]}`);
+    const details = r.evidence.slice(0, 3).map((e) => `- ${sanitizeInlineText(e.title[lang], 240)}: ${sanitizeInlineText(e.detail[lang], 600)}`);
     return [header, ...details].join("\n");
   });
   const unchecked = opts.uncheckedTargets ?? [];

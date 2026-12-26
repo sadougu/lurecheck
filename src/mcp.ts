@@ -7,27 +7,36 @@ import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
 import type { CheckResult, Target } from "./types.js";
-import { mapLimited } from "./util.js";
+import { mapLimited, sanitizeInlineText } from "./util.js";
 
 function formatTargetId(t: Target): string {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
 }
 
-function compact(r: CheckResult) {
+export function compact(r: CheckResult) {
   return {
-    target: r.target,
-    repo: r.repo,
-    npmPackage: r.npmPackage,
+    target: sanitizeInlineText(r.target),
+    repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
+    npmPackage: r.npmPackage ? sanitizeInlineText(r.npmPackage) : r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    signals: r.evidence.map((e) => ({
+      id: e.ruleId,
+      severity: e.severity,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600),
+    })),
+    trust: r.trust.map((e) => ({
+      id: e.ruleId,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600),
+    })),
     coverage: r.coverage,
     ...(r.failureReason ? { failureReason: r.failureReason } : {}),
-    ...(r.resetAt ? { resetAt: r.resetAt } : {}),
+    ...(r.resetAt ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {}),
     ...(r.stale ? { stale: true } : {}),
     ...(r.tokenInvalid ? { tokenInvalid: true } : {}),
-    error: r.error,
+    error: r.error ? sanitizeInlineText(r.error, 300) : r.error,
   };
 }
 
@@ -145,11 +154,11 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const note = r.evidence[0]
-          ? `: ${r.evidence[0].title.en}`
+          ? `: ${sanitizeInlineText(r.evidence[0].title.en, 240)}`
           : r.trust.length > 0
-            ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]`
+            ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]`
             : "";
-        return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict}${scorePart}${flagPart}${note}`;
+        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} — ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [
