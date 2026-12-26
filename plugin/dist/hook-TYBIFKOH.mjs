@@ -99,11 +99,14 @@ function parseAllowlist(raw) {
 }
 function isAllowlisted(r, allow) {
   if (allow.size === 0) return false;
-  if (r.npmPackage && allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
-  const unverifiedNpmRepo = Boolean(r.npmPackage) && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
-  if (r.repo && !unverifiedNpmRepo && allow.has(r.repo.toLowerCase())) return true;
-  const targetKey = canonicalAllowKey(r.target);
-  return targetKey ? allow.has(targetKey) : false;
+  if (r.npmPackage) {
+    if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
+    const unproven = r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
+  }
+  if (r.repo && allow.has(r.repo.toLowerCase())) return true;
+  const asked = parseTarget(r.target);
+  return asked?.kind === "github" && allow.has(refKey(asked.ref));
 }
 function overrideHint(allowTargets, lang) {
   return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u4EC5\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_ALLOW=${allowTargets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;

@@ -113,7 +113,8 @@ El hook inspecciona automáticamente `git clone`, `gh repo clone`, `npx`/`bunx`/
 
 | Veredicto | Comportamiento del hook |
 |---|---|
-| `known-malicious`, `high` | Bloquea el comando y explica el motivo a Claude (usa `LURECHECK_HIGH_ACTION=ask` para pedir confirmación) |
+| `known-malicious` | Siempre bloquea el comando y explica el motivo (ni `LURECHECK_ALLOW` ni `LURECHECK_HIGH_ACTION` lo evitan) |
+| `high` | Bloquea el comando y explica el motivo (usa `LURECHECK_ALLOW=<objetivo>` para permitir objetivos concretos o `LURECHECK_HIGH_ACTION=ask` para pedir confirmación) |
 | `review` | Solicita confirmación mostrando las señales detectadas |
 | `incomplete` | Permite continuar e informa a Claude que la verificación no pudo completarse |
 | `no-lure-signals`, `not-found` | Permanece en silencio |
@@ -170,7 +171,8 @@ lurecheck update-ioc                # actualiza las listas públicas de reposito
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | Autenticación con GitHub API (60 → 5.000 pet./hora) |
 | `LURECHECK_LANG` | Idioma del sistema (`en` / `zh`) | Idioma de salida de la CLI y el hook |
-| `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` |
+| `LURECHECK_ALLOW` | *(ninguno)* | Lista separada por comas de objetivos (`owner/repo`, URL de GitHub o paquete npm) que omiten el bloqueo heurístico `high` (nunca `known-malicious`) |
+| `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` heurístico (nunca `known-malicious`) |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo del hook en milisegundos |
 | `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directorio de caché HTTP e IOC |
 | `LURECHECK_IOC_FILE` | *(ninguno)* | Lista local personalizada (un `owner/repo` o URL por línea) |

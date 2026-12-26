@@ -276,6 +276,40 @@ describe("decideHook", () => {
     expect(ctx.hookSpecificOutput.additionalContext).toContain("Lure");
   });
 
+  it("matches the allowlist against what was checked, not against the text of the command", () => {
+    // `good-tool@npm:evil-lure` installs evil-lure under the name good-tool.
+    for (const command of ["npx -y good-tool@npm:evil-lure", "npm i -g good-tool@npm:evil-lure@1.0.0"]) {
+      const target = hookTargets({ tool_name: "Bash", tool_input: { command } }).targets[0]!;
+      const aliased = result("high", { target: target.raw, npmPackage: "evil-lure", repo: "evil/lure" });
+      expect(parse(decideHook([aliased], { ...base, allow: parseAllowlist("good-tool") })).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(decideHook([aliased], { ...base, allow: parseAllowlist("evil-lure") })).toBeNull();
+    }
+
+    // The package's link to the allowed repository could not be checked.
+    const unverified = result("high", { target: "evil-pkg", npmPackage: "evil-pkg", repo: "x/y", coverage: { complete: false, missing: ["readme"] } });
+    expect(parse(decideHook([unverified], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // A repository that was renamed is still allowed under the name used in the command.
+    const renamed = result("high", { target: "https://github.com/old/name", repo: "current/name" });
+    expect(decideHook([renamed], { ...base, allow: parseAllowlist("old/name") })).toBeNull();
+    expect(decideHook([renamed], { ...base, allow: parseAllowlist("current/name") })).toBeNull();
+  });
+
+  it("still asks about unchecked targets when every checked one is allowlisted", () => {
+    const uncheckedTargets = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "test-lure/blocked-repo" }];
+    const opts = { ...base, allow: parseAllowlist("x/y"), uncheckedTargets };
+    const claude = parse(decideHook([result("high")], opts)).hookSpecificOutput;
+    expect(claude.permissionDecision).toBe("ask");
+    expect(claude.permissionDecisionReason).toContain("only the first 1 were checked");
+    expect(claude.permissionDecisionReason).toContain("test-lure/blocked-repo");
+    expect(parse(decideHook([result("high")], { ...opts, agent: "cursor" })).permission).toBe("ask");
+    expect(parse(decideHook([result("high")], { ...opts, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // The count covers allowed targets too.
+    const mixed = parse(decideHook([result("high"), result("review", { target: "c/d", repo: "c/d" })], opts)).hookSpecificOutput;
+    expect(mixed.permissionDecisionReason).toContain("only the first 2 were checked");
+  });
+
   it("handles multi-target partial allowlists without bypassing remaining targets", () => {
     const allowedHigh = result("high", { target: "a/allowed", repo: "a/allowed" });
     const blockedHigh = result("high", { target: "b/blocked", repo: "b/blocked" });

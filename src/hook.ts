@@ -146,11 +146,19 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
 
 function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
   if (allow.size === 0) return false;
-  if (r.npmPackage && allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
-  const unverifiedNpmRepo = Boolean(r.npmPackage) && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
-  if (r.repo && !unverifiedNpmRepo && allow.has(r.repo.toLowerCase())) return true;
-  const targetKey = canonicalAllowKey(r.target);
-  return targetKey ? allow.has(targetKey) : false;
+  if (r.npmPackage) {
+    // Go by the package that was checked, not by the command's text: `good@npm:evil` installs `evil`.
+    if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
+    // Any package can claim any repository, so an allowed repository covers only a package shown to belong to it.
+    const unproven =
+      r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") ||
+      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
+  }
+  if (r.repo && allow.has(r.repo.toLowerCase())) return true;
+  // `repo` is the current name; the command and the list may both use one from before a rename.
+  const asked = parseTarget(r.target);
+  return asked?.kind === "github" && allow.has(refKey(asked.ref));
 }
 
 /**
