@@ -4,9 +4,10 @@ import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
 import { extractTargets } from "./parse-command.js";
-import { detectLang, formatResult } from "./report.js";
+import { detectLang, formatResult, formatScanReport } from "./report.js";
+import { scanLocalConfigs, ScanPathError } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult } from "./types.js";
+import type { CheckResult, ScanReport } from "./types.js";
 import { mapLimited } from "./util.js";
 
 function compact(r: CheckResult) {
@@ -24,6 +25,22 @@ function compact(r: CheckResult) {
     ...(r.stale ? { stale: true } : {}),
     ...(r.tokenInvalid ? { tokenInvalid: true } : {}),
     error: r.error,
+  };
+}
+
+function compactScanReport(report: ScanReport) {
+  return {
+    scope: report.scope,
+    scannedAt: report.scannedAt,
+    summary: report.summary,
+    results: report.results.map((entry) => ({
+      source: entry.source,
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      ...compact(entry.result),
+    })),
+    skipped: report.skipped,
   };
 }
 
@@ -134,6 +151,52 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           { type: "text", text: JSON.stringify(results.map(compact), null, 2) },
         ],
       };
+    },
+  );
+
+  server.registerTool(
+    "scan_local_config",
+    {
+      title: "Scan local MCP configs and installed skill directories",
+      description:
+        "Audits locally configured MCP servers and installed agent skill directories across coding agents " +
+        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands " +
+        "or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit " +
+        "config files or skill directories. " +
+        GUIDANCE,
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        paths: z
+          .array(z.string())
+          .optional()
+          .describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+        scope: z
+          .enum(["user", "project", "all"])
+          .optional()
+          .describe("Discovery scope when paths is omitted (default: all)"),
+      },
+    },
+    async ({ paths, scope }) => {
+      try {
+        const report = await scanLocalConfigs(checker, {
+          paths: paths && paths.length > 0 ? paths : undefined,
+          scope: scope ?? "all",
+        });
+        return {
+          content: [
+            { type: "text", text: formatScanReport(report, lang, false) },
+            { type: "text", text: JSON.stringify(compactScanReport(report), null, 2) },
+          ],
+        };
+      } catch (err) {
+        if (err instanceof ScanPathError) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: err.message }],
+          };
+        }
+        throw err;
+      }
     },
   );
 

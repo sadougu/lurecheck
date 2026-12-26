@@ -759,6 +759,98 @@ function formatResult(r, lang, color = false) {
   }
   return lines.join("\n");
 }
+function skipReasonLabel(reason, lang) {
+  switch (reason) {
+    case "local-only":
+      return lang === "zh" ? "\u4EC5\u672C\u5730\u547D\u4EE4/\u76EE\u5F55\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "local-only (skipped)";
+    case "non-github-url":
+      return lang === "zh" ? "\u975E GitHub \u8FDC\u7A0B\u5730\u5740\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "non-GitHub remote URL (skipped)";
+    case "no-targets":
+      return lang === "zh" ? "\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u76EE\u6807\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "no checkable targets (skipped)";
+  }
+}
+function formatScanReport(report, lang, color = false) {
+  const paint = painter(color);
+  const lines = [];
+  const scopeText = report.scope === "explicit" ? lang === "zh" ? "\u6307\u5B9A\u8DEF\u5F84" : "explicit paths" : report.scope;
+  lines.push(`${paint("bold", "lurecheck scan")} \xB7 ${scopeText}`);
+  if (report.sources.length === 0) {
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "\u672A\u53D1\u73B0\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\u3002" : "No local MCP config files or skill directories found."
+      )
+    );
+    return lines.join("\n");
+  }
+  const s = report.summary;
+  const summaryLine = lang === "zh" ? `\u53D1\u73B0 ${s.sources} \u4E2A\u914D\u7F6E/\u6280\u80FD\u6E90 \xB7 \u68C0\u67E5 ${s.targets} \u4E2A\u76EE\u6807\uFF08\u53BB\u91CD\u540E ${s.uniqueTargets} \u4E2A\uFF09\xB7 \u8DF3\u8FC7 ${s.skipped} \u4E2A\u672C\u5730\u9879` : `Scanned ${s.sources} source(s) \xB7 ${s.targets} target(s) (${s.uniqueTargets} unique) \xB7 ${s.skipped} skipped`;
+  lines.push(paint("dim", summaryLine));
+  if (s.targets === 0 && s.skipped === 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repositories or npm packages were found in the scanned configs."
+      )
+    );
+    return lines.join("\n");
+  }
+  for (const src of report.sources) {
+    if (src.entries.length === 0 && src.skipped.length === 0) continue;
+    lines.push("");
+    lines.push(`${paint("bold", src.path)} ${paint("dim", `[${src.agent}]`)}`);
+    for (const entry of src.entries) {
+      const r = entry.result;
+      const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+      const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+      const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
+      const subject = resultSubject(r);
+      const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      lines.push(`  \u2022 ${paint("bold", entry.name)} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`);
+      for (const e of r.evidence.slice(0, 3)) {
+        const mark = e.severity === "critical" ? paint("red", "\u2716") : paint("yellow", "!");
+        lines.push(`      ${mark} ${e.title[lang]}`);
+      }
+      if (r.verdict === "incomplete" || r.verdict === "error") {
+        if (r.error) lines.push(paint("dim", `      ${r.error}`));
+      }
+    }
+    for (const sk of src.skipped) {
+      const kindTag = sk.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      lines.push(paint("dim", `  \xB7 ${sk.name} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
+    }
+  }
+  const rateLimitedEntry = report.results.find(
+    (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit"
+  );
+  const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
+  const warnings = [];
+  if (tokenInvalid) {
+    warnings.push(
+      lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
+    );
+  }
+  if (rateLimitedEntry) {
+    const resetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
+    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+    if (hint) warnings.push(hint);
+  }
+  if (warnings.length > 0) {
+    lines.push("");
+    for (const w of warnings) lines.push(paint("yellow", w));
+  }
+  if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EE3\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox."
+      )
+    );
+  }
+  return lines.join("\n");
+}
 
 export {
   extractTargets,
@@ -766,5 +858,6 @@ export {
   detectLang,
   VERDICT_LABEL,
   resultSubject,
-  formatResult
+  formatResult,
+  formatScanReport
 };

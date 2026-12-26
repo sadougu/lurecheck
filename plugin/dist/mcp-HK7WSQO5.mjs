@@ -1,11 +1,14 @@
 import {
-  VERSION
-} from "./chunk-KZV2IMNB.mjs";
+  ScanPathError,
+  VERSION,
+  scanLocalConfigs
+} from "./chunk-BQY66QVP.mjs";
 import {
   detectLang,
   extractTargets,
-  formatResult
-} from "./chunk-MIAHHN5D.mjs";
+  formatResult,
+  formatScanReport
+} from "./chunk-VMRQYPV2.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -36655,6 +36658,21 @@ function compact(r) {
     error: r.error
   };
 }
+function compactScanReport(report) {
+  return {
+    scope: report.scope,
+    scannedAt: report.scannedAt,
+    summary: report.summary,
+    results: report.results.map((entry) => ({
+      source: entry.source,
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      ...compact(entry.result)
+    })),
+    skipped: report.skipped
+  };
+}
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
 function trustWeight(r) {
   return r.trust.reduce((s, e) => s + e.weight, 0);
@@ -36733,6 +36751,40 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
           { type: "text", text: JSON.stringify(results.map(compact), null, 2) }
         ]
       };
+    }
+  );
+  server.registerTool(
+    "scan_local_config",
+    {
+      title: "Scan local MCP configs and installed skill directories",
+      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " + GUIDANCE,
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        paths: external_exports.array(external_exports.string()).optional().describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+        scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)")
+      }
+    },
+    async ({ paths, scope }) => {
+      try {
+        const report = await scanLocalConfigs(checker, {
+          paths: paths && paths.length > 0 ? paths : void 0,
+          scope: scope ?? "all"
+        });
+        return {
+          content: [
+            { type: "text", text: formatScanReport(report, lang, false) },
+            { type: "text", text: JSON.stringify(compactScanReport(report), null, 2) }
+          ]
+        };
+      } catch (err) {
+        if (err instanceof ScanPathError) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: err.message }]
+          };
+        }
+        throw err;
+      }
     }
   );
   return server;
