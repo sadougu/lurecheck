@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   BudgetError,
   Http,
@@ -11,17 +11,24 @@ import {
 
 export const API = "https://api.github.com";
 const API_TTL_MS = 15 * 60 * 1000;
+const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
+const GH_TOKEN_TIMEOUT_MS = 1500;
+
+function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
+  for (const key of TOKEN_ENV_KEYS) {
+    const v = env[key]?.trim();
+    if (v) return { token: v, skipGh: true };
+  }
+  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+}
 
 /** Finds a GitHub token without ever asking for one: env vars first, then the gh CLI. */
 export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | null {
-  for (const key of ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"]) {
-    const v = env[key]?.trim();
-    if (v) return v;
-  }
-  if (env.LURECHECK_NO_GH === "1") return null;
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return token;
   try {
     const out = execFileSync("gh", ["auth", "token"], {
-      timeout: 1500,
+      timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
     })
       .toString()
@@ -30,6 +37,31 @@ export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | nu
   } catch {
     return null;
   }
+}
+
+/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
+export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const { token, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve(token);
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "gh",
+        ["auth", "token"],
+        { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
+        (err, stdout) => {
+          if (err) {
+            resolve(null);
+            return;
+          }
+          const trimmed = String(stdout ?? "").trim();
+          resolve(trimmed || null);
+        },
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 export interface GitHubClientOptions extends HttpOptions {
@@ -66,12 +98,14 @@ interface PoolState {
   limited: Set<string>;
   remainingBy: Record<string, number>;
   resetBy: Record<string, number>;
+  token: string | null;
+  tokenResolved: boolean;
+  tokenPromise: Promise<string | null> | null;
   tokenInvalid: boolean;
 }
 
 export class GitHubClient {
   readonly http: Http;
-  readonly token: string | null;
   budget: number;
   calls = 0;
   stale = false;
@@ -80,12 +114,33 @@ export class GitHubClient {
   private readonly waitOnSearchLimit: boolean;
   private readonly state: PoolState;
 
-  constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; token: string | null; state: PoolState; signal?: AbortSignal }) {
+  constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; state: PoolState; signal?: AbortSignal }) {
     this.http = shared?.http ?? new Http(opts);
-    this.token = shared ? shared.token : (opts.token === undefined ? discoverToken() : opts.token);
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
-    this.state = shared?.state ?? { limited: new Set(), remainingBy: {}, resetBy: {}, tokenInvalid: false };
+    if (shared) {
+      this.state = shared.state;
+    } else {
+      let token: string | null = null;
+      let tokenResolved = false;
+      if (opts.token !== undefined) {
+        token = opts.token;
+        tokenResolved = true;
+      } else {
+        const env = discoverEnvToken();
+        token = env.token;
+        tokenResolved = env.token !== null || env.skipGh;
+      }
+      this.state = {
+        limited: new Set(),
+        remainingBy: {},
+        resetBy: {},
+        token,
+        tokenResolved,
+        tokenPromise: null,
+        tokenInvalid: false,
+      };
+    }
     this.signal = shared?.signal;
   }
 
@@ -93,8 +148,13 @@ export class GitHubClient {
   forCheck(budget = this.budget, signal?: AbortSignal): GitHubClient {
     return new GitHubClient(
       { budget, waitOnSearchLimit: this.waitOnSearchLimit },
-      { http: this.http, token: this.token, state: this.state, signal: signal ?? this.signal },
+      { http: this.http, state: this.state, signal: signal ?? this.signal },
     );
+  }
+
+  /** Cached GitHub token, or null if none is configured or async discovery has not completed yet. */
+  get token(): string | null {
+    return this.state.token;
   }
 
   /** True once the main (core) quota is used up. */
@@ -114,7 +174,7 @@ export class GitHubClient {
 
   /** True when requests currently carry a valid GitHub token. */
   get hasActiveToken(): boolean {
-    return this.activeToken() !== null;
+    return !this.state.tokenInvalid && this.state.token !== null;
   }
 
   /** Forgets known limits after a reset (batch runs). */
@@ -136,8 +196,19 @@ export class GitHubClient {
     this.staleFetchedAt = null;
   }
 
-  private activeToken(): string | null {
-    return this.state.tokenInvalid ? null : this.token;
+  private async activeToken(): Promise<string | null> {
+    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenResolved) return this.state.token;
+    if (!this.state.tokenPromise) {
+      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+        this.state.token = tok;
+        this.state.tokenResolved = true;
+        this.state.tokenPromise = null;
+        return tok;
+      });
+    }
+    await this.state.tokenPromise;
+    return this.state.tokenInvalid ? null : this.state.token;
   }
 
   private recordStale(fetchedAt?: number): void {
@@ -187,7 +258,7 @@ export class GitHubClient {
   async get(path: string, accept = "application/vnd.github+json", allowRetry = true): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = this.activeToken();
+    const token = await this.activeToken();
 
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
