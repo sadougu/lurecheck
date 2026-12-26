@@ -3,11 +3,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
-import { extractTargets } from "./parse-command.js";
+import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult } from "./types.js";
+import type { CheckResult, Target } from "./types.js";
 import { mapLimited } from "./util.js";
+
+function formatTargetId(t: Target): string {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+}
 
 function compact(r: CheckResult) {
   return {
@@ -85,15 +89,32 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       inputSchema: { command: z.string().describe("The shell command you are about to run") },
     },
     async ({ command }) => {
-      const targets = extractTargets(command, { limit: 5 });
+      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, { limit: 5 });
       if (targets.length === 0) {
         return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
+      const textParts = results.map((r) => formatResult(r, lang, false));
+      const uncheckedIds = uncheckedTargets.map(formatTargetId);
+      if (truncated) {
+        const warning =
+          lang === "zh"
+            ? `警告：命令包含 ${totalCount} 个独立目标，仅检查了前 ${targets.length} 个。未检查的目标（${uncheckedIds.length} 个）：${uncheckedIds.join("、")}。运行前请使用 check_repo 检查剩余目标。`
+            : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
+        textParts.push(warning);
+      }
+      const jsonPayload = truncated
+        ? {
+            results: results.map(compact),
+            truncated: true,
+            totalCount,
+            uncheckedTargets: uncheckedIds,
+          }
+        : results.map(compact);
       return {
         content: [
-          { type: "text", text: results.map((r) => formatResult(r, lang, false)).join("\n\n") },
-          { type: "text", text: JSON.stringify(results.map(compact), null, 2) },
+          { type: "text", text: textParts.join("\n\n") },
+          { type: "text", text: JSON.stringify(jsonPayload, null, 2) },
         ],
       };
     },
