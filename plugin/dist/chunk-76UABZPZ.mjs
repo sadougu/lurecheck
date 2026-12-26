@@ -2,7 +2,7 @@ import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-AW2YHAPV.mjs";
+} from "./chunk-44XAO76E.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,7 +13,7 @@ import {
   checkerOptionsFromEnv,
   defaultCacheDir,
   mapLimited
-} from "./chunk-2QZ3DSCD.mjs";
+} from "./chunk-PISR5TXV.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.4";
@@ -126,11 +126,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-52POJXNT.mjs");
+      const { runHook } = await import("./hook-TGZOWKR6.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-SHEAUU6O.mjs");
+      const { runMcpServer } = await import("./mcp-QM35ULS4.mjs");
       await runMcpServer();
       return -1;
     }

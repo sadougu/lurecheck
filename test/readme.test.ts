@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyLink, extractLinks, obfuscatedInstallHits } from "../src/readme.js";
+import { classifyLink, extractLinks, obfuscatedInstallHits, readmeStats } from "../src/readme.js";
 
 const REF = { owner: "someone", repo: "tool" };
 
@@ -126,5 +126,35 @@ describe("extractLinks and obfuscatedInstallHits linear-time parsing", () => {
         expect(hits).toEqual([]);
       }
     }
+  });
+});
+
+describe("readmeStats", () => {
+  it("returns clickable non-image links and archive links", () => {
+    const markdown = [
+      "![Badge](https://img.shields.io/badge/build-passing-green)",
+      "![Logo](https://example.com/logo.png)",
+      "[Docs](https://example.com/docs)",
+      "[Download](https://github.com/someone/tool/releases/download/v1.0/tool.zip)",
+      "[Mirror](https://evil.example/payload.exe)",
+    ].join("\n");
+
+    const stats = readmeStats(markdown, REF);
+    expect(Object.keys(stats).sort()).toEqual(["clickable", "lureArchiveLinks"]);
+    expect(stats.clickable.map((l) => l.url)).toEqual([
+      "https://example.com/docs",
+      "https://github.com/someone/tool/releases/download/v1.0/tool.zip",
+      "https://evil.example/payload.exe",
+    ]);
+    expect(stats.lureArchiveLinks.map((l) => l.url)).toEqual([
+      "https://github.com/someone/tool/releases/download/v1.0/tool.zip",
+      "https://evil.example/payload.exe",
+    ]);
+  });
+
+  it("returns empty arrays for empty and image-only READMEs", () => {
+    expect(readmeStats("", REF)).toEqual({ clickable: [], lureArchiveLinks: [] });
+    const imageOnly = "![Screenshot](https://example.com/screen.png) ![Badge](https://img.shields.io/badge/v1-blue)";
+    expect(readmeStats(imageOnly, REF)).toEqual({ clickable: [], lureArchiveLinks: [] });
   });
 });
