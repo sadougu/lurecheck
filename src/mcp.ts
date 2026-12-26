@@ -140,6 +140,8 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags: string[] = [];
         if (r.stale || r.coverage.stale) flags.push("stale cache");
+        if (r.coverage.iocStale) flags.push("stale ioc");
+        if (r.coverage.missing.includes("ioc")) flags.push("missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const note = r.evidence[0]

@@ -4,13 +4,13 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-YSJ76H3E.mjs";
+} from "./chunk-RGSWWLOW.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubWebUrlRef
-} from "./chunk-UAR4TOPB.mjs";
+} from "./chunk-HHY7PXFZ.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -187,6 +187,7 @@ async function runHookOnInput(input, opts = {}) {
   if (!results) {
     run.catch(() => {
     });
+    if (!opts.checker) checker.dispose();
     const timedOut = targets.map((t) => ({
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
