@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Checker } from "../src/check.js";
-import { compareCandidates, createServer } from "../src/mcp.js";
+import { compareCandidates, createServer, serializeResult } from "../src/mcp.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
 import { isDomainNamespace, lookupMcpRegistry, lookupNpm } from "../src/sources/registries.js";
 import type { CheckResult } from "../src/types.js";
@@ -327,6 +327,149 @@ describe("MCP server diagnostics", () => {
       await server.close();
     }
   });
+
+  it("sanitizes ANSI, OSC, bidi, and newline payloads in serializeResult() while preserving canonical keys", () => {
+    const poisoned = makeResult({
+      target: "acme/\x1b[31mbad\x1b[0m\nLINE",
+      repo: "acme/\x1b]0;title\x07repo\u202e\r\nLINE",
+      verdict: "review",
+      score: 45,
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "signal",
+          weight: 15,
+          title: { en: "Badge \x1b[32mGREEN\x1b[0m\nBREAK", zh: "徽章" },
+          detail: { en: "downloads-10k\x1b[32mANSI_MARKER\x1b[0m\nINJECTED_LINE\u2066", zh: "详情" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "Verified\x1b[31mORG\x1b[0m", zh: "认证" },
+          detail: { en: "org (\x1b]8;;https://evil\x07blog\x1b]8;;\x07\nLINE)", zh: "详情" },
+        },
+      ],
+      error: "err\x1b[31m\nNEXT",
+    });
+
+    const c = serializeResult(poisoned, "en");
+    expect(Object.keys(c)).toEqual([
+      "target",
+      "repo",
+      "verdict",
+      "score",
+      "evidence",
+      "trust",
+      "coverage",
+      "apiCalls",
+      "checkedAt",
+      "error",
+    ]);
+    const serialized = JSON.stringify(c);
+    expect(serialized).not.toContain("\\u001b");
+    expect(serialized).not.toContain("\u202e");
+    expect(serialized).not.toContain("\u2066");
+    expect(c.target).toBe("acme/bad LINE");
+    expect(c.repo).toBe("acme/repo LINE");
+    expect(c.evidence[0]!.title).toBe("Badge GREEN BREAK");
+    expect(c.evidence[0]!.detail).toBe("downloads-10kANSI_MARKER INJECTED_LINE");
+    expect(c.trust[0]!.detail).toBe("org (blog LINE)");
+    expect(c.error).toBe("err NEXT");
+  });
+
+  it("warns and reports truncated/uncheckedTargets in check_install_command when targets exceed the cap", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const sixTargetsCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3 " +
+        "https://github.com/benign-org/repo4 https://github.com/benign-org/repo5; git clone https://github.com/test-lure/blocked-repo";
+      const truncatedRes = await client.callTool({ name: "check_install_command", arguments: { command: sixTargetsCmd } });
+      const truncatedContent = truncatedRes.content as Array<{ type: string; text: string }>;
+      expect(truncatedContent).toHaveLength(1);
+      expect(truncatedContent[0]?.text).toContain("test-lure/blocked-repo");
+      expect(truncatedContent[0]?.text).toMatch(/WARNING|警告/);
+      const parsedTruncated = truncatedRes.structuredContent as {
+        results: unknown[];
+        truncated: boolean;
+        totalTargets: number;
+        uncheckedTargets: string[];
+      };
+      expect(parsedTruncated.truncated).toBe(true);
+      expect(parsedTruncated.totalTargets).toBe(6);
+      expect(parsedTruncated.results).toHaveLength(5);
+      expect(parsedTruncated.uncheckedTargets).toEqual(["test-lure/blocked-repo"]);
+
+      // Repeated URLs deduplicate within the cap of 5 and do not warn.
+      const repeatedCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 " +
+        "https://github.com/benign-org/repo2 https://github.com/benign-org/repo2 https://github.com/benign-org/repo2";
+      const cleanRes = await client.callTool({ name: "check_install_command", arguments: { command: repeatedCmd } });
+      const cleanContent = cleanRes.content as Array<{ type: string; text: string }>;
+      expect(cleanContent).toHaveLength(1);
+      expect(cleanContent[0]?.text).not.toMatch(/WARNING|警告/);
+      const parsedClean = cleanRes.structuredContent as {
+        results: unknown[];
+        truncated: boolean;
+        totalTargets: number;
+        uncheckedTargets: string[];
+      };
+      expect(parsedClean.truncated).toBe(false);
+      expect(parsedClean.totalTargets).toBe(2);
+      expect(parsedClean.uncheckedTargets).toEqual([]);
+      expect(parsedClean.results).toHaveLength(2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });
 
 describe("MCP structured output, annotations, localization, and edge cases", () => {
@@ -481,6 +624,7 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
         results: { type: "array" },
         truncated: { type: "boolean" },
         totalTargets: { type: "integer" },
+        uncheckedTargets: { type: "array" },
       });
       expect(byName.get("rank_candidates")?.outputSchema?.properties).toMatchObject({
         results: { type: "array" },
@@ -541,7 +685,12 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
         const cmdEmptyContent = cmdEmptyRes.content as Array<{ type: string; text: string }>;
         expect(cmdEmptyContent).toHaveLength(1);
         expect(cmdEmptyContent[0]!.text).toMatch(/[\u4e00-\u9fff]/);
-        expect(cmdEmptyRes.structuredContent).toEqual({ results: [], truncated: false, totalTargets: 0 });
+        expect(cmdEmptyRes.structuredContent).toEqual({
+          results: [],
+          truncated: false,
+          totalTargets: 0,
+          uncheckedTargets: [],
+        });
 
         const cmdRes = await client.callTool({
           name: "check_install_command",
@@ -605,6 +754,7 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
         results: [],
         truncated: false,
         totalTargets: 0,
+        uncheckedTargets: [],
       });
 
       const cmd7 = [1, 2, 3, 4, 5, 6, 7].map((n) => `git clone https://github.com/acme/repo${n}`).join(" && ");
@@ -614,14 +764,17 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       });
       const truncContent = truncRes.content as Array<{ type: string; text: string }>;
       expect(truncContent).toHaveLength(1);
-      expect(truncContent[0]!.text).toContain("Warning: found 7 targets; only checked the first 5.");
+      expect(truncContent[0]!.text).toContain("WARNING: Command contains 7 unique targets; only the first 5 were checked.");
+      expect(truncContent[0]!.text).toContain("acme/repo6, acme/repo7");
       const truncSc = truncRes.structuredContent as {
         results: Array<{ repo: string | null; trust: Array<{ ruleId: string; weight: number }> }>;
         truncated: boolean;
         totalTargets: number;
+        uncheckedTargets: string[];
       };
       expect(truncSc.truncated).toBe(true);
       expect(truncSc.totalTargets).toBe(7);
+      expect(truncSc.uncheckedTargets).toEqual(["acme/repo6", "acme/repo7"]);
       expect(truncSc.results).toHaveLength(5);
       expect(truncSc.results[0]?.trust.some((t) => t.ruleId === "VERIFIED_ORGANIZATION" && t.weight < 0)).toBe(true);
     });

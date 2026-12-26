@@ -1,12 +1,12 @@
 import {
   VERSION
-} from "./chunk-2K4M4GKF.mjs";
+} from "./chunk-A5SMQH5M.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
-  extractTargetsWithMeta,
+  extractTargetsDetailed,
   formatResult
-} from "./chunk-5GT6OXJP.mjs";
+} from "./chunk-EKC4ZYY7.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,8 +14,9 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
-  mapLimited
-} from "./chunk-UAR4TOPB.mjs";
+  mapLimited,
+  sanitizeInlineText
+} from "./chunk-EJUCMQON.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36689,6 +36690,8 @@ var coverageSchema = external_exports.object({
   resetAt: external_exports.string().optional(),
   stale: external_exports.boolean().optional(),
   staleFetchedAt: external_exports.string().optional(),
+  iocStale: external_exports.boolean().optional(),
+  iocStaleFetchedAt: external_exports.string().optional(),
   tokenInvalid: external_exports.boolean().optional()
 });
 var evidenceSchema = external_exports.object({
@@ -36721,27 +36724,31 @@ var checkResultSchema = external_exports.object(checkResultShape);
 var checkInstallCommandOutputShape = {
   results: external_exports.array(checkResultSchema),
   truncated: external_exports.boolean(),
-  totalTargets: external_exports.number().int().nonnegative()
+  totalTargets: external_exports.number().int().nonnegative(),
+  uncheckedTargets: external_exports.array(external_exports.string())
 };
 var rankCandidatesOutputShape = {
   results: external_exports.array(checkResultSchema)
 };
 var MAX_COMMAND_TARGETS = 5;
+function formatTargetId(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+}
 function serializeEvidence(e, lang) {
   return {
     ruleId: e.ruleId,
     severity: e.severity,
     weight: e.weight,
-    title: e.title[lang],
-    detail: e.detail[lang],
+    title: sanitizeInlineText(e.title[lang], 240),
+    detail: sanitizeInlineText(e.detail[lang], 600),
     ...e.data !== void 0 ? { data: e.data } : {}
   };
 }
-function serializeResult(r, lang) {
+function serializeResult(r, lang = "en") {
   return {
-    target: r.target,
-    repo: r.repo,
-    ...r.npmPackage !== void 0 ? { npmPackage: r.npmPackage } : {},
+    target: sanitizeInlineText(r.target),
+    repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
+    ...r.npmPackage !== void 0 ? { npmPackage: sanitizeInlineText(r.npmPackage) } : {},
     verdict: r.verdict,
     score: r.score,
     evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
@@ -36749,9 +36756,9 @@ function serializeResult(r, lang) {
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...r.error !== void 0 ? { error: r.error } : {},
+    ...r.error !== void 0 ? { error: sanitizeInlineText(r.error, 300) } : {},
     ...r.failureReason !== void 0 ? { failureReason: r.failureReason } : {},
-    ...r.resetAt !== void 0 ? { resetAt: r.resetAt } : {},
+    ...r.resetAt !== void 0 ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale !== void 0 ? { stale: r.stale } : {},
     ...r.tokenInvalid !== void 0 ? { tokenInvalid: r.tokenInvalid } : {},
     ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {}
@@ -36763,10 +36770,11 @@ function resolveLang(lang) {
 function formatEdgeNote(r, lang) {
   const label = VERDICT_LABEL[r.verdict][lang];
   if (r.error) {
-    return lang === "zh" ? `${label}\uFF08${r.error}\uFF09` : r.error;
+    const cleanErr = sanitizeInlineText(r.error, 300);
+    return lang === "zh" ? `${label}\uFF08${cleanErr}\uFF09` : cleanErr;
   }
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
-    const missing = r.coverage.missing.join(", ");
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
     return lang === "zh" ? `${label}\uFF08\u7F3A\u5C11\uFF1A${missing}\uFF09` : `${label} (missing: ${missing})`;
   }
   return label;
@@ -36815,27 +36823,30 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     },
     async ({ command, lang }) => {
       const activeLang = resolveLang(lang);
-      const { targets, totalTargets, truncated } = extractTargetsWithMeta(command, { limit: MAX_COMMAND_TARGETS });
+      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
+        limit: MAX_COMMAND_TARGETS
+      });
       if (targets.length === 0) {
         const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repository or npm package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
-          structuredContent: { results: [], truncated: false, totalTargets: 0 }
+          structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] }
         };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
-      const reportText = results.map((r) => formatResult(r, activeLang, false)).join("\n\n");
-      const truncationNotice = truncated ? activeLang === "zh" ? `
-
-\u6CE8\u610F\uFF1A\u5171\u53D1\u73B0 ${totalTargets} \u4E2A\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002` : `
-
-Warning: found ${totalTargets} targets; only checked the first ${targets.length}.` : "";
+      const textParts = results.map((r) => formatResult(r, activeLang, false));
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
+      if (truncated) {
+        const warning = activeLang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
+        textParts.push(warning);
+      }
       return {
-        content: [{ type: "text", text: `${reportText}${truncationNotice}` }],
+        content: [{ type: "text", text: textParts.join("\n\n") }],
         structuredContent: {
           results: results.map((r) => serializeResult(r, activeLang)),
           truncated,
-          totalTargets
+          totalTargets: totalCount,
+          uncheckedTargets: uncheckedIds
         }
       };
     }
@@ -36861,11 +36872,13 @@ Warning: found ${totalTargets} targets; only checked the first ${targets.length}
         const scorePart = isEdge ? "" : activeLang === "zh" ? ` (\u98CE\u9669\u5206 ${r.score})` : ` (score ${r.score})`;
         const flags = [];
         if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
+        if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "\u8FC7\u671F IOC" : "stale ioc");
+        if (r.coverage.missing.includes("ioc")) flags.push(activeLang === "zh" ? "\u7F3A\u5C11 IOC" : "missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "\uFF1A" : ": ";
-        const note = r.evidence[0] ? `${sep}${r.evidence[0].title[activeLang]}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
-        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
+        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]` : "";
+        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -36884,5 +36897,6 @@ async function runMcpServer() {
 export {
   compareCandidates,
   createServer,
-  runMcpServer
+  runMcpServer,
+  serializeResult
 };

@@ -3,11 +3,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
-import { extractTargetsWithMeta } from "./parse-command.js";
+import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, VERDICT_LABEL } from "./report.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult, Evidence, Lang } from "./types.js";
-import { mapLimited } from "./util.js";
+import type { CheckResult, Evidence, Lang, Target } from "./types.js";
+import { mapLimited, sanitizeInlineText } from "./util.js";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -66,6 +66,8 @@ const coverageSchema = z.object({
   resetAt: z.string().optional(),
   stale: z.boolean().optional(),
   staleFetchedAt: z.string().optional(),
+  iocStale: z.boolean().optional(),
+  iocStaleFetchedAt: z.string().optional(),
   tokenInvalid: z.boolean().optional(),
 });
 
@@ -103,6 +105,7 @@ const checkInstallCommandOutputShape = {
   results: z.array(checkResultSchema),
   truncated: z.boolean(),
   totalTargets: z.number().int().nonnegative(),
+  uncheckedTargets: z.array(z.string()),
 };
 
 const rankCandidatesOutputShape = {
@@ -111,22 +114,26 @@ const rankCandidatesOutputShape = {
 
 const MAX_COMMAND_TARGETS = 5;
 
+function formatTargetId(t: Target): string {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+}
+
 function serializeEvidence(e: Evidence, lang: Lang) {
   return {
     ruleId: e.ruleId,
     severity: e.severity,
     weight: e.weight,
-    title: e.title[lang],
-    detail: e.detail[lang],
+    title: sanitizeInlineText(e.title[lang], 240),
+    detail: sanitizeInlineText(e.detail[lang], 600),
     ...(e.data !== undefined ? { data: e.data } : {}),
   };
 }
 
-function serializeResult(r: CheckResult, lang: Lang) {
+export function serializeResult(r: CheckResult, lang: Lang = "en") {
   return {
-    target: r.target,
-    repo: r.repo,
-    ...(r.npmPackage !== undefined ? { npmPackage: r.npmPackage } : {}),
+    target: sanitizeInlineText(r.target),
+    repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
+    ...(r.npmPackage !== undefined ? { npmPackage: sanitizeInlineText(r.npmPackage) } : {}),
     verdict: r.verdict,
     score: r.score,
     evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
@@ -134,9 +141,9 @@ function serializeResult(r: CheckResult, lang: Lang) {
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...(r.error !== undefined ? { error: r.error } : {}),
+    ...(r.error !== undefined ? { error: sanitizeInlineText(r.error, 300) } : {}),
     ...(r.failureReason !== undefined ? { failureReason: r.failureReason } : {}),
-    ...(r.resetAt !== undefined ? { resetAt: r.resetAt } : {}),
+    ...(r.resetAt !== undefined ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {}),
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
     ...(r.tokenInvalid !== undefined ? { tokenInvalid: r.tokenInvalid } : {}),
     ...(r.unauthenticated !== undefined ? { unauthenticated: r.unauthenticated } : {}),
@@ -150,10 +157,11 @@ function resolveLang(lang?: Lang): Lang {
 function formatEdgeNote(r: CheckResult, lang: Lang): string {
   const label = VERDICT_LABEL[r.verdict][lang];
   if (r.error) {
-    return lang === "zh" ? `${label}（${r.error}）` : r.error;
+    const cleanErr = sanitizeInlineText(r.error, 300);
+    return lang === "zh" ? `${label}（${cleanErr}）` : cleanErr;
   }
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
-    const missing = r.coverage.missing.join(", ");
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
     return lang === "zh" ? `${label}（缺少：${missing}）` : `${label} (missing: ${missing})`;
   }
   return label;
@@ -224,7 +232,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     },
     async ({ command, lang }) => {
       const activeLang = resolveLang(lang);
-      const { targets, totalTargets, truncated } = extractTargetsWithMeta(command, { limit: MAX_COMMAND_TARGETS });
+      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
+        limit: MAX_COMMAND_TARGETS,
+      });
       if (targets.length === 0) {
         const emptyText =
           activeLang === "zh"
@@ -232,22 +242,26 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
             : "No GitHub repository or npm package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
-          structuredContent: { results: [], truncated: false, totalTargets: 0 },
+          structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] },
         };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
-      const reportText = results.map((r) => formatResult(r, activeLang, false)).join("\n\n");
-      const truncationNotice = truncated
-        ? activeLang === "zh"
-          ? `\n\n注意：共发现 ${totalTargets} 个目标，仅检查了前 ${targets.length} 个。`
-          : `\n\nWarning: found ${totalTargets} targets; only checked the first ${targets.length}.`
-        : "";
+      const textParts = results.map((r) => formatResult(r, activeLang, false));
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
+      if (truncated) {
+        const warning =
+          activeLang === "zh"
+            ? `警告：命令包含 ${totalCount} 个独立目标，仅检查了前 ${targets.length} 个。未检查的目标（${uncheckedIds.length} 个）：${uncheckedIds.join("、")}。运行前请使用 check_repo 检查剩余目标。`
+            : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
+        textParts.push(warning);
+      }
       return {
-        content: [{ type: "text", text: `${reportText}${truncationNotice}` }],
+        content: [{ type: "text", text: textParts.join("\n\n") }],
         structuredContent: {
           results: results.map((r) => serializeResult(r, activeLang)),
           truncated,
-          totalTargets,
+          totalTargets: totalCount,
+          uncheckedTargets: uncheckedIds,
         },
       };
     },
@@ -281,17 +295,19 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
             : ` (score ${r.score})`;
         const flags: string[] = [];
         if (r.stale || r.coverage.stale) flags.push(activeLang === "zh" ? "过期缓存" : "stale cache");
+        if (r.coverage.iocStale) flags.push(activeLang === "zh" ? "过期 IOC" : "stale ioc");
+        if (r.coverage.missing.includes("ioc")) flags.push(activeLang === "zh" ? "缺少 IOC" : "missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "令牌无效" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "：" : ": ";
         const note = r.evidence[0]
-          ? `${sep}${r.evidence[0].title[activeLang]}`
+          ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}`
           : isEdge
             ? `${sep}${formatEdgeNote(r, activeLang)}`
             : r.trust.length > 0
-              ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]`
+              ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]`
               : "";
-        return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict}${scorePart}${flagPart}${note}`;
+        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} — ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [{ type: "text", text: lines.join("\n") }],

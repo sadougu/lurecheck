@@ -617,13 +617,14 @@ export interface ExtractOptions {
   limit?: number;
 }
 
-export interface ExtractTargetsResult {
+export interface ExtractResult {
   targets: Target[];
-  totalTargets: number;
   truncated: boolean;
+  totalCount: number;
+  uncheckedTargets: Target[];
 }
 
-function dedupeTargets(out: Target[]): Target[] {
+function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -632,27 +633,37 @@ function dedupeTargets(out: Target[]): Target[] {
     seen.add(key);
     unique.push(t);
   }
-  return unique;
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets,
+  };
 }
 
-/** Finds every GitHub repository or npm package a shell command would fetch or install, with truncation metadata. */
-export function extractTargetsWithMeta(command: string, opts: ExtractOptions = {}): ExtractTargetsResult {
+/** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
+export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  const unique = dedupeTargets(out);
-  const limit = opts.limit ?? 5;
-  const targets = unique.slice(0, limit);
-  return { targets, totalTargets: unique.length, truncated: unique.length > targets.length };
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+
+/** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
+export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
+  const out: Target[] = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
 }
 
 /** Finds every GitHub repository or npm package a shell command would fetch or install. */
 export function extractTargets(command: string, opts: ExtractOptions = {}): Target[] {
-  return extractTargetsWithMeta(command, opts).targets;
+  return extractTargetsDetailed(command, opts).targets;
 }
 
 /** Same as `extractTargets`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgv(argv: string[], opts: ExtractOptions = {}): Target[] {
-  const out: Target[] = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out).slice(0, opts.limit ?? 5);
+  return extractTargetsFromArgvDetailed(argv, opts).targets;
 }
