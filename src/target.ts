@@ -125,6 +125,14 @@ export function githubRefFromString(s: string): RepoRef | null {
 const SHORT_REF = new RegExp(String.raw`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
 const NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 const NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+export const PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+const PYPI_URL = /^https?:\/\/(?:www\.)?pypi\.org\/project\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\/|$|\?|#)/i;
+const PYPI_PREFIX_NAME = /^pypi:([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\[[^\]]*\])?(?:(?:===?|!=|~=|<=?|>=?|@)[^/]*)?$/i;
+
+/** PEP 503 package name normalization: collapse runs of `-`, `_`, `.` to `-` and lowercase. */
+export function normalizePypiName(name: string): string {
+  return name.replace(/[-_.]+/g, "-").toLowerCase();
+}
 
 /** Parses a GitHub shorthand reference (`owner/repo`, `github:owner/repo`, or `gh:owner/repo`, with optional `#ref`). */
 export function githubShortRefFromString(s: string): RepoRef | null {
@@ -134,7 +142,7 @@ export function githubShortRefFromString(s: string): RepoRef | null {
 
 /**
  * Parses a user-supplied target: a GitHub URL, `owner/repo`, `github:owner/repo`,
- * an npmjs.com URL, `npm:<package>` or a bare npm package name.
+ * an npmjs.com URL, `npm:<package>`, a pypi.org URL, `pypi:<package>`, or a bare npm package name.
  */
 export function parseTarget(input: string): Target | null {
   const raw = input.trim();
@@ -143,9 +151,17 @@ export function parseTarget(input: string): Target | null {
   const npmUrl = raw.match(NPM_URL);
   if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
 
+  const pypiUrl = raw.match(PYPI_URL);
+  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
+
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
     return ref ? { kind: "github", ref, raw } : null;
+  }
+
+  if (/^pypi:/i.test(raw)) {
+    const m = raw.match(PYPI_PREFIX_NAME);
+    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
   }
 
   if (raw.startsWith("npm:") || raw.startsWith("@")) {

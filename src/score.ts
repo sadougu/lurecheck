@@ -57,9 +57,11 @@ export function decide(
   const coverage = coverageOf(data);
 
   const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  // If an npm package claims an unrelated repo with no provenance, that repo's trust must not mask the mismatch.
-  const unverifiedNpmLink = risk.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
-  const trustScore = unverifiedNpmLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
+  // If an npm or PyPI package claims an unrelated repo without verification, that repo's trust must not mask the mismatch.
+  const unverifiedPackageLink = risk.some(
+    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH",
+  );
+  const trustScore = unverifiedPackageLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
   const critical = risk.some((e) => e.severity === "critical");
   const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
 

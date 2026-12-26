@@ -56,11 +56,13 @@ export function hookTargets(input: HookInput): HookTargetsResult {
 }
 
 function inspectTarget(r: CheckResult): string {
-  return r.npmPackage ? `npm:${sanitizeInlineText(r.npmPackage)}` : sanitizeInlineText(r.repo ?? r.target);
+  if (r.npmPackage) return `npm:${sanitizeInlineText(r.npmPackage)}`;
+  if (r.pypiPackage) return `pypi:${sanitizeInlineText(r.pypiPackage)}`;
+  return sanitizeInlineText(r.repo ?? r.target);
 }
 
 function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 
 function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
@@ -130,7 +132,7 @@ function canonicalAllowKey(raw: string): string | null {
   if (!trimmed) return null;
   const parsed = parseTarget(trimmed);
   if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `npm:${parsed.name}`;
+  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
 }
 
 /** Parses `LURECHECK_ALLOW` (comma-separated targets) into canonical lowercase keys. */
@@ -152,6 +154,13 @@ function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
     // Any package can claim any repository, so an allowed repository covers only a package shown to belong to it.
     const unproven =
       r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") ||
+      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
+  }
+  if (r.pypiPackage) {
+    if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
+    const unproven =
+      r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") ||
       ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
@@ -330,6 +339,7 @@ export async function runHookOnInput(
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...(t.kind === "npm" ? { npmPackage: t.name } : {}),
+      ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
       verdict: "incomplete",
       score: 0,
       evidence: [],

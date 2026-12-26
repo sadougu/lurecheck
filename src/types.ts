@@ -34,7 +34,8 @@ export interface RepoRef {
 
 export type Target =
   | { kind: "github"; ref: RepoRef; raw: string }
-  | { kind: "npm"; name: string; raw: string };
+  | { kind: "npm"; name: string; raw: string }
+  | { kind: "pypi"; name: string; raw: string };
 
 export type FailureReason =
   | "rate-limit"
@@ -75,6 +76,7 @@ export interface CheckResult {
   target: string;
   repo: string | null;
   npmPackage?: string;
+  pypiPackage?: string;
   verdict: Verdict;
   score: number;
   evidence: Evidence[];
@@ -119,6 +121,7 @@ export interface ScannedEntry {
   target: string;
   repo: string | null;
   npmPackage?: string;
+  pypiPackage?: string;
   verdict: Verdict;
   score: number;
   result: CheckResult;
@@ -254,6 +257,12 @@ export interface NpmInfo {
   latest: string | null;
 }
 
+export interface PypiInfo {
+  name: string;
+  repository: RepoRef | null;
+  latest: string | null;
+}
+
 export interface RepoData {
   ref: RepoRef;
   meta?: RepoMeta;
@@ -268,6 +277,7 @@ export interface RepoData {
   impersonation?: ImpersonationInfo | null;
   mcpRegistry?: McpRegistryInfo;
   npm?: NpmInfo;
+  pypi?: PypiInfo;
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
   missing: string[];

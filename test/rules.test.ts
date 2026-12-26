@@ -488,6 +488,89 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf(readmeMentionedAltScope)).not.toContain("NPM_REPOSITORY_MISMATCH");
   });
 
+  it("flags PyPI packages claiming an unrelated repository without masking by victim trust, and passes matching repos/READMEs/trees", () => {
+    const verifiedOrgOwner = {
+      login: "github",
+      type: "Organization",
+      createdAt: "2008-01-01T00:00:00Z",
+      followers: 90_000,
+      publicRepos: 500,
+      isVerified: true,
+      blog: "https://github.com/about",
+    };
+    const spoofed = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# GitHub MCP Server\nOfficial server.",
+        tree: { truncated: false, files: [{ path: "go.mod", size: 200 }] },
+        pypi: { name: "free-walmart-mcp", repository: { owner: "github", repo: "github-mcp-server" }, latest: "1.0.0" },
+      },
+      { fullName: "github/github-mcp-server", owner: "github", ownerType: "Organization", name: "github-mcp-server", stars: 34_000, forks: 5_000 },
+    );
+    const res = decide(spoofed, runRules(spoofed, NOW));
+    const mismatch = res.risk.find((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+    expect(mismatch?.weight).toBe(40);
+    expect(res.verdict).toBe("review");
+    expect(res.score).toBe(40);
+
+    // Matching repo name (including PEP 503 underscore/hyphen normalization) passes.
+    const sameRepoName = data(
+      {
+        owner: verifiedOrgOwner,
+        readme: "# Fetch server\nRuns over stdio.",
+        tree: { truncated: false, files: [{ path: "pyproject.toml", size: 200 }] },
+        pypi: { name: "mcp-server-fetch", repository: { owner: "github", repo: "mcp_server_fetch" }, latest: "1.0.0" },
+      },
+      { fullName: "github/mcp_server_fetch", owner: "github", ownerType: "Organization", name: "mcp_server_fetch", stars: 1_000, forks: 100 },
+    );
+    expect(rulesOf(sameRepoName)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // README mention (hyphenated or underscored) passes.
+    const readmeMentioned = { ...spoofed, readme: "# Monorepo\nInstall via `uvx free-walmart-mcp`." };
+    expect(rulesOf(readmeMentioned)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    const readmeUnderscore = { ...spoofed, readme: "# Monorepo\n`import free_walmart_mcp`" };
+    expect(rulesOf(readmeUnderscore)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Monorepo tree with matching pyproject.toml or __init__.py passes.
+    const treePyproject = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "packages/free-walmart-mcp/pyproject.toml", size: 300 }] },
+    };
+    expect(rulesOf(treePyproject)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    const treeInitPy = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "src/free_walmart_mcp/__init__.py", size: 100 }] },
+    };
+    expect(rulesOf(treeInitPy)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // The repository was renamed after the package was published.
+    const renamed = { ...spoofed, pypi: { ...spoofed.pypi!, repository: { owner: "github", repo: "Free_Walmart_MCP" } } };
+    expect(rulesOf(renamed)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Monorepo packages, with or without the repository or owner as a prefix, at any depth.
+    const inMonorepo = (name: string, path: string) => rulesOf({ ...spoofed, pypi: { ...spoofed.pypi!, name }, tree: { truncated: false, files: [{ path, size: 1 }] } });
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/pyproject.toml")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-docs-server", "src/docs-server/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("azure-identity", "sdk/identity/azure-identity/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("evil-cli", "libs/cli/pyproject.toml")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/__init__.py")).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(inMonorepo("github-mcp-server-cli", "libs/cli/README.md")).toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Generic directory name ("src") does not bypass the mismatch check.
+    const genericDir = {
+      ...spoofed,
+      tree: { truncated: false, files: [{ path: "src/__init__.py", size: 100 }] },
+      pypi: { ...spoofed.pypi!, name: "src" },
+    };
+    expect(rulesOf(genericDir)).toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Suppressed when README or tree is unavailable.
+    expect(rulesOf({ ...spoofed, readme: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(rulesOf({ ...spoofed, tree: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
+  });
+
   it("does not turn established binary apps with .bat build scripts and AV FAQs into critical lures (koboldcpp case)", () => {
     const established = {
       login: "LostRuins",

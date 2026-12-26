@@ -2,22 +2,22 @@ import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError } from "./github/http.js";
 import { IocStore } from "./sources/ioc.js";
-import { lookupNpm } from "./sources/registries.js";
+import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { runRules } from "./rules.js";
 import { decide } from "./score.js";
 import { parseTarget } from "./target.js";
 import type { CheckResult, FailureReason, RepoData, Target } from "./types.js";
 
-function formatNpmError(pkgName: string, reason: FailureReason, status?: number): string {
+function formatRegistryError(ecosystem: "npm" | "PyPI", pkgName: string, reason: FailureReason, status?: number): string {
   switch (reason) {
     case "timeout":
-      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
+      return `Timed out while looking up ${ecosystem} package "${pkgName}". Check your network connection and retry.`;
     case "server-error":
-      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
+      return `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
     case "rate-limit":
-      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
+      return `${ecosystem} registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
     default:
-      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
+      return `Network error while looking up ${ecosystem} package "${pkgName}". Check your internet connection or proxy settings and retry.`;
   }
 }
 
@@ -120,18 +120,19 @@ export class Checker {
     const checkedAt = this.now().toISOString();
     const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository, npm package or PyPI package: ${raw}` };
     }
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
-    let npmStaleFetchedAt: number | null = null;
+    let pypiInfo: RepoData["pypi"];
+    let registryStaleFetchedAt: number | null = null;
     let ref;
     if (target.kind === "npm") {
       try {
         npmInfo = (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          npmStaleFetchedAt = ts;
+          registryStaleFetchedAt = ts;
         })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
@@ -147,10 +148,10 @@ export class Checker {
             reason,
             failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
           },
-          error: formatNpmError(target.name, reason, status),
+          error: formatRegistryError("npm", target.name, reason, status),
         };
       }
-      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
+      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
         return {
           ...base,
@@ -182,6 +183,60 @@ export class Checker {
         };
       }
       ref = npmInfo.repository;
+    } else if (target.kind === "pypi") {
+      try {
+        pypiInfo = (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
+          registryStaleFetchedAt = ts;
+        })) ?? undefined;
+      } catch (err) {
+        const { reason, status } = classifyError(err);
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["pypi"],
+            reason,
+            failures: [{ collector: "pypi", reason, ...(status !== undefined ? { status } : {}) }],
+          },
+          error: formatRegistryError("PyPI", target.name, reason, status),
+        };
+      }
+      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
+      if (!pypiInfo) {
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: pypiStaleIso ? "incomplete" : "not-found",
+          ...(pypiStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: true,
+            missing: [],
+            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
+          },
+          error: "PyPI package not found",
+        };
+      }
+      if (!pypiInfo.repository) {
+        return {
+          ...base,
+          repo: null,
+          pypiPackage: target.name,
+          verdict: "incomplete",
+          ...(pypiStaleIso ? { stale: true } : {}),
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
+          },
+          error: "The PyPI package does not name a GitHub repository, so its source cannot be checked.",
+        };
+      }
+      ref = pypiInfo.repository;
     } else {
       ref = target.ref;
     }
@@ -194,10 +249,11 @@ export class Checker {
       now: this.now(),
     });
     if (npmInfo) data.npm = npmInfo;
-    if (npmStaleFetchedAt !== null) {
+    if (pypiInfo) data.pypi = pypiInfo;
+    if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
-      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 
@@ -209,6 +265,7 @@ export class Checker {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...(npmInfo ? { npmPackage: npmInfo.name } : {}),
+      ...(pypiInfo ? { pypiPackage: pypiInfo.name } : {}),
       verdict: d.verdict,
       score: d.score,
       evidence: d.risk,

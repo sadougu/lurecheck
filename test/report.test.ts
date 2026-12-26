@@ -517,4 +517,65 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("handles PyPI not-found, missing GitHub repository, resolved package display, and network errors", async () => {
+    const mock = makeRepoTransport({
+      onUrl: (url) => {
+        if (url === "https://pypi.org/pypi/missing-py/json") {
+          return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+        }
+        if (url === "https://pypi.org/pypi/no-repo-py/json") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ info: { name: "no-repo-py", version: "0.1.0", project_urls: { Homepage: "https://example.com" } } }),
+          };
+        }
+        if (url === "https://pypi.org/pypi/demo/json") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              info: {
+                name: "demo",
+                version: "1.0.0",
+                project_urls: { Source: "https://github.com/acme/demo" },
+              },
+            }),
+          };
+        }
+        return null;
+      },
+    });
+
+    const checker = new Checker({ transport: mock.transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const notFound = await checker.check("pypi:missing-py");
+    expect(notFound.verdict).toBe("not-found");
+    expect(notFound.pypiPackage).toBe("missing-py");
+    expect(formatResult(notFound, "en")).toContain("missing-py → ?");
+    expect(formatResult(notFound, "en")).not.toContain("private repositories");
+
+    const noRepo = await checker.check("pypi:no-repo-py");
+    expect(noRepo.verdict).toBe("incomplete");
+    expect(noRepo.pypiPackage).toBe("no-repo-py");
+    expect(noRepo.coverage.missing).toEqual(["repository"]);
+
+    const ok = await checker.check("https://pypi.org/project/demo/");
+    expect(ok.verdict).toBe("no-lure-signals");
+    expect(ok.pypiPackage).toBe("demo");
+    expect(ok.repo).toBe("acme/demo");
+    expect(formatResult(ok, "en")).toContain("demo → acme/demo");
+
+    const failTransport: Transport = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const failChecker = new Checker({ transport: failTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const err = await failChecker.check("pypi:demo");
+    expect(err.verdict).toBe("error");
+    expect(err.pypiPackage).toBe("demo");
+    expect(err.failureReason).toBe("network");
+    expect(err.error).toContain("PyPI");
+    expect(err.error).not.toContain("TypeError");
+  });
 });

@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-CABTK2PO.mjs";
+} from "./chunk-3W4CHBAD.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-SJI4MY2T.mjs";
+} from "./chunk-TLDNRBAS.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -19,7 +19,7 @@ import {
   checkerOptionsFromEnv,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-A5JI6Y7T.mjs";
+} from "./chunk-T2RFZKFT.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36709,6 +36709,7 @@ var checkResultShape = {
   target: external_exports.string(),
   repo: external_exports.string().nullable(),
   npmPackage: external_exports.string().optional(),
+  pypiPackage: external_exports.string().optional(),
   verdict: verdictSchema,
   score: external_exports.number(),
   evidence: external_exports.array(evidenceSchema),
@@ -36743,7 +36744,7 @@ var scanReportOutputShape = {
 };
 var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 var MAX_DATA_ITEMS = 10;
 var MAX_DATA_DEPTH = 3;
@@ -36774,6 +36775,7 @@ function serializeResult(r, lang = "en") {
     target: sanitizeInlineText(r.target),
     repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
     ...r.npmPackage !== void 0 ? { npmPackage: sanitizeInlineText(r.npmPackage) } : {},
+    ...r.pypiPackage !== void 0 ? { pypiPackage: sanitizeInlineText(r.pypiPackage) } : {},
     verdict: r.verdict,
     score: r.score,
     evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
@@ -36835,7 +36837,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       title: "Check a repository, skill or MCP server before installing it",
       description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
-        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, or npm:<package>"),
+        target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: checkResultShape,
@@ -36854,7 +36856,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "check_install_command",
     {
       title: "Check what a shell command would install",
-      description: "Finds every GitHub repo or npm package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/pip git+ URLs, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
+      description: "Finds every GitHub repo, npm package or PyPI package that a shell command would clone, download or install (git clone, gh repo clone, npx, npm -g, uvx/uv/pip/pipx, curl/wget downloads, claude mcp add, brew tap) and checks each one. " + GUIDANCE,
       inputSchema: {
         command: external_exports.string().describe("The shell command you are about to run"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
@@ -36868,7 +36870,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         limit: MAX_COMMAND_TARGETS
       });
       if (targets.length === 0) {
-        const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repository or npm package found in this command.";
+        const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
           structuredContent: { results: [], truncated: false, totalTargets: 0, uncheckedTargets: [] }

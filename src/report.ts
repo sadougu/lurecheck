@@ -37,9 +37,10 @@ function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>
 }
 
 export function resultSubject(r: CheckResult): string {
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  if (npmPackage) return repo ? `${npmPackage} → ${repo}` : npmPackage;
+  if (cleanPkg) return repo ? `${cleanPkg} → ${repo}` : cleanPkg;
   return repo ?? sanitizeInlineText(r.target);
 }
 
@@ -96,9 +97,10 @@ function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenI
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
-  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const pkg = r.npmPackage ?? r.pypiPackage;
+  const cleanPkg = pkg ? sanitizeInlineText(pkg) : undefined;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = npmPackage ? `${npmPackage} → ${repo ?? "?"}` : (repo ?? sanitizeInlineText(r.target));
+  const subject = cleanPkg ? `${cleanPkg} → ${repo ?? "?"}` : (repo ?? sanitizeInlineText(r.target));
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
@@ -180,7 +182,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (hint) lines.push(paint("yellow", hint));
   }
 
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
     lines.push(
       paint(
         "yellow",
@@ -209,7 +211,7 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
     case "local-only":
       return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
     case "unsupported-source":
-      return lang === "zh" ? "PyPI 包或容器镜像，暂不支持检查（未检查）" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
+      return lang === "zh" ? "容器镜像或暂不支持的启动方式（未检查）" : "container image or unsupported launcher, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
     case "no-targets":

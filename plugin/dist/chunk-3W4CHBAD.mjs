@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-SJI4MY2T.mjs";
+} from "./chunk-TLDNRBAS.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -19,7 +19,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-A5JI6Y7T.mjs";
+} from "./chunk-T2RFZKFT.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -408,17 +408,17 @@ function inferAgentFromPath(filePath) {
   return "MCP Config";
 }
 function targetKey(t) {
-  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `npm:${t.name}`;
+  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 function sanitizeTarget(t) {
   if (t.kind === "github") {
     const clean = `${t.ref.owner}/${t.ref.repo}`;
     return { kind: "github", ref: t.ref, raw: clean };
   }
-  return { kind: "npm", name: t.name, raw: `npm:${t.name}` };
+  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
 }
 function dedupeTargetList(targets) {
   const seen = /* @__PURE__ */ new Set();
@@ -452,9 +452,8 @@ function pickSafeServerSpec(raw) {
   return spec.command || spec.url ? spec : null;
 }
 var UNSUPPORTED_LAUNCHERS = {
-  uvx: /^/,
-  uv: /^(tool|--with|--from)\b/,
-  pipx: /^(run|install)$/,
+  uv: /^--with\b/,
+  // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/
@@ -723,6 +722,7 @@ async function scanLocalConfigs(checker, opts = {}) {
           target: targetLabel(t),
           repo: res.repo,
           ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
+          ...res.pypiPackage ? { pypiPackage: res.pypiPackage } : {},
           verdict: res.verdict,
           score: res.score,
           result: res
@@ -769,7 +769,7 @@ var HELP = `lurecheck ${VERSION} \u2014 is this repo, skill or MCP server what i
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package> or a package name
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -928,11 +928,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-APAL6Y6E.mjs");
+      const { runHook } = await import("./hook-CJAYPHB6.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-IJBHDCVE.mjs");
+      const { runMcpServer } = await import("./mcp-FLG2QHWL.mjs");
       await runMcpServer();
       return -1;
     }
