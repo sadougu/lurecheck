@@ -1,4 +1,4 @@
-import type { Coverage, Evidence, RepoData, Verdict } from "./types.js";
+import type { Coverage, Evidence, FailureReason, RepoData, Verdict } from "./types.js";
 
 export const HIGH_THRESHOLD = 60;
 export const REVIEW_THRESHOLD = 30;
@@ -6,12 +6,43 @@ export const REVIEW_THRESHOLD = 30;
 /** Collectors whose absence means a "no signals" result cannot be trusted. */
 const ESSENTIAL = ["meta", "readme", "commits", "tree"];
 
+const REASON_PRIORITY: FailureReason[] = [
+  "rate-limit",
+  "forbidden",
+  "legal-unavailable",
+  "token-invalid",
+  "budget",
+  "timeout",
+  "server-error",
+  "network",
+];
+
+function primaryReason(data: RepoData, missing: string[]): Coverage["reason"] {
+  if (data.rateLimited) return "rate-limit";
+  const failures = data.failures ?? [];
+  if (failures.length > 0) {
+    const metaFailure = failures.find((f) => f.collector === "meta");
+    if (metaFailure) return metaFailure.reason;
+    for (const r of REASON_PRIORITY) {
+      if (failures.some((f) => f.reason === r)) return r;
+    }
+    return failures[0]!.reason;
+  }
+  return missing.length > 0 ? "fetch-errors" : undefined;
+}
+
 export function coverageOf(data: RepoData): Coverage {
   const missing = [...new Set(data.missing)];
+  const reason = primaryReason(data, missing);
   return {
     complete: missing.length === 0,
     missing,
-    ...(missing.length > 0 ? { reason: data.rateLimited ? ("rate-limit" as const) : ("fetch-errors" as const) } : {}),
+    ...(reason ? { reason } : {}),
+    ...(data.failures && data.failures.length > 0 ? { failures: data.failures } : {}),
+    ...(data.resetAt ? { resetAt: data.resetAt } : {}),
+    ...(data.stale ? { stale: true } : {}),
+    ...(data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {}),
+    ...(data.tokenInvalid ? { tokenInvalid: true } : {}),
   };
 }
 
@@ -32,11 +63,12 @@ export function decide(
 
   let verdict: Verdict;
   if (data.ioc) verdict = "known-malicious";
-  else if (data.notFound) verdict = "not-found";
+  // Expired cache can still prove a risk, but it cannot clear a repository: it may have changed since.
+  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
   else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
   return { verdict, score, risk, trust, coverage };

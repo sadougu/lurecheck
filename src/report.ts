@@ -1,4 +1,4 @@
-import type { CheckResult, Evidence, Lang, Verdict } from "./types.js";
+import type { CheckResult, Evidence, FailureReason, Lang, Verdict } from "./types.js";
 
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
   const v = (argLang ?? env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
@@ -45,6 +45,49 @@ export function oneLineReason(r: CheckResult, lang: Lang): string {
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
 
+function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenInvalidAlreadyShown = false): string | null {
+  switch (reason) {
+    case "rate-limit":
+      if (resetAt) {
+        return lang === "zh"
+          ? `GitHub API 额度不够（将于 ${resetAt} 重置）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
+          : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+      }
+      return lang === "zh"
+        ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
+        : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+    case "budget":
+      return lang === "zh"
+        ? "本次检查的 GitHub API 调用预算已用完，部分数据未采集完成。请稍后重试或单独检查该仓库。"
+        : "Reached the per-check GitHub API call budget before all collectors finished. Retry later or check a single repository.";
+    case "token-invalid":
+      if (tokenInvalidAlreadyShown) return null;
+      return lang === "zh"
+        ? "GitHub 认证失败（HTTP 401）。请设置有效的 GITHUB_TOKEN 或运行 `gh auth login`。"
+        : "GitHub authentication failed (HTTP 401). Set a valid GITHUB_TOKEN or run `gh auth login`.";
+    case "forbidden":
+      return lang === "zh"
+        ? "访问该仓库或接口受限（HTTP 403）。请检查仓库权限、SSO 授权，或设置 GITHUB_TOKEN / 运行 `gh auth login`。"
+        : "Access to this repository or endpoint is restricted (HTTP 403). Check permissions, SSO authorization, or set GITHUB_TOKEN / run `gh auth login`.";
+    case "legal-unavailable":
+      return lang === "zh"
+        ? "该仓库因法律原因不可用（HTTP 451，例如 DMCA 下架），无法检查。"
+        : "This repository is unavailable for legal reasons (HTTP 451, such as a DMCA takedown) and cannot be inspected.";
+    case "timeout":
+      return lang === "zh"
+        ? "网络请求超时未能完成。请检查网络连接后重试。"
+        : "A network request timed out before completing. Check your network connection and retry.";
+    case "server-error":
+      return lang === "zh"
+        ? "远程服务返回了 5xx 错误，通常是临时故障，请稍后重试。"
+        : "The remote service returned a 5xx server error. This is usually temporary — wait a moment and retry.";
+    case "network":
+      return lang === "zh"
+        ? "因网络错误无法连接远程服务。请检查网络连接或代理设置后重试。"
+        : "Could not reach the remote service due to a network error. Check your internet connection or proxy settings and retry.";
+  }
+}
+
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
@@ -52,7 +95,8 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
-  lines.push(r.verdict === "error" || r.verdict === "not-found" ? label : `${label}   ${paint("dim", scoreText)}`);
+  const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
   if (r.error) lines.push(paint("dim", `  ${r.error}`));
   lines.push("");
 
@@ -63,22 +107,58 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   }
   if (r.evidence.length || r.trust.length) lines.push("");
 
-  const cov = r.coverage.complete
-    ? lang === "zh" ? "数据完整" : "complete"
-    : lang === "zh" ? `缺少：${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
-  lines.push(
-    paint("dim", lang === "zh" ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次` : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`),
-  );
-  if (r.coverage.reason === "rate-limit") {
+  if (r.verdict !== "not-found" && r.verdict !== "error") {
+    const cov = r.coverage.complete
+      ? lang === "zh" ? "数据完整" : "complete"
+      : lang === "zh" ? `缺少：${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
+    lines.push(
+      paint("dim", lang === "zh" ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次` : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`),
+    );
+  }
+
+  const isStale = Boolean(r.stale || r.coverage.stale);
+  if (isStale) {
+    const ts = r.coverage.staleFetchedAt;
+    const staleMsg = ts
+      ? lang === "zh"
+        ? `实时请求失败，本次结果来自过期缓存（抓取于 ${ts}），信号可能已过期。`
+        : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.`
+      : lang === "zh"
+        ? "实时请求失败，本次结果来自过期缓存，信号可能已过期。"
+        : "Served from stale cache because a live request failed; results may be outdated.";
+    lines.push(paint("yellow", staleMsg));
+  }
+
+  const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
+  if (isTokenInvalid) {
     lines.push(
       paint(
         "yellow",
         lang === "zh"
-          ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
-          : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.",
+          ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
+          : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
       ),
     );
   }
+
+  const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
+  const resetAt = r.resetAt ?? r.coverage.resetAt;
+  if (reason) {
+    const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
+    if (hint) lines.push(paint("yellow", hint));
+  }
+
+  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? "未认证时，GitHub 对私有仓库也会返回 404。如果这是私有仓库，请设置 GITHUB_TOKEN 或运行 `gh auth login`。"
+          : "GitHub also returns 404 for private repositories when unauthenticated. If this is a private repo, set GITHUB_TOKEN or run `gh auth login`.",
+      ),
+    );
+  }
+
   if (r.verdict === "no-lure-signals") {
     lines.push(
       paint(

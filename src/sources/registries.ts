@@ -1,4 +1,4 @@
-import type { Http } from "../github/http.js";
+import { HttpStatusError, isRateLimitResponse, type Http, type HttpResponse } from "../github/http.js";
 import { githubRefFromString, refKey } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, RepoRef } from "../types.js";
 
@@ -11,11 +11,24 @@ interface RegistryEntry {
   repository?: { url?: string };
 }
 
+function registryError(registry: string, { status, ...rest }: HttpResponse): Error {
+  const message = `${registry} HTTP ${status}`;
+  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
+  if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
+  return new Error(message);
+}
+
 /** Looks the repository up in the official MCP Registry (search by repo name, match by URL). */
-export async function lookupMcpRegistry(http: Http, ref: RepoRef, signal?: AbortSignal): Promise<McpRegistryInfo> {
+export async function lookupMcpRegistry(
+  http: Http,
+  ref: RepoRef,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<McpRegistryInfo> {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response } = await http.get(url, { Accept: "application/json" }, DAY, signal);
-  if (response.status !== 200) throw new Error(`MCP registry HTTP ${response.status}`);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
+  if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+  if (response.status !== 200) throw registryError("MCP registry", response);
   const data = JSON.parse(response.body) as { servers?: RegistryEntry[] };
   const want = refKey(ref);
   const names: string[] = [];
@@ -60,12 +73,22 @@ function extractProvenance(version: NpmVersionMeta | undefined): boolean {
 }
 
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
-export async function lookupNpm(http: Http, name: string, signal?: AbortSignal): Promise<NpmInfo | null> {
+export async function lookupNpm(
+  http: Http,
+  name: string,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<NpmInfo | null> {
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
+  const fetchMeta = async (suffix = "") => {
+    const { response, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+    return response;
+  };
 
   if (!isScoped) {
-    const { response } = await http.get(`https://registry.npmjs.org/${path}/latest`, { Accept: "application/json" }, DAY / 4, signal);
+    const response = await fetchMeta("/latest");
     if (response.status === 200) {
       const version = JSON.parse(response.body) as NpmVersionMeta;
       const repository =
@@ -82,13 +105,13 @@ export async function lookupNpm(http: Http, name: string, signal?: AbortSignal):
         };
       }
     } else if (response.status !== 404 && response.status !== 405) {
-      throw new Error(`npm registry HTTP ${response.status}`);
+      throw registryError("npm registry", response);
     }
   }
 
-  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
+  const response = await fetchMeta();
   if (response.status === 404) return null;
-  if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
+  if (response.status !== 200) throw registryError("npm registry", response);
   const data = JSON.parse(response.body) as {
     repository?: string | { url?: string };
     homepage?: string;

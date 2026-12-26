@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { BudgetError, Http, RateLimitError, type HttpOptions } from "./http.js";
+import {
+  BudgetError,
+  Http,
+  HttpStatusError,
+  isRateLimitResponse,
+  RateLimitError,
+  type HttpOptions,
+  type HttpResponse,
+} from "./http.js";
 
 export const API = "https://api.github.com";
 const API_TTL_MS = 15 * 60 * 1000;
@@ -66,6 +74,8 @@ export class GitHubClient {
   readonly token: string | null;
   budget: number;
   calls = 0;
+  stale = false;
+  staleFetchedAt: number | null = null;
   readonly signal?: AbortSignal;
   private readonly waitOnSearchLimit: boolean;
   private readonly state: PoolState;
@@ -97,6 +107,16 @@ export class GitHubClient {
     return this.state.remainingBy.core ?? null;
   }
 
+  /** True once the configured GitHub token was rejected with HTTP 401. */
+  get tokenInvalid(): boolean {
+    return this.state.tokenInvalid;
+  }
+
+  /** True when requests currently carry a valid GitHub token. */
+  get hasActiveToken(): boolean {
+    return this.activeToken() !== null;
+  }
+
   /** Forgets known limits after a reset (batch runs). */
   resetLimits(): void {
     this.state.limited.clear();
@@ -112,10 +132,43 @@ export class GitHubClient {
   startCheck(budget = this.budget): void {
     this.calls = 0;
     this.budget = budget;
+    this.stale = false;
+    this.staleFetchedAt = null;
   }
 
   private activeToken(): string | null {
     return this.state.tokenInvalid ? null : this.token;
+  }
+
+  private recordStale(fetchedAt?: number): void {
+    this.stale = true;
+    if (fetchedAt !== undefined && (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)) {
+      this.staleFetchedAt = fetchedAt;
+    }
+  }
+
+  private recordResponseHeaders(response: HttpResponse, pool: "core" | "search", countCall: boolean): "core" | "search" {
+    if (countCall) this.calls++;
+    const reported = response.headers["x-ratelimit-resource"];
+    const resource = reported === "core" || reported === "search" ? reported : pool;
+    const rem = response.headers["x-ratelimit-remaining"];
+    if (rem !== undefined) this.state.remainingBy[resource] = Number(rem);
+    const reset = response.headers["x-ratelimit-reset"];
+    if (reset !== undefined) this.state.resetBy[resource] = Number(reset);
+    const retryAfter = response.headers["retry-after"];
+    if (retryAfter !== undefined) {
+      const secs = Number(retryAfter);
+      if (Number.isFinite(secs) && secs > 0) {
+        const until = Math.ceil(Date.now() / 1000) + secs;
+        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]!) {
+          this.state.resetBy[resource] = until;
+        }
+      }
+    }
+    if (isRateLimitResponse(response)) {
+      this.state.limited.add(resource);
+    }
+    return resource;
   }
 
   private headers(accept: string, token: string | null): Record<string, string> {
@@ -128,43 +181,45 @@ export class GitHubClient {
   }
 
   /**
-   * GET an api.github.com path. Returns null on 404/409/451 (or 403 that is not a rate limit,
-   * e.g. endpoints restricted to collaborators). Throws RateLimitError / BudgetError.
+   * GET an api.github.com path. Checks fresh disk cache before quota/budget gates.
+   * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
   async get(path: string, accept = "application/vnd.github+json", allowRetry = true): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
-    if (this.state.limited.has(pool)) {
-      const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
-      if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 70_000) {
-        await sleep(resetMs + 1500, this.signal);
-        this.state.limited.delete(pool);
-      } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-        this.state.limited.delete(pool);
-      } else {
-        throw new RateLimitError();
-      }
-    }
-    if (this.calls >= this.budget) throw new BudgetError();
     const url = path.startsWith("http") ? path : `${API}${path}`;
     const token = this.activeToken();
-    const { response, fromNetwork } = await this.http.get(url, this.headers(accept, token), API_TTL_MS, this.signal);
-    if (fromNetwork) this.calls++;
 
-    const reported = response.headers["x-ratelimit-resource"];
-    const resource = reported === "core" || reported === "search" ? reported : pool;
-    const rem = response.headers["x-ratelimit-remaining"];
-    if (fromNetwork && rem !== undefined) this.state.remainingBy[resource] = Number(rem);
-    const reset = response.headers["x-ratelimit-reset"];
-    if (fromNetwork && reset !== undefined) this.state.resetBy[resource] = Number(reset);
-    const retryAfter = response.headers["retry-after"];
-    if (fromNetwork && retryAfter !== undefined) {
-      const secs = Number(retryAfter);
-      if (Number.isFinite(secs) && secs > 0) {
-        const until = Math.ceil(Date.now() / 1000) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]!) {
-          this.state.resetBy[resource] = until;
-        }
-      }
+    const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
+      url,
+      this.headers(accept, token),
+      API_TTL_MS,
+      this.signal,
+      {
+        beforeNetwork: async () => {
+          if (this.state.limited.has(pool)) {
+            const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
+            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 70_000) {
+              await sleep(resetMs + 1500, this.signal);
+              this.state.limited.delete(pool);
+            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
+              this.state.limited.delete(pool);
+            } else {
+              throw new RateLimitError();
+            }
+          }
+          if (this.calls >= this.budget) throw new BudgetError();
+        },
+        onNetworkResponse: (res) => {
+          this.recordResponseHeaders(res, pool, true);
+        },
+      },
+    );
+
+    if (stale) this.recordStale(fetchedAt);
+
+    let resource = pool;
+    if (fromNetwork) {
+      resource = this.recordResponseHeaders(response, pool, true);
     }
 
     if (response.status === 401) {
@@ -173,11 +228,11 @@ export class GitHubClient {
         this.state.tokenInvalid = true;
         return this.get(path, accept, false);
       }
-      throw new Error(`GitHub API 401 for ${path}`);
+      throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
 
     if (response.status === 403 || response.status === 429) {
-      if (rem === "0" || response.status === 429 || /rate limit/i.test(response.body)) {
+      if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
         if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
           const resetMs = (this.state.resetBy[resource] ?? 0) * 1000 - Date.now();
@@ -189,10 +244,16 @@ export class GitHubClient {
         }
         throw new RateLimitError();
       }
-      return null;
+      throw new HttpStatusError(403, "forbidden", `GitHub API 403 for ${path}`);
     }
-    if (response.status === 404 || response.status === 409 || response.status === 451) return null;
+    if (response.status === 451) {
+      throw new HttpStatusError(451, "legal-unavailable", `GitHub API 451 for ${path}`);
+    }
+    if (response.status === 404 || response.status === 409) return null;
     if (response.status === 599) throw new Error(response.body);
+    if (response.status >= 500 && response.status < 600) {
+      throw new HttpStatusError(response.status, "server-error", `GitHub API ${response.status} for ${path}`);
+    }
     if (response.status >= 400) throw new Error(`GitHub API ${response.status} for ${path}`);
     return { status: response.status, body: response.body };
   }

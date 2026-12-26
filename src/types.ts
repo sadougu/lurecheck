@@ -36,10 +36,35 @@ export type Target =
   | { kind: "github"; ref: RepoRef; raw: string }
   | { kind: "npm"; name: string; raw: string };
 
+export type FailureReason =
+  | "rate-limit"
+  | "budget"
+  | "token-invalid"
+  | "forbidden"
+  | "legal-unavailable"
+  | "network"
+  | "timeout"
+  | "server-error";
+
+export interface FailureDetail {
+  collector: string;
+  reason: FailureReason;
+  status?: number;
+}
+
 export interface Coverage {
   complete: boolean;
   missing: string[];
-  reason?: "rate-limit" | "fetch-errors";
+  reason?: "rate-limit" | "fetch-errors" | FailureReason;
+  failures?: FailureDetail[];
+  /** ISO timestamp when the GitHub core quota resets, if known. */
+  resetAt?: string;
+  /** True when at least one response was served from stale disk cache. */
+  stale?: boolean;
+  /** ISO timestamp of the oldest stale cached response used. */
+  staleFetchedAt?: string;
+  /** True when the configured GitHub token was rejected (HTTP 401). */
+  tokenInvalid?: boolean;
 }
 
 export interface CheckResult {
@@ -54,6 +79,16 @@ export interface CheckResult {
   apiCalls: number;
   checkedAt: string;
   error?: string;
+  /** Structured primary failure reason when the check could not complete cleanly. */
+  failureReason?: FailureReason;
+  /** ISO timestamp when the GitHub core quota resets, if known. */
+  resetAt?: string;
+  /** True when at least one response was served from stale disk cache. */
+  stale?: boolean;
+  /** True when the configured GitHub token was rejected (HTTP 401). */
+  tokenInvalid?: boolean;
+  /** True when a GitHub repository was not found while running unauthenticated. */
+  unauthenticated?: boolean;
 }
 
 // ---- collected data -------------------------------------------------------
@@ -159,6 +194,12 @@ export interface RepoData {
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
   missing: string[];
+  failures?: FailureDetail[];
   rateLimited: boolean;
   notFound: boolean;
+  resetAt?: string;
+  stale?: boolean;
+  staleFetchedAt?: string;
+  tokenInvalid?: boolean;
+  unauthenticated?: boolean;
 }

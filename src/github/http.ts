@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { FailureReason } from "../types.js";
+
+export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface HttpResponse {
   status: number;
@@ -23,6 +26,69 @@ export class BudgetError extends Error {
     super(message);
     this.name = "BudgetError";
   }
+}
+
+export class HttpStatusError extends Error {
+  readonly status: number;
+  readonly reason: FailureReason;
+
+  constructor(status: number, reason: FailureReason, message: string) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+export function isRateLimitResponse(res: HttpResponse): boolean {
+  if (res.status === 429) return true;
+  if (res.status === 403) {
+    return res.headers["x-ratelimit-remaining"] === "0" || /rate limit/i.test(res.body);
+  }
+  return false;
+}
+
+function isStaleFallbackStatus(res: HttpResponse): boolean {
+  return isRateLimitResponse(res) || (res.status >= 500 && res.status < 600);
+}
+
+export function classifyError(err: unknown): { reason: FailureReason; status?: number } {
+  if (err instanceof RateLimitError) return { reason: "rate-limit" };
+  if (err instanceof BudgetError) return { reason: "budget" };
+  if (err instanceof HttpStatusError) return { reason: err.reason, status: err.status };
+
+  if (err && typeof err === "object") {
+    const e = err as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+    const name = typeof e.name === "string" ? e.name : "";
+    const msg = typeof e.message === "string" ? e.message : "";
+    const code = typeof e.code === "string" ? e.code : "";
+    const causeCode =
+      e.cause && typeof e.cause === "object" && typeof (e.cause as { code?: unknown }).code === "string"
+        ? (e.cause as { code: string }).code
+        : "";
+
+    if (
+      name === "TimeoutError" ||
+      name === "AbortError" ||
+      code === "ETIMEDOUT" ||
+      causeCode === "ETIMEDOUT" ||
+      /\b(timeout|timed out|aborted)\b/i.test(msg)
+    ) {
+      return { reason: "timeout" };
+    }
+
+    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\bGitHub API\s+(\d{3})\b/i.exec(msg);
+    if (httpMatch) {
+      const status = Number(httpMatch[1]);
+      if (status === 401) return { reason: "token-invalid", status };
+      if (status === 403) return { reason: "forbidden", status };
+      if (status === 429) return { reason: "rate-limit", status };
+      if (status === 451) return { reason: "legal-unavailable", status };
+      if (status >= 500 && status < 600) return { reason: "server-error", status };
+    }
+  }
+
+  return { reason: "network" };
 }
 
 const KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
@@ -91,11 +157,29 @@ export interface HttpOptions {
   /** Write every live response into this directory (fixture recording). */
   recordDir?: string | null;
   userAgent?: string;
+  /** Maximum age (ms) of a stale cache entry eligible for stale-if-error fallback. Default: 24h. */
+  maxStaleMs?: number;
+}
+
+export interface HttpGetOptions {
+  /** Pre-network gate (e.g. quota or budget check) called only when fresh cache misses. */
+  beforeNetwork?: () => Promise<void> | void;
+  /** Invoked when a live network error response triggers stale-if-error fallback. */
+  onNetworkResponse?: (res: HttpResponse) => void;
+  /** Override maximum stale age (ms) for this request. */
+  maxStaleMs?: number;
+}
+
+export interface HttpGetResult {
+  response: HttpResponse;
+  fromNetwork: boolean;
+  stale?: boolean;
+  fetchedAt?: number;
 }
 
 /**
  * Small HTTP layer shared by the GitHub client and the other sources:
- * on-disk cache with ETag revalidation, fixture replay and fixture recording.
+ * on-disk cache with ETag revalidation, bounded stale-if-error fallback, fixture replay and fixture recording.
  */
 export class Http {
   readonly transport: Transport;
@@ -103,6 +187,7 @@ export class Http {
   readonly fixtureDir: string | null;
   readonly recordDir: string | null;
   readonly userAgent: string;
+  readonly maxStaleMs: number;
 
   constructor(opts: HttpOptions = {}) {
     this.transport = opts.transport ?? fetchTransport;
@@ -110,18 +195,28 @@ export class Http {
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
+    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
+    this.maxStaleMs =
+      opts.maxStaleMs !== undefined
+        ? opts.maxStaleMs
+        : Number.isFinite(envMaxStale) && envMaxStale >= 0
+          ? envMaxStale
+          : DEFAULT_MAX_STALE_MS;
   }
 
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
+   * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
   async get(
     url: string,
     headers: Record<string, string>,
     ttlMs: number,
     signal?: AbortSignal,
-  ): Promise<{ response: HttpResponse; fromNetwork: boolean }> {
+    opts?: HttpGetOptions,
+  ): Promise<HttpGetResult> {
     const accept = headers.Accept ?? headers.accept ?? "";
     const authed = Boolean(headers.Authorization ?? headers.authorization);
 
@@ -139,26 +234,57 @@ export class Http {
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
-    if (cached && Date.now() - cached.fetchedAt < ttl) {
-      return { response: cached, fromNetwork: false };
+    const now = Date.now();
+    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+      return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
+    }
+
+    const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
+    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+
+    if (opts?.beforeNetwork) {
+      try {
+        await opts.beforeNetwork();
+      } catch (err) {
+        if (staleEligible && cached) {
+          return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+        }
+        throw err;
+      }
     }
 
     const reqHeaders: Record<string, string> = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
 
-    const res = await this.transport(url, reqHeaders, signal);
-    if (res.status === 304 && cached) {
-      this.writeCache({ ...cached, fetchedAt: Date.now() }, authed);
-      return { response: cached, fromNetwork: false };
+    let res: HttpResponse;
+    try {
+      res = await this.transport(url, reqHeaders, signal);
+    } catch (err) {
+      if (staleEligible && cached && !signal?.aborted) {
+        return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+      }
+      throw err;
     }
 
-    const entry: CacheEntry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt: Date.now() };
+    if (res.status === 304 && cached) {
+      const refreshedAt = Date.now();
+      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
+    }
+
+    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+      opts?.onNetworkResponse?.(res);
+      return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+    }
+
+    const fetchedAt = Date.now();
+    const entry: CacheEntry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
     if (this.recordDir) {
       mkdirSync(this.recordDir, { recursive: true });
       writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
-    return { response: res, fromNetwork: true };
+    return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
 
   private readCache(url: string, accept: string, authed: boolean): CacheEntry | null {

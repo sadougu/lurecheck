@@ -37,6 +37,7 @@ import { createHash } from "crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
+var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
     super(message);
@@ -49,6 +50,51 @@ var BudgetError = class extends Error {
     this.name = "BudgetError";
   }
 };
+var HttpStatusError = class extends Error {
+  status;
+  reason;
+  constructor(status, reason, message) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
+    this.reason = reason;
+  }
+};
+function isRateLimitResponse(res) {
+  if (res.status === 429) return true;
+  if (res.status === 403) {
+    return res.headers["x-ratelimit-remaining"] === "0" || /rate limit/i.test(res.body);
+  }
+  return false;
+}
+function isStaleFallbackStatus(res) {
+  return isRateLimitResponse(res) || res.status >= 500 && res.status < 600;
+}
+function classifyError(err) {
+  if (err instanceof RateLimitError) return { reason: "rate-limit" };
+  if (err instanceof BudgetError) return { reason: "budget" };
+  if (err instanceof HttpStatusError) return { reason: err.reason, status: err.status };
+  if (err && typeof err === "object") {
+    const e = err;
+    const name = typeof e.name === "string" ? e.name : "";
+    const msg = typeof e.message === "string" ? e.message : "";
+    const code = typeof e.code === "string" ? e.code : "";
+    const causeCode = e.cause && typeof e.cause === "object" && typeof e.cause.code === "string" ? e.cause.code : "";
+    if (name === "TimeoutError" || name === "AbortError" || code === "ETIMEDOUT" || causeCode === "ETIMEDOUT" || /\b(timeout|timed out|aborted)\b/i.test(msg)) {
+      return { reason: "timeout" };
+    }
+    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\bGitHub API\s+(\d{3})\b/i.exec(msg);
+    if (httpMatch) {
+      const status = Number(httpMatch[1]);
+      if (status === 401) return { reason: "token-invalid", status };
+      if (status === 403) return { reason: "forbidden", status };
+      if (status === 429) return { reason: "rate-limit", status };
+      if (status === 451) return { reason: "legal-unavailable", status };
+      if (status >= 500 && status < 600) return { reason: "server-error", status };
+    }
+  }
+  return { reason: "network" };
+}
 var KEPT_HEADERS = ["etag", "x-ratelimit-remaining", "x-ratelimit-reset", "x-ratelimit-resource", "retry-after", "content-type", "link"];
 function combinedSignal(timeoutMs, signal) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -95,18 +141,23 @@ var Http = class {
   fixtureDir;
   recordDir;
   userAgent;
+  maxStaleMs;
   constructor(opts = {}) {
     this.transport = opts.transport ?? fetchTransport;
     this.cacheDir = opts.cacheDir === void 0 ? defaultCacheDir() : opts.cacheDir;
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
+    const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
+    this.maxStaleMs = opts.maxStaleMs !== void 0 ? opts.maxStaleMs : Number.isFinite(envMaxStale) && envMaxStale >= 0 ? envMaxStale : DEFAULT_MAX_STALE_MS;
   }
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
-   * Returns `{ response, fromNetwork }`; a 304 revalidation counts as not from the network.
+   * Returns `{ response, fromNetwork, stale, fetchedAt }`; a 304 revalidation counts as not from the network.
+   * When `ttlMs > 0`, bounded stale cache may be served if `beforeNetwork` throws, transport throws,
+   * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
-  async get(url, headers, ttlMs, signal) {
+  async get(url, headers, ttlMs, signal, opts) {
     const accept = headers.Accept ?? headers.accept ?? "";
     const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
@@ -120,23 +171,50 @@ var Http = class {
     const cached = this.readCache(url, accept, authed);
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
-    if (cached && Date.now() - cached.fetchedAt < ttl) {
-      return { response: cached, fromNetwork: false };
+    const now = Date.now();
+    if (ttl > 0 && cached && now - cached.fetchedAt < ttl) {
+      return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
+    }
+    const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
+    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    if (opts?.beforeNetwork) {
+      try {
+        await opts.beforeNetwork();
+      } catch (err) {
+        if (staleEligible && cached) {
+          return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+        }
+        throw err;
+      }
     }
     const reqHeaders = { "User-Agent": this.userAgent, ...headers };
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
-    const res = await this.transport(url, reqHeaders, signal);
-    if (res.status === 304 && cached) {
-      this.writeCache({ ...cached, fetchedAt: Date.now() }, authed);
-      return { response: cached, fromNetwork: false };
+    let res;
+    try {
+      res = await this.transport(url, reqHeaders, signal);
+    } catch (err) {
+      if (staleEligible && cached && !signal?.aborted) {
+        return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+      }
+      throw err;
     }
-    const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt: Date.now() };
+    if (res.status === 304 && cached) {
+      const refreshedAt = Date.now();
+      this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
+      return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
+    }
+    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+      opts?.onNetworkResponse?.(res);
+      return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+    }
+    const fetchedAt = Date.now();
+    const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) this.writeCache(entry, authed);
     if (this.recordDir) {
       mkdirSync(this.recordDir, { recursive: true });
       writeFileSync(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
-    return { response: res, fromNetwork: true };
+    return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
   readCache(url, accept, authed) {
     if (!this.cacheDir) return null;
@@ -416,6 +494,8 @@ var GitHubClient = class _GitHubClient {
   token;
   budget;
   calls = 0;
+  stale = false;
+  staleFetchedAt = null;
   signal;
   waitOnSearchLimit;
   state;
@@ -442,6 +522,14 @@ var GitHubClient = class _GitHubClient {
   get remaining() {
     return this.state.remainingBy.core ?? null;
   }
+  /** True once the configured GitHub token was rejected with HTTP 401. */
+  get tokenInvalid() {
+    return this.state.tokenInvalid;
+  }
+  /** True when requests currently carry a valid GitHub token. */
+  get hasActiveToken() {
+    return this.activeToken() !== null;
+  }
   /** Forgets known limits after a reset (batch runs). */
   resetLimits() {
     this.state.limited.clear();
@@ -455,9 +543,40 @@ var GitHubClient = class _GitHubClient {
   startCheck(budget = this.budget) {
     this.calls = 0;
     this.budget = budget;
+    this.stale = false;
+    this.staleFetchedAt = null;
   }
   activeToken() {
     return this.state.tokenInvalid ? null : this.token;
+  }
+  recordStale(fetchedAt) {
+    this.stale = true;
+    if (fetchedAt !== void 0 && (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)) {
+      this.staleFetchedAt = fetchedAt;
+    }
+  }
+  recordResponseHeaders(response, pool, countCall) {
+    if (countCall) this.calls++;
+    const reported = response.headers["x-ratelimit-resource"];
+    const resource = reported === "core" || reported === "search" ? reported : pool;
+    const rem = response.headers["x-ratelimit-remaining"];
+    if (rem !== void 0) this.state.remainingBy[resource] = Number(rem);
+    const reset = response.headers["x-ratelimit-reset"];
+    if (reset !== void 0) this.state.resetBy[resource] = Number(reset);
+    const retryAfter = response.headers["retry-after"];
+    if (retryAfter !== void 0) {
+      const secs = Number(retryAfter);
+      if (Number.isFinite(secs) && secs > 0) {
+        const until = Math.ceil(Date.now() / 1e3) + secs;
+        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
+          this.state.resetBy[resource] = until;
+        }
+      }
+    }
+    if (isRateLimitResponse(response)) {
+      this.state.limited.add(resource);
+    }
+    return resource;
   }
   headers(accept, token) {
     const h = {
@@ -468,52 +587,52 @@ var GitHubClient = class _GitHubClient {
     return h;
   }
   /**
-   * GET an api.github.com path. Returns null on 404/409/451 (or 403 that is not a rate limit,
-   * e.g. endpoints restricted to collaborators). Throws RateLimitError / BudgetError.
+   * GET an api.github.com path. Checks fresh disk cache before quota/budget gates.
+   * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
   async get(path, accept = "application/vnd.github+json", allowRetry = true) {
     const pool = resourceFor(path);
-    if (this.state.limited.has(pool)) {
-      const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
-      if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
-        await sleep(resetMs + 1500, this.signal);
-        this.state.limited.delete(pool);
-      } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-        this.state.limited.delete(pool);
-      } else {
-        throw new RateLimitError();
-      }
-    }
-    if (this.calls >= this.budget) throw new BudgetError();
     const url = path.startsWith("http") ? path : `${API}${path}`;
     const token = this.activeToken();
-    const { response, fromNetwork } = await this.http.get(url, this.headers(accept, token), API_TTL_MS, this.signal);
-    if (fromNetwork) this.calls++;
-    const reported = response.headers["x-ratelimit-resource"];
-    const resource = reported === "core" || reported === "search" ? reported : pool;
-    const rem = response.headers["x-ratelimit-remaining"];
-    if (fromNetwork && rem !== void 0) this.state.remainingBy[resource] = Number(rem);
-    const reset = response.headers["x-ratelimit-reset"];
-    if (fromNetwork && reset !== void 0) this.state.resetBy[resource] = Number(reset);
-    const retryAfter = response.headers["retry-after"];
-    if (fromNetwork && retryAfter !== void 0) {
-      const secs = Number(retryAfter);
-      if (Number.isFinite(secs) && secs > 0) {
-        const until = Math.ceil(Date.now() / 1e3) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
-          this.state.resetBy[resource] = until;
+    const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
+      url,
+      this.headers(accept, token),
+      API_TTL_MS,
+      this.signal,
+      {
+        beforeNetwork: async () => {
+          if (this.state.limited.has(pool)) {
+            const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
+            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
+              await sleep(resetMs + 1500, this.signal);
+              this.state.limited.delete(pool);
+            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
+              this.state.limited.delete(pool);
+            } else {
+              throw new RateLimitError();
+            }
+          }
+          if (this.calls >= this.budget) throw new BudgetError();
+        },
+        onNetworkResponse: (res) => {
+          this.recordResponseHeaders(res, pool, true);
         }
       }
+    );
+    if (stale) this.recordStale(fetchedAt);
+    let resource = pool;
+    if (fromNetwork) {
+      resource = this.recordResponseHeaders(response, pool, true);
     }
     if (response.status === 401) {
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
         return this.get(path, accept, false);
       }
-      throw new Error(`GitHub API 401 for ${path}`);
+      throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
     if (response.status === 403 || response.status === 429) {
-      if (rem === "0" || response.status === 429 || /rate limit/i.test(response.body)) {
+      if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
         if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
           const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
@@ -525,10 +644,16 @@ var GitHubClient = class _GitHubClient {
         }
         throw new RateLimitError();
       }
-      return null;
+      throw new HttpStatusError(403, "forbidden", `GitHub API 403 for ${path}`);
     }
-    if (response.status === 404 || response.status === 409 || response.status === 451) return null;
+    if (response.status === 451) {
+      throw new HttpStatusError(451, "legal-unavailable", `GitHub API 451 for ${path}`);
+    }
+    if (response.status === 404 || response.status === 409) return null;
     if (response.status === 599) throw new Error(response.body);
+    if (response.status >= 500 && response.status < 600) {
+      throw new HttpStatusError(response.status, "server-error", `GitHub API ${response.status} for ${path}`);
+    }
     if (response.status >= 400) throw new Error(`GitHub API ${response.status} for ${path}`);
     return { status: response.status, body: response.body };
   }
@@ -615,12 +740,41 @@ var IocStore = class _IocStore {
 var HIGH_THRESHOLD = 60;
 var REVIEW_THRESHOLD = 30;
 var ESSENTIAL = ["meta", "readme", "commits", "tree"];
+var REASON_PRIORITY = [
+  "rate-limit",
+  "forbidden",
+  "legal-unavailable",
+  "token-invalid",
+  "budget",
+  "timeout",
+  "server-error",
+  "network"
+];
+function primaryReason(data, missing) {
+  if (data.rateLimited) return "rate-limit";
+  const failures = data.failures ?? [];
+  if (failures.length > 0) {
+    const metaFailure = failures.find((f) => f.collector === "meta");
+    if (metaFailure) return metaFailure.reason;
+    for (const r of REASON_PRIORITY) {
+      if (failures.some((f) => f.reason === r)) return r;
+    }
+    return failures[0].reason;
+  }
+  return missing.length > 0 ? "fetch-errors" : void 0;
+}
 function coverageOf(data) {
   const missing = [...new Set(data.missing)];
+  const reason = primaryReason(data, missing);
   return {
     complete: missing.length === 0,
     missing,
-    ...missing.length > 0 ? { reason: data.rateLimited ? "rate-limit" : "fetch-errors" } : {}
+    ...reason ? { reason } : {},
+    ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
+    ...data.resetAt ? { resetAt: data.resetAt } : {},
+    ...data.stale ? { stale: true } : {},
+    ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
+    ...data.tokenInvalid ? { tokenInvalid: true } : {}
   };
 }
 function decide(data, evidence) {
@@ -634,11 +788,11 @@ function decide(data, evidence) {
   const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
   let verdict;
   if (data.ioc) verdict = "known-malicious";
-  else if (data.notFound) verdict = "not-found";
+  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
   else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
   return { verdict, score, risk, trust, coverage };
 }
@@ -664,10 +818,17 @@ var VERDICT_RANK = {
 // src/sources/registries.ts
 var MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
 var DAY = 24 * 60 * 60 * 1e3;
-async function lookupMcpRegistry(http, ref, signal) {
+function registryError(registry, { status, ...rest }) {
+  const message = `${registry} HTTP ${status}`;
+  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
+  if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
+  return new Error(message);
+}
+async function lookupMcpRegistry(http, ref, signal, onStale) {
   const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response } = await http.get(url, { Accept: "application/json" }, DAY, signal);
-  if (response.status !== 200) throw new Error(`MCP registry HTTP ${response.status}`);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
+  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+  if (response.status !== 200) throw registryError("MCP registry", response);
   const data = JSON.parse(response.body);
   const want = refKey(ref);
   const names = [];
@@ -698,11 +859,16 @@ function extractProvenance(version) {
   const att = version?.dist?.attestations;
   return Boolean(att && typeof att === "object" && (att.provenance || att.url));
 }
-async function lookupNpm(http, name, signal) {
+async function lookupNpm(http, name, signal, onStale) {
   const isScoped = name.startsWith("@");
   const path = isScoped ? name.replace("/", "%2F") : name;
+  const fetchMeta = async (suffix = "") => {
+    const { response: response2, stale, fetchedAt } = await http.get(`https://registry.npmjs.org/${path}${suffix}`, { Accept: "application/json" }, DAY / 4, signal);
+    if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+    return response2;
+  };
   if (!isScoped) {
-    const { response: response2 } = await http.get(`https://registry.npmjs.org/${path}/latest`, { Accept: "application/json" }, DAY / 4, signal);
+    const response2 = await fetchMeta("/latest");
     if (response2.status === 200) {
       const version2 = JSON.parse(response2.body);
       const repository2 = parseRepoField(version2.repository) ?? parseRepoField(version2.bugs) ?? parseRepoField(version2.homepage);
@@ -715,12 +881,12 @@ async function lookupNpm(http, name, signal) {
         };
       }
     } else if (response2.status !== 404 && response2.status !== 405) {
-      throw new Error(`npm registry HTTP ${response2.status}`);
+      throw registryError("npm registry", response2);
     }
   }
-  const { response } = await http.get(`https://registry.npmjs.org/${path}`, { Accept: "application/json" }, DAY / 4, signal);
+  const response = await fetchMeta();
   if (response.status === 404) return null;
-  if (response.status !== 200) throw new Error(`npm registry HTTP ${response.status}`);
+  if (response.status !== 200) throw registryError("npm registry", response);
   const data = JSON.parse(response.body);
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : void 0;
@@ -797,15 +963,23 @@ function parseTree(j) {
 function isBot(login) {
   return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
 }
+async function nullIfBlocked(probe) {
+  try {
+    return await probe;
+  } catch (err) {
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable")) return null;
+    throw err;
+  }
+}
 async function findImpersonation(gh, meta, commits) {
   if (meta.fork || meta.stars >= 5e4) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
   const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
   if (foreign?.authorLogin) {
-    const orig = await gh.json(`/repos/${foreign.authorLogin}/${meta.name}`);
+    const orig = await nullIfBlocked(gh.json(`/repos/${foreign.authorLogin}/${meta.name}`));
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
+      const commit = await nullIfBlocked(gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"));
       if (commit) {
         return {
           original: orig.full_name,
@@ -852,10 +1026,40 @@ async function findImpersonation(gh, meta, commits) {
 async function collectRepo(ref, deps) {
   const { gh } = deps;
   const data = { ref, missing: [], rateLimited: false, notFound: false };
+  const failures = [];
+  let extraStale = false;
+  let extraStaleFetchedAt = null;
   const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+  const recordExtraStale = (fetchedAt) => {
+    extraStale = true;
+    if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
+      extraStaleFetchedAt = fetchedAt;
+    }
+  };
+  const finalize = () => {
+    if (failures.length > 0) data.failures = failures;
+    if (gh.tokenInvalid) data.tokenInvalid = true;
+    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
+      data.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
+    const stale = gh.stale || extraStale;
+    if (stale) {
+      data.stale = true;
+      const oldest = gh.staleFetchedAt !== null && extraStaleFetchedAt !== null ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt) : gh.staleFetchedAt ?? extraStaleFetchedAt;
+      if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
+    }
+    if (!gh.hasActiveToken) data.unauthenticated = true;
+    return data;
+  };
   const note = (name, err) => {
     data.missing.push(name);
-    if (err instanceof RateLimitError) data.rateLimited = true;
+    const classified = classifyError(err);
+    failures.push({
+      collector: name,
+      reason: classified.reason,
+      ...classified.status !== void 0 ? { status: classified.status } : {}
+    });
+    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
   };
   let metaJson;
   try {
@@ -863,12 +1067,12 @@ async function collectRepo(ref, deps) {
   } catch (err) {
     note("meta", err);
     data.ioc = (await iocPromise)?.lookup(ref) ?? null;
-    return data;
+    return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
     data.ioc = (await iocPromise)?.lookup(ref) ?? null;
-    return data;
+    return finalize();
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
@@ -929,12 +1133,12 @@ async function collectRepo(ref, deps) {
     }),
     ...needsMcpRegistry ? [
       runTask("mcpRegistry", async () => {
-        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
+        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
       })
     ] : []
   ];
   await Promise.all(parallelTasks);
-  return data;
+  return finalize();
 }
 
 // src/readme.ts
@@ -1850,6 +2054,18 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 }
 
 // src/check.ts
+function formatNpmError(pkgName, reason, status) {
+  switch (reason) {
+    case "timeout":
+      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
+    case "server-error":
+      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
+    case "rate-limit":
+      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
+    default:
+      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
+  }
+}
 function checkerOptionsFromEnv(env = process.env) {
   const record = env.LURECHECK_RECORD_DIR || null;
   return {
@@ -1904,15 +2120,45 @@ var Checker = class {
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
+    let npmStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo = await lookupNpm(gh.http, target.name, opts.signal) ?? void 0;
+        npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
+          npmStaleFetchedAt = ts;
+        }) ?? void 0;
       } catch (err) {
-        return { ...base, repo: null, npmPackage: target.name, verdict: "error", coverage: { complete: false, missing: ["npm"] }, error: String(err) };
+        const { reason, status } = classifyError(err);
+        return {
+          ...base,
+          repo: null,
+          npmPackage: target.name,
+          verdict: "error",
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["npm"],
+            reason,
+            failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
+          },
+          error: formatNpmError(target.name, reason, status)
+        };
       }
+      const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : void 0;
       if (!npmInfo) {
-        return { ...base, repo: null, npmPackage: target.name, verdict: "not-found", coverage: { complete: true, missing: [] }, error: "npm package not found" };
+        return {
+          ...base,
+          repo: null,
+          npmPackage: target.name,
+          verdict: npmStaleIso ? "incomplete" : "not-found",
+          ...npmStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: true,
+            missing: [],
+            ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
+          },
+          error: "npm package not found"
+        };
       }
       if (!npmInfo.repository) {
         return {
@@ -1920,7 +2166,12 @@ var Checker = class {
           repo: null,
           npmPackage: target.name,
           verdict: "incomplete",
-          coverage: { complete: false, missing: ["repository"] },
+          ...npmStaleIso ? { stale: true } : {},
+          coverage: {
+            complete: false,
+            missing: ["repository"],
+            ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
+          },
           error: "The npm package does not name a GitHub repository, so its source cannot be checked."
         };
       }
@@ -1935,8 +2186,15 @@ var Checker = class {
       now: this.now()
     });
     if (npmInfo) data.npm = npmInfo;
+    if (npmStaleFetchedAt !== null) {
+      data.stale = true;
+      const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
+      const oldest = Number.isFinite(existing) ? Math.min(existing, npmStaleFetchedAt) : npmStaleFetchedAt;
+      data.staleFetchedAt = new Date(oldest).toISOString();
+    }
     const evidence = runRules(data, this.now());
     const d = decide(data, evidence);
+    const primaryFailureReason = d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : void 0;
     return {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
@@ -1947,7 +2205,12 @@ var Checker = class {
       trust: d.trust,
       coverage: d.coverage,
       apiCalls: gh.calls,
-      checkedAt
+      checkedAt,
+      ...primaryFailureReason ? { failureReason: primaryFailureReason } : {},
+      ...d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {},
+      ...d.coverage.stale ? { stale: true } : {},
+      ...d.coverage.tokenInvalid ? { tokenInvalid: true } : {},
+      ...d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}
     };
   }
 };

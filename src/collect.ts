@@ -1,11 +1,12 @@
 import type { GitHubClient } from "./github/client.js";
-import { RateLimitError } from "./github/http.js";
+import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import { levenshtein, looksLikeAgentArtifact } from "./util.js";
 import type {
   CommitInfo,
   DailyStars,
+  FailureDetail,
   ImpersonationInfo,
   OwnerInfo,
   ReleaseInfo,
@@ -94,6 +95,16 @@ function isBot(login: string): boolean {
   return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
 }
 
+/** A blocked (403) or taken-down (451) candidate cannot be compared: treat it as absent so the remaining probes still run. */
+async function nullIfBlocked<T>(probe: Promise<T | null>): Promise<T | null> {
+  try {
+    return await probe;
+  } catch (err) {
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable")) return null;
+    throw err;
+  }
+}
+
 /**
  * Finds the repository this one copies or mimics.
  * 1. copied history: the newest commit by someone other than the owner names an original
@@ -113,9 +124,9 @@ export async function findImpersonation(
 
   const foreign = commits?.find((c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin));
   if (foreign?.authorLogin) {
-    const orig = await gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`);
+    const orig = await nullIfBlocked(gh.json<Json>(`/repos/${foreign.authorLogin}/${meta.name}`));
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
+      const commit = await nullIfBlocked(gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"));
       if (commit) {
         return {
           original: orig.full_name,
@@ -178,11 +189,46 @@ export interface CollectDeps {
 export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<RepoData> {
   const { gh } = deps;
   const data: RepoData = { ref, missing: [], rateLimited: false, notFound: false };
+  const failures: FailureDetail[] = [];
+  let extraStale = false;
+  let extraStaleFetchedAt: number | null = null;
   const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+
+  const recordExtraStale = (fetchedAt: number) => {
+    extraStale = true;
+    if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
+      extraStaleFetchedAt = fetchedAt;
+    }
+  };
+
+  const finalize = (): RepoData => {
+    if (failures.length > 0) data.failures = failures;
+    if (gh.tokenInvalid) data.tokenInvalid = true;
+    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
+      data.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
+    const stale = gh.stale || extraStale;
+    if (stale) {
+      data.stale = true;
+      const oldest =
+        gh.staleFetchedAt !== null && extraStaleFetchedAt !== null
+          ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt)
+          : (gh.staleFetchedAt ?? extraStaleFetchedAt);
+      if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
+    }
+    if (!gh.hasActiveToken) data.unauthenticated = true;
+    return data;
+  };
 
   const note = (name: string, err: unknown) => {
     data.missing.push(name);
-    if (err instanceof RateLimitError) data.rateLimited = true;
+    const classified = classifyError(err);
+    failures.push({
+      collector: name,
+      reason: classified.reason,
+      ...(classified.status !== undefined ? { status: classified.status } : {}),
+    });
+    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
   };
 
   let metaJson: Json | null;
@@ -191,12 +237,12 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   } catch (err) {
     note("meta", err);
     data.ioc = (await iocPromise)?.lookup(ref) ?? null;
-    return data;
+    return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
     data.ioc = (await iocPromise)?.lookup(ref) ?? null;
-    return data;
+    return finalize();
   }
   const meta = parseMeta(metaJson);
   data.meta = meta;
@@ -269,12 +315,12 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     ...(needsMcpRegistry
       ? [
           runTask("mcpRegistry", async () => {
-            data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal);
+            data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
           }),
         ]
       : []),
   ];
 
   await Promise.all(parallelTasks);
-  return data;
+  return finalize();
 }

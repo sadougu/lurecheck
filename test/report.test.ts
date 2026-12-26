@@ -1,0 +1,430 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Checker } from "../src/check.js";
+import type { HttpResponse, Transport } from "../src/github/http.js";
+import { runHookOnInput } from "../src/hook.js";
+import { formatResult } from "../src/report.js";
+import type { CheckResult, FailureReason } from "../src/types.js";
+
+function ageCacheFiles(cacheDir: string, ageMs: number): number {
+  const httpDir = join(cacheDir, "http");
+  const targetTs = Date.now() - ageMs;
+  for (const file of readdirSync(httpDir)) {
+    const full = join(httpDir, file);
+    const entry = JSON.parse(readFileSync(full, "utf8")) as { fetchedAt: number };
+    entry.fetchedAt = targetTs;
+    writeFileSync(full, JSON.stringify(entry));
+  }
+  return targetTs;
+}
+
+function makeRepoTransport(overrides?: {
+  onUrl?: (url: string, headers: Record<string, string>) => HttpResponse | Promise<HttpResponse> | null;
+}) {
+  let networkCalls = 0;
+  const transport: Transport = async (url, headers): Promise<HttpResponse> => {
+    networkCalls++;
+    if (overrides?.onUrl) {
+      const custom = await overrides.onUrl(url, headers);
+      if (custom) return custom;
+    }
+    if (url.endsWith("/repos/acme/demo")) {
+      return {
+        status: 200,
+        headers: { etag: '"v1"' },
+        body: JSON.stringify({
+          full_name: "acme/demo",
+          owner: { login: "acme", type: "User" },
+          name: "demo",
+          description: "demo repo",
+          fork: false,
+          archived: false,
+          stargazers_count: 10,
+          forks_count: 1,
+          subscribers_count: 1,
+          open_issues_count: 0,
+          has_issues: true,
+          topics: [],
+          language: "TypeScript",
+          created_at: "2024-01-01T00:00:00Z",
+          pushed_at: "2026-11-01T00:00:00Z",
+          default_branch: "main",
+          size: 10,
+        }),
+      };
+    }
+    if (url.includes("/readme")) return { status: 200, headers: {}, body: "# demo" };
+    if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+    if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+    if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+    if (url.includes("/users/acme")) {
+      return {
+        status: 200,
+        headers: {},
+        body: '{"login":"acme","type":"User","created_at":"2020-01-01T00:00:00Z","followers":10,"public_repos":5}',
+      };
+    }
+    if (url.includes("/search/repositories")) return { status: 200, headers: {}, body: '{"items":[]}' };
+    return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+  };
+  return {
+    transport,
+    get networkCalls() {
+      return networkCalls;
+    },
+    resetCalls() {
+      networkCalls = 0;
+    },
+  };
+}
+
+describe("formatResult diagnostics and bilingual hints", () => {
+  const baseResult: CheckResult = {
+    target: "acme/demo",
+    repo: "acme/demo",
+    verdict: "incomplete",
+    score: 0,
+    evidence: [],
+    trust: [],
+    coverage: { complete: false, missing: ["meta"], reason: "rate-limit", resetAt: "2026-12-25T21:00:00.000Z" },
+    failureReason: "rate-limit",
+    resetAt: "2026-12-25T21:00:00.000Z",
+    apiCalls: 1,
+    checkedAt: "2026-12-25T20:00:00.000Z",
+  };
+
+  it("omits score 0/100 on incomplete verdicts and shows quota reset time in en and zh", () => {
+    const en = formatResult(baseResult, "en");
+    expect(en).not.toContain("score 0/100");
+    expect(en).toContain("2026-12-25T21:00:00.000Z");
+    expect(en).toContain("GITHUB_TOKEN");
+
+    const zh = formatResult(baseResult, "zh");
+    expect(zh).not.toContain("风险分 0/100");
+    expect(zh).toContain("2026-12-25T21:00:00.000Z");
+    expect(zh).toContain("GITHUB_TOKEN");
+  });
+
+  it("omits Coverage: complete on not-found and error verdicts", () => {
+    const notFound: CheckResult = {
+      ...baseResult,
+      verdict: "not-found",
+      coverage: { complete: true, missing: [] },
+      failureReason: undefined,
+      resetAt: undefined,
+      unauthenticated: true,
+    };
+    const enNotFound = formatResult(notFound, "en");
+    expect(enNotFound).not.toContain("Coverage: complete");
+    expect(enNotFound).not.toContain("score 0/100");
+    expect(enNotFound).toContain("private");
+    expect(enNotFound).toContain("GITHUB_TOKEN");
+
+    const zhNotFound = formatResult(notFound, "zh");
+    expect(zhNotFound).not.toContain("覆盖：数据完整");
+    expect(zhNotFound).toContain("私有仓库");
+
+    const errResult: CheckResult = {
+      ...baseResult,
+      verdict: "error",
+      coverage: { complete: true, missing: [] },
+      failureReason: "network",
+      resetAt: undefined,
+      error: 'Network error while looking up npm package "demo".',
+    };
+    expect(formatResult(errResult, "en")).not.toContain("Coverage: complete");
+    expect(formatResult(errResult, "zh")).not.toContain("覆盖：数据完整");
+  });
+
+  it("renders bilingual recovery hints for every failure category", () => {
+    const reasons: FailureReason[] = [
+      "rate-limit",
+      "budget",
+      "token-invalid",
+      "forbidden",
+      "legal-unavailable",
+      "network",
+      "timeout",
+      "server-error",
+    ];
+    for (const reason of reasons) {
+      const r: CheckResult = {
+        ...baseResult,
+        verdict: "incomplete",
+        failureReason: reason,
+        coverage: { complete: false, missing: ["meta"], reason },
+        resetAt: reason === "rate-limit" ? "2026-12-25T21:00:00.000Z" : undefined,
+      };
+      const en = formatResult(r, "en");
+      const zh = formatResult(r, "zh");
+      expect(en.split("\n").length).toBeGreaterThan(4);
+      expect(zh.split("\n").length).toBeGreaterThan(4);
+      expect(en).not.toEqual(zh);
+    }
+  });
+});
+
+describe("Checker end-to-end cache-first fallback and diagnostics", () => {
+  it("serves freshly cached repository with zero network calls when rateLimited or budget is zero", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-e2e-"));
+    try {
+      const mock = makeRepoTransport();
+      const checker = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const first = await checker.check("acme/demo");
+      expect(first.verdict).toBe("no-lure-signals");
+      expect(first.apiCalls).toBeGreaterThan(0);
+
+      // Exhaust rate limit on a separate uncached endpoint so gh.rateLimited becomes true.
+      const limitTransport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.endsWith("/repos/other/limit")) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "core",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        throw new Error(`Unexpected network call for ${url}`);
+      };
+      const limitedChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const limited = await limitedChecker.check("other/limit");
+      expect(limited.verdict).toBe("incomplete");
+      expect(limited.failureReason).toBe("rate-limit");
+      expect(limited.resetAt).toBeTruthy();
+      expect(limitedChecker.gh.rateLimited).toBe(true);
+
+      // Now check the freshly cached acme/demo with rateLimited === true: zero network calls!
+      const cachedUnderLimit = await limitedChecker.check("acme/demo");
+      expect(cachedUnderLimit.verdict).toBe("no-lure-signals");
+      expect(cachedUnderLimit.apiCalls).toBe(0);
+      expect(cachedUnderLimit.stale).toBeUndefined();
+
+      // And with budget: 0: zero network calls!
+      const zeroBudgetChecker = new Checker({ transport: limitTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true, budget: 0 });
+      const cachedZeroBudget = await zeroBudgetChecker.check("acme/demo");
+      expect(cachedZeroBudget.verdict).toBe("no-lure-signals");
+      expect(cachedZeroBudget.apiCalls).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("serves bounded stale cache with a warning on 403 rate-limit, 429, 503, and network errors", async () => {
+    const scenarios: Array<{ name: string; transport: Transport }> = [
+      {
+        name: "403 rate-limit",
+        transport: async () => ({
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1800) },
+          body: '{"message":"API rate limit exceeded"}',
+        }),
+      },
+      {
+        name: "429",
+        transport: async () => ({
+          status: 429,
+          headers: { "retry-after": "60" },
+          body: '{"message":"secondary rate limit"}',
+        }),
+      },
+      {
+        name: "503",
+        transport: async () => ({ status: 503, headers: {}, body: "Service Unavailable" }),
+      },
+      {
+        name: "network error",
+        transport: async () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-"));
+      try {
+        const mock = makeRepoTransport();
+        const warm = new Checker({ transport: mock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+        expect((await warm.check("acme/demo")).verdict).toBe("no-lure-signals");
+
+        // Age cache to 2 hours (expired past 15m TTL, within 24h maxStaleMs).
+        ageCacheFiles(dir, 2 * 60 * 60 * 1000);
+
+        const checker = new Checker({ transport: sc.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+        const r = await checker.check("acme/demo");
+        // Expired data cannot clear a repository.
+        expect(r.verdict, sc.name).toBe("incomplete");
+        expect(r.stale, sc.name).toBe(true);
+        expect(r.coverage.stale, sc.name).toBe(true);
+        expect(r.coverage.staleFetchedAt, sc.name).toBeTruthy();
+
+        const reportEn = formatResult(r, "en");
+        expect(reportEn, sc.name).toContain("stale cache");
+        const reportZh = formatResult(r, "zh");
+        expect(reportZh, sc.name).toContain("过期缓存");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("never lets an expired cache clear a repository, but keeps the risks it shows", async () => {
+    const down: Transport = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const zip = "https://raw.githubusercontent.com/acme/demo/main/app.zip";
+    const cases: { readme?: string; missing?: boolean; warm: string; stale: string; hook: RegExp }[] = [
+      { warm: "no-lure-signals", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
+      { missing: true, warm: "not-found", stale: "incomplete", hook: /Could not fully check acme\/demo/ },
+      { readme: `${zip} ${zip}`, warm: "high", stale: "high", hook: /"permissionDecision":"deny"/ },
+    ];
+    for (const c of cases) {
+      const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-hook-"));
+      try {
+        const mock = makeRepoTransport({
+          onUrl: (url) => {
+            if (c.missing) return { status: 404, headers: {}, body: "{}" };
+            return c.readme && url.includes("/readme") ? { status: 200, headers: {}, body: c.readme } : null;
+          },
+        });
+        const opts = { cacheDir: dir, token: null, ioc: null, skipRegistry: true };
+        const input = { tool_name: "Bash", tool_input: { command: "git clone https://github.com/acme/demo" } };
+        const warm = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: mock.transport }), lang: "en" });
+        expect(warm.results[0]?.verdict).toBe(c.warm);
+        ageCacheFiles(dir, 20 * 60 * 60 * 1000);
+        const stale = await runHookOnInput(input, { checker: new Checker({ ...opts, transport: down }), lang: "en" });
+        expect(stale.results[0]).toMatchObject({ verdict: c.stale, stale: true });
+        expect(stale.stdout).toMatch(c.hook);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("attaches invalid-token diagnostic on 401 while completing public checks unauthenticated", async () => {
+    const secretToken = "ghp_SUPER_SECRET_DO_NOT_LEAK_12345";
+    const mock = makeRepoTransport({
+      onUrl: (_url, headers) => {
+        if (headers.Authorization) {
+          return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+        }
+        return null;
+      },
+    });
+    const checker = new Checker({ transport: mock.transport, cacheDir: null, token: secretToken, ioc: null, skipRegistry: true });
+    const r = await checker.check("acme/demo");
+    expect(r.verdict).toBe("no-lure-signals");
+    expect(r.tokenInvalid).toBe(true);
+    expect(r.coverage.tokenInvalid).toBe(true);
+
+    const en = formatResult(r, "en");
+    expect(en).toContain("HTTP 401");
+    expect(en).toContain("GITHUB_TOKEN");
+    expect(en).not.toContain(secretToken);
+
+    const zh = formatResult(r, "zh");
+    expect(zh).toContain("HTTP 401");
+    expect(zh).not.toContain(secretToken);
+  });
+
+  it("reports access-restricted explanation on 403 and 451 metadata responses instead of NOT FOUND", async () => {
+    for (const [status, expectedReason] of [
+      [403, "forbidden"],
+      [451, "legal-unavailable"],
+    ] as const) {
+      const transport: Transport = async () => ({
+        status,
+        headers: {},
+        body: status === 403 ? '{"message":"Resource not accessible"}' : '{"message":"Repository access blocked"}',
+      });
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const r = await checker.check("acme/restricted");
+      expect(r.verdict).toBe("incomplete");
+      expect(r.failureReason).toBe(expectedReason);
+      expect(r.coverage.reason).toBe(expectedReason);
+      expect(r.coverage.failures).toEqual([{ collector: "meta", reason: expectedReason, status }]);
+
+      const en = formatResult(r, "en");
+      expect(en).not.toContain("NOT FOUND");
+      expect(en).not.toContain("score 0/100");
+      expect(en).toContain(`HTTP ${status}`);
+
+      const zh = formatResult(r, "zh");
+      expect(zh).not.toContain("找不到该仓库");
+      expect(zh).toContain(`HTTP ${status}`);
+    }
+  });
+
+  it("includes private-repo hint on unauthenticated 404 and omits it when authenticated", async () => {
+    const transport: Transport = async () => ({ status: 404, headers: {}, body: '{"message":"Not Found"}' });
+
+    const anonChecker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const rAnon = await anonChecker.check("acme/private-repo");
+    expect(rAnon.verdict).toBe("not-found");
+    expect(rAnon.unauthenticated).toBe(true);
+    expect(formatResult(rAnon, "en")).toContain("private repositories");
+    expect(formatResult(rAnon, "en")).not.toContain("Coverage: complete");
+
+    const authChecker = new Checker({ transport, cacheDir: null, token: "valid_tok", ioc: null, skipRegistry: true });
+    const rAuth = await authChecker.check("acme/missing-repo");
+    expect(rAuth.verdict).toBe("not-found");
+    expect(rAuth.unauthenticated).toBeUndefined();
+    expect(formatResult(rAuth, "en")).not.toContain("private repositories");
+  });
+
+  it("normalizes npm lookup failures instead of exposing TypeError: fetch failed, and falls back to stale npm cache when available", async () => {
+    const failTransport: Transport = async () => {
+      throw new TypeError("fetch failed");
+    };
+    const failChecker = new Checker({ transport: failTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const rFail = await failChecker.check("npm:demo-pkg");
+    expect(rFail.verdict).toBe("error");
+    expect(rFail.failureReason).toBe("network");
+    expect(rFail.error).not.toContain("TypeError");
+    expect(rFail.error).not.toContain("fetch failed");
+    expect(rFail.error).toContain("retry");
+    const en = formatResult(rFail, "en");
+    expect(en).not.toContain("TypeError");
+    expect(en).not.toContain("Coverage: complete");
+    expect(en).toContain("network error");
+
+    // Now test stale npm cache fallback!
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-npm-stale-"));
+    try {
+      const repoMock = makeRepoTransport({
+        onUrl: (url) => {
+          if (url === "https://registry.npmjs.org/demo/latest") return { status: 404, headers: {}, body: "{}" };
+          if (url === "https://registry.npmjs.org/demo") {
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({
+                "dist-tags": { latest: "1.0.0" },
+                versions: { "1.0.0": { repository: "github:acme/demo" } },
+              }),
+            };
+          }
+          return null;
+        },
+      });
+      const warm = new Checker({ transport: repoMock.transport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      expect((await warm.check("npm:demo")).verdict).toBe("no-lure-signals");
+
+      // Age cache to 7 hours (expired past npm 6h TTL and GitHub 15m TTL, within 24h maxStaleMs).
+      ageCacheFiles(dir, 7 * 60 * 60 * 1000);
+
+      const offline = new Checker({ transport: failTransport, cacheDir: dir, token: null, ioc: null, skipRegistry: true });
+      const rStale = await offline.check("npm:demo");
+      expect(rStale.verdict).toBe("incomplete");
+      expect(rStale.stale).toBe(true);
+      expect(rStale.coverage.stale).toBe(true);
+      expect(formatResult(rStale, "en")).toContain("stale cache");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
