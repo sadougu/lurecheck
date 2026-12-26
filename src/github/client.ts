@@ -203,6 +203,7 @@ export class GitHubClient {
     path: string,
     accept = "application/vnd.github+json",
     allowRetry = true,
+    maxBodyBytes?: number,
   ): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
@@ -214,6 +215,7 @@ export class GitHubClient {
       API_TTL_MS,
       this.signal,
       {
+        ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
             const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
@@ -251,7 +253,7 @@ export class GitHubClient {
       // A stale or revoked token must not make every repository look "not-found".
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
-        return this.get(path, accept, false);
+        return this.get(path, accept, false, maxBodyBytes);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
@@ -264,7 +266,7 @@ export class GitHubClient {
           if (resetMs > 0 && resetMs < 70_000) {
             await sleep(resetMs + 1500, this.signal);
             this.state.limited.delete(resource);
-            return this.get(path, accept, false);
+            return this.get(path, accept, false, maxBodyBytes);
           }
         }
         throw new RateLimitError();
@@ -293,8 +295,8 @@ export class GitHubClient {
     return JSON.parse(res.body) as T;
   }
 
-  async text(path: string, accept: string): Promise<string | null> {
-    const res = await this.get(path, accept);
+  async text(path: string, accept: string, maxBodyBytes?: number): Promise<string | null> {
+    const res = await this.get(path, accept, true, maxBodyBytes);
     return res ? res.body : null;
   }
 }

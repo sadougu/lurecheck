@@ -1,4 +1,5 @@
 import type { CheckResult, Evidence, FailureReason, Lang, Verdict } from "./types.js";
+import { sanitizeInlineText } from "./util.js";
 
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
   const v = (argLang ?? env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
@@ -43,16 +44,20 @@ function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>
       : e.severity === "trust"
         ? paint("green", "✓")
         : paint("yellow", "!");
-  return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
+  const title = sanitizeInlineText(e.title[lang], 240);
+  const detail = sanitizeInlineText(e.detail[lang], 600);
+  return [`  ${mark} ${title}`, paint("dim", `    ${detail}`)];
 }
 
 export function resultSubject(r: CheckResult): string {
-  if (r.npmPackage) return r.repo ? `${r.npmPackage} → ${r.repo}` : r.npmPackage;
-  return r.repo ?? r.target;
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  if (npmPackage) return repo ? `${npmPackage} → ${repo}` : npmPackage;
+  return repo ?? sanitizeInlineText(r.target);
 }
 
 export function oneLineReason(r: CheckResult, lang: Lang): string {
-  const top = r.evidence.slice(0, 3).map((e) => e.title[lang]);
+  const top = r.evidence.slice(0, 3).map((e) => sanitizeInlineText(e.title[lang], 240));
   const label = VERDICT_LABEL[r.verdict][lang];
   const subject = resultSubject(r);
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
@@ -109,14 +114,18 @@ function failureHint(
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
-  const subject = r.npmPackage ? `${r.npmPackage} → ${r.repo ?? "?"}` : (r.repo ?? r.target);
+  const npmPackage = r.npmPackage ? sanitizeInlineText(r.npmPackage) : undefined;
+  const repo = r.repo ? sanitizeInlineText(r.repo) : null;
+  const subject = npmPackage
+    ? `${npmPackage} → ${repo ?? "?"}`
+    : (repo ?? sanitizeInlineText(r.target));
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
   const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore =
     r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${r.error}`));
+  if (r.error) lines.push(paint("dim", `  ${sanitizeInlineText(r.error, 300)}`));
   lines.push("");
 
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
@@ -127,13 +136,14 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   if (r.evidence.length || r.trust.length) lines.push("");
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
     const cov = r.coverage.complete
       ? lang === "zh"
         ? "数据完整"
         : "complete"
       : lang === "zh"
-        ? `缺少：${r.coverage.missing.join(", ")}`
-        : `missing: ${r.coverage.missing.join(", ")}`;
+        ? `缺少：${missing}`
+        : `missing: ${missing}`;
     lines.push(
       paint(
         "dim",
@@ -146,7 +156,9 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
 
   const isStale = Boolean(r.stale || r.coverage.stale);
   if (isStale) {
-    const ts = r.coverage.staleFetchedAt;
+    const ts = r.coverage.staleFetchedAt
+      ? sanitizeInlineText(r.coverage.staleFetchedAt, 80)
+      : undefined;
     const staleMsg = ts
       ? lang === "zh"
         ? `实时请求失败，本次结果来自过期缓存（抓取于 ${ts}），信号可能已过期。`
@@ -155,6 +167,29 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
         ? "实时请求失败，本次结果来自过期缓存，信号可能已过期。"
         : "Served from stale cache because a live request failed; results may be outdated.";
     lines.push(paint("yellow", staleMsg));
+  }
+
+  if (r.verdict !== "error") {
+    if (r.coverage.missing.includes("ioc")) {
+      lines.push(
+        paint(
+          "yellow",
+          lang === "zh"
+            ? "未能加载已知恶意仓库（IOC）列表；请运行 `lurecheck update-ioc` 刷新。"
+            : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it.",
+        ),
+      );
+    } else if (r.coverage.iocStale) {
+      const iocTs = r.coverage.iocStaleFetchedAt;
+      const iocStaleMsg = iocTs
+        ? lang === "zh"
+          ? `已知恶意仓库（IOC）列表已过期（缓存于 ${iocTs}），刷新失败后使用了本地缓存；联网后请运行 \`lurecheck update-ioc\` 更新。`
+          : `Known-malicious IOC list is stale (cached ${iocTs}) because refresh failed; run \`lurecheck update-ioc\` when online.`
+        : lang === "zh"
+          ? "已知恶意仓库（IOC）列表已过期，刷新失败后使用了本地缓存；联网后请运行 `lurecheck update-ioc` 更新。"
+          : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
+      lines.push(paint("yellow", iocStaleMsg));
+    }
   }
 
   const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
@@ -172,7 +207,8 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   const reason =
     r.failureReason ??
     (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
-  const resetAt = r.resetAt ?? r.coverage.resetAt;
+  const rawResetAt = r.resetAt ?? r.coverage.resetAt;
+  const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
   if (reason) {
     const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));

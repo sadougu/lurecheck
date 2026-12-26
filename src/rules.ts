@@ -12,7 +12,12 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
-import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent } from "./util.js";
+import {
+  daysBetween,
+  looksLikeAgentArtifact,
+  safeDecodeURIComponent,
+  sanitizeInlineText,
+} from "./util.js";
 
 export interface RuleContext {
   data: RepoData;
@@ -43,7 +48,11 @@ function ev(
   return { ruleId, severity, weight, title, detail, data };
 }
 
-const short = (urls: string[], n = 3) => urls.slice(0, n).join(", ");
+const short = (urls: string[], n = 3) =>
+  urls
+    .slice(0, n)
+    .map((u) => sanitizeInlineText(u))
+    .join(", ");
 
 // ---------------------------------------------------------------- helpers
 
@@ -186,17 +195,18 @@ function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
 
 // ---------------------------------------------------------------- critical
 
-const knownMalicious: Rule = ({ data }) =>
-  data.ioc
-    ? ev(
-        "IOC_KNOWN_MALICIOUS",
-        "critical",
-        100,
-        { en: "Listed as malicious by a public threat report", zh: "被公开的威胁情报列为恶意仓库" },
-        { en: `Source: ${data.ioc.source}.`, zh: `来源：${data.ioc.source}。` },
-        { source: data.ioc.source },
-      )
-    : null;
+const knownMalicious: Rule = ({ data }) => {
+  if (!data.ioc) return null;
+  const source = sanitizeInlineText(data.ioc.source);
+  return ev(
+    "IOC_KNOWN_MALICIOUS",
+    "critical",
+    100,
+    { en: "Listed as malicious by a public threat report", zh: "被公开的威胁情报列为恶意仓库" },
+    { en: `Source: ${source}.`, zh: `来源：${source}。` },
+    { source },
+  );
+};
 
 /** Warning notes that legitimate unsigned desktop/ML apps routinely include in a FAQ. */
 const MILD_BINARY_FAQ_COACHING = new Set(["av-exclusion", "smartscreen"]);
@@ -288,19 +298,22 @@ const clonedHistory: Rule = (ctx) => {
   const lure =
     suspiciousArchiveLinks(ctx).length > 0 || treeArchives(ctx).length > 0 || redirectsElsewhere;
   const decisive = lure || readmeOnly;
+  const origDisplay = sanitizeInlineText(imp.original);
+  const shaDisplay = sanitizeInlineText(imp.copiedSha?.slice(0, 12) ?? "");
+  const ownerDisplay = sanitizeInlineText(ctx.meta.owner);
   return ev(
     decisive ? "CLONED_HISTORY_IMPERSONATION" : "COPIED_HISTORY",
     decisive ? "critical" : "signal",
     decisive ? 100 : 20,
     decisive
       ? {
-          en: `Copy of ${imp.original} re-published under another account`,
-          zh: `${imp.original} 的复制品，被换了个账号重新发布`,
+          en: `Copy of ${origDisplay} re-published under another account`,
+          zh: `${origDisplay} 的复制品，被换了个账号重新发布`,
         }
-      : { en: `History copied from ${imp.original}`, zh: `提交历史复制自 ${imp.original}` },
+      : { en: `History copied from ${origDisplay}`, zh: `提交历史复制自 ${origDisplay}` },
     {
-      en: `Commit ${imp.copiedSha?.slice(0, 12)} also exists in ${imp.original} (${imp.originalStars.toLocaleString("en")} stars), but this repo is not a GitHub fork.${readmeOnly ? ` Every commit by ${ctx.meta.owner} only edits the README.` : ""}${lure ? " It also ships or links an archive." : ""} Use the original instead.`,
-      zh: `提交 ${imp.copiedSha?.slice(0, 12)} 同样存在于 ${imp.original}（${imp.originalStars.toLocaleString("en")} 星），但本仓库并不是 GitHub fork。${readmeOnly ? `${ctx.meta.owner} 的所有提交都只改了 README。` : ""}${lure ? "它还附带或链接了压缩包。" : ""}请改用原仓库。`,
+      en: `Commit ${shaDisplay} also exists in ${origDisplay} (${imp.originalStars.toLocaleString("en")} stars), but this repo is not a GitHub fork.${readmeOnly ? ` Every commit by ${ownerDisplay} only edits the README.` : ""}${lure ? " It also ships or links an archive." : ""} Use the original instead.`,
+      zh: `提交 ${shaDisplay} 同样存在于 ${origDisplay}（${imp.originalStars.toLocaleString("en")} 星），但本仓库并不是 GitHub fork。${readmeOnly ? `${ownerDisplay} 的所有提交都只改了 README。` : ""}${lure ? "它还附带或链接了压缩包。" : ""}请改用原仓库。`,
     },
     {
       original: imp.original,
@@ -372,17 +385,18 @@ const redirectsToOtherRepo: Rule = (ctx) => {
   const sibling = selfOwners.includes(top.repo.split("/")[0] ?? "");
   // 25 on its own stays below the review line: plenty of real apps keep downloads in a separate repo.
   const weight = sibling && isEstablished(ctx) ? 10 : 25;
+  const repoDisplay = sanitizeInlineText(top.repo);
   return ev(
     "README_REDIRECTS_TO_OTHER_REPO",
     "signal",
     weight,
     {
-      en: `README sends you to another repository (${top.repo}) to download`,
-      zh: `README 把你引到另一个仓库（${top.repo}）去下载`,
+      en: `README sends you to another repository (${repoDisplay}) to download`,
+      zh: `README 把你引到另一个仓库（${repoDisplay}）去下载`,
     },
     {
-      en: `${top.count} of ${ctx.readme.clickable.length} links go to ${top.repo}${top.releaseLinks ? `, ${top.releaseLinks} of them to its releases or files` : ""}. Lures keep the payload in a second repo so this one looks clean.`,
-      zh: `${ctx.readme.clickable.length} 个链接里有 ${top.count} 个指向 ${top.repo}${top.releaseLinks ? `，其中 ${top.releaseLinks} 个指向它的 Releases 或文件` : ""}。诱饵会把载荷放在另一个仓库，让这个仓库看起来干净。`,
+      en: `${top.count} of ${ctx.readme.clickable.length} links go to ${repoDisplay}${top.releaseLinks ? `, ${top.releaseLinks} of them to its releases or files` : ""}. Lures keep the payload in a second repo so this one looks clean.`,
+      zh: `${ctx.readme.clickable.length} 个链接里有 ${top.count} 个指向 ${repoDisplay}${top.releaseLinks ? `，其中 ${top.releaseLinks} 个指向它的 Releases 或文件` : ""}。诱饵会把载荷放在另一个仓库，让这个仓库看起来干净。`,
     },
     {
       repo: top.repo,
@@ -496,6 +510,7 @@ const piracyTerms: Rule = ({ meta }) => {
   const strong = text.match(STRONG_PIRACY);
   const weak = strong ? null : text.match(WEAK_PIRACY);
   if (!strong && !weak) return null;
+  const matched = sanitizeInlineText((strong ?? weak)![0]);
   return ev(
     "PIRACY_BAIT",
     "signal",
@@ -505,10 +520,10 @@ const piracyTerms: Rule = ({ meta }) => {
       zh: "名称、描述或话题标签在宣传破解版或免费的付费软件",
     },
     {
-      en: `Matched "${(strong ?? weak)![0]}". Fake installers for paid software are the most common GitHub malware lure.`,
-      zh: `命中"${(strong ?? weak)![0]}"。付费软件的"免费安装包"是 GitHub 上最常见的恶意诱饵。`,
+      en: `Matched "${matched}". Fake installers for paid software are the most common GitHub malware lure.`,
+      zh: `命中"${matched}"。付费软件的"免费安装包"是 GitHub 上最常见的恶意诱饵。`,
     },
-    { match: (strong ?? weak)![0] },
+    { match: matched },
   );
 };
 
@@ -620,17 +635,19 @@ const npmRepositoryMismatch: Rule = (ctx) => {
     });
   if (matchesName || matchesReadme || matchesTree) return null;
 
+  const pkgDisplay = sanitizeInlineText(npm.name);
+  const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
     "NPM_REPOSITORY_MISMATCH",
     "signal",
     40,
     {
-      en: `npm package "${npm.name}" has no provenance and ${ctx.meta.fullName} does not mention it`,
-      zh: `npm 包 "${npm.name}" 没有来源证明，且 ${ctx.meta.fullName} 未提及该包`,
+      en: `npm package "${pkgDisplay}" has no provenance and ${fullNameDisplay} does not mention it`,
+      zh: `npm 包 "${pkgDisplay}" 没有来源证明，且 ${fullNameDisplay} 未提及该包`,
     },
     {
-      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${ctx.meta.fullName}, that repository's reputation does not verify this package.`,
-      zh: `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少 npm 来源证明且 ${ctx.meta.fullName} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少 npm 来源证明且 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
     },
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName },
   );
@@ -645,14 +662,15 @@ const pagesRedirect: Rule = (ctx) => {
       /download|get it|install|setup|下载/.test(l.context),
   );
   if (!hit) return null;
+  const urlDisplay = sanitizeInlineText(hit.url);
   return ev(
     "PAGES_DOWNLOAD_REDIRECT",
     "signal",
     15,
     { en: "Download button leads to a GitHub Pages site", zh: "下载按钮跳到 GitHub Pages 页面" },
     {
-      en: `${hit.url}. Lures use Pages sites as redirectors that keep working after the repo is reported.`,
-      zh: `${hit.url}。诱饵常用 Pages 站点做跳转，仓库被举报后跳转页仍然有效。`,
+      en: `${urlDisplay}. Lures use Pages sites as redirectors that keep working after the repo is reported.`,
+      zh: `${urlDisplay}。诱饵常用 Pages 站点做跳转，仓库被举报后跳转页仍然有效。`,
     },
     { url: hit.url },
   );
@@ -700,17 +718,19 @@ const lookalikeOwner: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
   if (!imp || imp.ownerDistance === undefined || imp.ownerDistance < 1 || imp.ownerDistance > 2)
     return null;
+  const origDisplay = sanitizeInlineText(imp.original);
+  const origOwner = sanitizeInlineText(imp.original.split("/")[0] ?? "");
   return ev(
     "LOOKALIKE_OWNER",
     "signal",
     40,
     {
-      en: `Owner name is one or two characters away from ${imp.original.split("/")[0]}`,
-      zh: `作者名和 ${imp.original.split("/")[0]} 只差一两个字符`,
+      en: `Owner name is one or two characters away from ${origOwner}`,
+      zh: `作者名和 ${origOwner} 只差一两个字符`,
     },
     {
-      en: `${imp.original} has ${imp.originalStars.toLocaleString("en")} stars and the same repository name. Check you have the right one.`,
-      zh: `${imp.original} 有 ${imp.originalStars.toLocaleString("en")} 星，仓库名完全相同。确认你找的是哪一个。`,
+      en: `${origDisplay} has ${imp.originalStars.toLocaleString("en")} stars and the same repository name. Check you have the right one.`,
+      zh: `${origDisplay} 有 ${imp.originalStars.toLocaleString("en")} 星，仓库名完全相同。确认你找的是哪一个。`,
     },
     { original: imp.original, distance: imp.ownerDistance },
   );
@@ -721,17 +741,18 @@ const sameNameAsPopular: Rule = (ctx) => {
   if (!imp || imp.method !== "same-name") return null;
   if (imp.ownerDistance !== undefined && imp.ownerDistance >= 1 && imp.ownerDistance <= 2)
     return null;
+  const origDisplay = sanitizeInlineText(imp.original);
   return ev(
     "SAME_NAME_AS_POPULAR",
     "signal",
     5,
     {
-      en: `A much more popular repository has the same name: ${imp.original}`,
-      zh: `有一个热门得多的同名仓库：${imp.original}`,
+      en: `A much more popular repository has the same name: ${origDisplay}`,
+      zh: `有一个热门得多的同名仓库：${origDisplay}`,
     },
     {
-      en: `${imp.original} has ${imp.originalStars.toLocaleString("en")} stars. If you were looking for that project, this is not it.`,
-      zh: `${imp.original} 有 ${imp.originalStars.toLocaleString("en")} 星。如果你要找的是那个项目，这个不是。`,
+      en: `${origDisplay} has ${imp.originalStars.toLocaleString("en")} stars. If you were looking for that project, this is not it.`,
+      zh: `${origDisplay} 有 ${imp.originalStars.toLocaleString("en")} 星。如果你要找的是那个项目，这个不是。`,
     },
     { original: imp.original, originalStars: imp.originalStars },
   );
@@ -788,41 +809,42 @@ const throwawayOwner: Rule = (ctx) => {
 
 const generatedUsername: Rule = ({ meta }) => {
   if (!/^(?:[A-Za-z]{12,}|[A-Za-z]{4,}-[A-Za-z]{4,})\d{3}$/.test(meta.owner)) return null;
+  const ownerDisplay = sanitizeInlineText(meta.owner);
   return ev(
     "GENERATED_USERNAME",
     "signal",
     8,
     { en: "Username looks machine-generated", zh: "用户名像是批量生成的" },
     {
-      en: `"${meta.owner}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
-      zh: `"${meta.owner}"符合"拼接单词 + 三位数字"的模式，FakeGit 的数千个假账号都是这样。`,
+      en: `"${ownerDisplay}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
+      zh: `"${ownerDisplay}"符合"拼接单词 + 三位数字"的模式，FakeGit 的数千个假账号都是这样。`,
     },
   );
 };
 
 // ---------------------------------------------------------------- trust
 
-const verifiedOrg: Rule = ({ data }) =>
-  data.owner?.type === "Organization" && data.owner.isVerified
-    ? ev(
-        "VERIFIED_ORGANIZATION",
-        "trust",
-        -40,
-        {
-          en: "Published by a GitHub organization with a verified domain",
-          zh: "由已验证域名的 GitHub 组织发布",
-        },
-        {
-          en: `${data.owner.login}${data.owner.blog ? ` (${data.owner.blog})` : ""}.`,
-          zh: `${data.owner.login}${data.owner.blog ? `（${data.owner.blog}）` : ""}。`,
-        },
-      )
-    : null;
+const verifiedOrg: Rule = ({ data }) => {
+  if (!(data.owner?.type === "Organization" && data.owner.isVerified)) return null;
+  const login = sanitizeInlineText(data.owner.login);
+  const blog = data.owner.blog ? sanitizeInlineText(data.owner.blog) : "";
+  return ev(
+    "VERIFIED_ORGANIZATION",
+    "trust",
+    -40,
+    {
+      en: "Published by a GitHub organization with a verified domain",
+      zh: "由已验证域名的 GitHub 组织发布",
+    },
+    { en: `${login}${blog ? ` (${blog})` : ""}.`, zh: `${login}${blog ? `（${blog}）` : ""}。` },
+  );
+};
 
 const mcpRegistry: Rule = ({ data }) => {
   const reg = data.mcpRegistry;
   if (!reg?.listed) return null;
   const domain = reg.names.find(isDomainNamespace);
+  const displayName = sanitizeInlineText(domain ?? reg.names[0] ?? "");
   return ev(
     "OFFICIAL_MCP_REGISTRY",
     "trust",
@@ -830,12 +852,12 @@ const mcpRegistry: Rule = ({ data }) => {
     { en: "Listed in the official MCP Registry", zh: "已登记在官方 MCP Registry" },
     domain
       ? {
-          en: `As ${domain}, a namespace that requires proving control of the domain.`,
-          zh: `登记名为 ${domain}，这个命名空间需要证明对域名的控制权。`,
+          en: `As ${displayName}, a namespace that requires proving control of the domain.`,
+          zh: `登记名为 ${displayName}，这个命名空间需要证明对域名的控制权。`,
         }
       : {
-          en: `As ${reg.names[0]}. This only proves control of the GitHub account.`,
-          zh: `登记名为 ${reg.names[0]}，只能证明控制了该 GitHub 账号。`,
+          en: `As ${displayName}. This only proves control of the GitHub account.`,
+          zh: `登记名为 ${displayName}，只能证明控制了该 GitHub 账号。`,
         },
     { names: reg.names },
   );
@@ -887,19 +909,21 @@ const organicEngagement: Rule = ({ meta }) => {
   );
 };
 
-const npmProvenance: Rule = ({ data }) =>
-  data.npm?.hasProvenance && data.npm.repository
-    ? ev(
-        "NPM_PROVENANCE",
-        "trust",
-        -15,
-        { en: "npm package was published with provenance", zh: "npm 包带有来源证明（provenance）" },
-        {
-          en: `${data.npm.name}@${data.npm.latest} carries a provenance attestation (presence checked, signature not verified).`,
-          zh: `${data.npm.name}@${data.npm.latest} 附带来源证明（只检查了是否存在，未验证签名）。`,
-        },
-      )
-    : null;
+const npmProvenance: Rule = ({ data }) => {
+  if (!(data.npm?.hasProvenance && data.npm.repository)) return null;
+  const pkg = sanitizeInlineText(data.npm.name);
+  const ver = sanitizeInlineText(data.npm.latest ?? "");
+  return ev(
+    "NPM_PROVENANCE",
+    "trust",
+    -15,
+    { en: "npm package was published with provenance", zh: "npm 包带有来源证明（provenance）" },
+    {
+      en: `${pkg}@${ver} carries a provenance attestation (presence checked, signature not verified).`,
+      zh: `${pkg}@${ver} 附带来源证明（只检查了是否存在，未验证签名）。`,
+    },
+  );
+};
 
 export const RULES: Rule[] = [
   knownMalicious,

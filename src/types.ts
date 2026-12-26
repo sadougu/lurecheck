@@ -56,6 +56,10 @@ export interface Coverage {
   stale?: boolean;
   /** ISO timestamp of the oldest stale cached response used. */
   staleFetchedAt?: string;
+  /** True when at least one IOC source was served from expired disk cache. */
+  iocStale?: boolean;
+  /** ISO timestamp of the oldest stale cached IOC source used. */
+  iocStaleFetchedAt?: string;
   /** True when the configured GitHub token was rejected (HTTP 401). */
   tokenInvalid?: boolean;
 }
@@ -193,6 +197,8 @@ export interface RepoData {
   resetAt?: string;
   stale?: boolean;
   staleFetchedAt?: string;
+  iocStale?: boolean;
+  iocStaleFetchedAt?: string;
   tokenInvalid?: boolean;
   unauthenticated?: boolean;
 }

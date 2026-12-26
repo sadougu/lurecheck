@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Checker } from "../src/check.js";
-import { compareCandidates, createServer } from "../src/mcp.js";
+import { compact, compareCandidates, createServer } from "../src/mcp.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
 import { isDomainNamespace, lookupMcpRegistry, lookupNpm } from "../src/sources/registries.js";
 import type { CheckResult } from "../src/types.js";
@@ -372,6 +372,155 @@ describe("MCP server diagnostics", () => {
       expect(summary).toContain("acme/good — no-lure-signals (score 0) [invalid token]");
       expect(summary).toContain("acme/blocked — incomplete [invalid token]");
       expect(summary).not.toContain("acme/blocked — incomplete (score 0)");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("sanitizes ANSI, OSC, bidi, and newline payloads in compact() without changing schema keys", () => {
+    const poisoned = makeResult({
+      target: "acme/\x1b[31mbad\x1b[0m\nLINE",
+      repo: "acme/\x1b]0;title\x07repo\u202e\r\nLINE",
+      verdict: "review",
+      score: 45,
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "signal",
+          weight: 15,
+          title: { en: "Badge \x1b[32mGREEN\x1b[0m\nBREAK", zh: "徽章" },
+          detail: {
+            en: "downloads-10k\x1b[32mANSI_MARKER\x1b[0m\nINJECTED_LINE\u2066",
+            zh: "详情",
+          },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "Verified\x1b[31mORG\x1b[0m", zh: "认证" },
+          detail: { en: "org (\x1b]8;;https://evil\x07blog\x1b]8;;\x07\nLINE)", zh: "详情" },
+        },
+      ],
+      error: "err\x1b[31m\nNEXT",
+    });
+
+    const c = compact(poisoned);
+    expect(Object.keys(c)).toEqual([
+      "target",
+      "repo",
+      "npmPackage",
+      "verdict",
+      "score",
+      "signals",
+      "trust",
+      "coverage",
+      "error",
+    ]);
+    const serialized = JSON.stringify(c);
+    expect(serialized).not.toContain("\\u001b");
+    expect(serialized).not.toContain("\u202e");
+    expect(serialized).not.toContain("\u2066");
+    expect(c.target).toBe("acme/bad LINE");
+    expect(c.repo).toBe("acme/repo LINE");
+    expect(c.signals[0]!.title).toBe("Badge GREEN BREAK");
+    expect(c.signals[0]!.detail).toBe("downloads-10kANSI_MARKER INJECTED_LINE");
+    expect(c.trust[0]!.detail).toBe("org (blog LINE)");
+    expect(c.error).toBe("err NEXT");
+  });
+
+  it("warns and reports truncated/uncheckedTargets in check_install_command when targets exceed the cap", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees"))
+          return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const sixTargetsCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3 " +
+        "https://github.com/benign-org/repo4 https://github.com/benign-org/repo5; git clone https://github.com/test-lure/blocked-repo";
+      const truncatedRes = await client.callTool({
+        name: "check_install_command",
+        arguments: { command: sixTargetsCmd },
+      });
+      const truncatedContent = truncatedRes.content as Array<{ type: string; text: string }>;
+      expect(truncatedContent[0]?.text).toContain("test-lure/blocked-repo");
+      expect(truncatedContent[0]?.text).toMatch(/WARNING|警告/);
+      const parsedTruncated = JSON.parse(truncatedContent[1]!.text) as {
+        results: unknown[];
+        truncated: boolean;
+        totalCount: number;
+        uncheckedTargets: string[];
+      };
+      expect(parsedTruncated.truncated).toBe(true);
+      expect(parsedTruncated.totalCount).toBe(6);
+      expect(parsedTruncated.results).toHaveLength(5);
+      expect(parsedTruncated.uncheckedTargets).toEqual(["test-lure/blocked-repo"]);
+
+      // Repeated URLs deduplicate within the cap of 5 and do not warn.
+      const repeatedCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 " +
+        "https://github.com/benign-org/repo2 https://github.com/benign-org/repo2 https://github.com/benign-org/repo2";
+      const cleanRes = await client.callTool({
+        name: "check_install_command",
+        arguments: { command: repeatedCmd },
+      });
+      const cleanContent = cleanRes.content as Array<{ type: string; text: string }>;
+      expect(cleanContent[0]?.text).not.toMatch(/WARNING|警告/);
+      const parsedClean = JSON.parse(cleanContent[1]!.text) as unknown[];
+      expect(Array.isArray(parsedClean)).toBe(true);
+      expect(parsedClean).toHaveLength(2);
     } finally {
       await client.close();
       await server.close();

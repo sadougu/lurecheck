@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult } from "../src/report.js";
+import { formatResult, oneLineReason } from "../src/report.js";
 import type { CheckResult, FailureReason } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
@@ -173,6 +173,96 @@ describe("formatResult diagnostics and bilingual hints", () => {
       expect(zh.split("\n").length).toBeGreaterThan(4);
       expect(en).not.toEqual(zh);
     }
+  });
+
+  it("strips untrusted ANSI escapes, bidi overrides, and newlines in formatResult and oneLineReason while keeping legitimate color codes", () => {
+    const poisoned: CheckResult = {
+      ...baseResult,
+      target: "acme/\x1b[31mbad\x1b[0m\nTARGET_LINE",
+      repo: "acme/\x1b]8;;https://evil.test\x07badge-demo\x1b]8;;\x07\u202e\nREPO_LINE",
+      verdict: "high",
+      score: 100,
+      error: "err\x1b[31mRED\x1b[0m\r\nERR_LINE",
+      coverage: { complete: true, missing: [] },
+      failureReason: undefined,
+      resetAt: undefined,
+      evidence: [
+        {
+          ruleId: "FAKE_METRIC_BADGES",
+          severity: "critical",
+          weight: 100,
+          title: {
+            en: "Fake badge \x1b[32mANSI_TITLE\x1b[0m\nTITLE_LINE",
+            zh: "伪造徽章 \x1b[32mANSI_TITLE\x1b[0m\nTITLE_LINE",
+          },
+          detail: {
+            en: "Static badges such as downloads-10k\x1b[32mANSI_MARKER\x1b[0m\nINJECTED_LINE\u202e",
+            zh: "像 downloads-10k\x1b[32mANSI_MARKER\x1b[0m\nINJECTED_LINE\u202e",
+          },
+        },
+      ],
+    };
+
+    const plain = formatResult(poisoned, "en", false);
+    expect(plain).not.toContain("\x1b");
+    expect(plain).not.toContain("\u202e");
+    expect(plain).not.toMatch(/\r?\nINJECTED_LINE/);
+    expect(plain).not.toMatch(/\r?\nTITLE_LINE/);
+    expect(plain).not.toMatch(/\r?\nREPO_LINE/);
+    expect(plain).not.toMatch(/\r?\nERR_LINE/);
+    expect(plain).toContain("downloads-10kANSI_MARKER INJECTED_LINE");
+
+    const colored = formatResult(poisoned, "en", true);
+    // Legitimate lurecheck ANSI styling is preserved.
+    expect(colored).toContain("\x1b[31m");
+    expect(colored).toContain("\x1b[2m");
+    // Untrusted ANSI sequence from repository data is NOT present.
+    expect(colored).not.toContain("\x1b[32mANSI_MARKER\x1b[0m");
+    expect(colored).not.toContain("\x1b]8;;");
+    expect(colored).not.toMatch(/\r?\nINJECTED_LINE/);
+
+    const oneLine = oneLineReason(poisoned, "en");
+    expect(oneLine).not.toContain("\x1b");
+    expect(oneLine).not.toContain("\n");
+    expect(oneLine).not.toContain("\u202e");
+  });
+
+  it("renders missing: ioc and stale IOC notices with update-ioc hint in both English and Chinese", () => {
+    const missingIoc: CheckResult = {
+      ...baseResult,
+      verdict: "no-lure-signals",
+      failureReason: undefined,
+      resetAt: undefined,
+      coverage: { complete: false, missing: ["ioc"], reason: "fetch-errors" },
+    };
+    const enMissing = formatResult(missingIoc, "en");
+    expect(enMissing).toContain("missing: ioc");
+    expect(enMissing).toContain("lurecheck update-ioc");
+    const zhMissing = formatResult(missingIoc, "zh");
+    expect(zhMissing).toContain("缺少：ioc");
+    expect(zhMissing).toContain("lurecheck update-ioc");
+
+    const staleIoc: CheckResult = {
+      ...baseResult,
+      verdict: "no-lure-signals",
+      failureReason: undefined,
+      resetAt: undefined,
+      coverage: {
+        complete: true,
+        missing: [],
+        iocStale: true,
+        iocStaleFetchedAt: "2026-12-20T00:00:00.000Z",
+      },
+    };
+    const enStale = formatResult(staleIoc, "en");
+    expect(enStale).toContain("IOC list is stale");
+    expect(enStale).toContain("2026-12-20T00:00:00.000Z");
+    expect(enStale).toContain("lurecheck update-ioc");
+    const zhStale = formatResult(staleIoc, "zh");
+    expect(zhStale).toContain("IOC");
+    expect(zhStale).toContain("已过期");
+    expect(zhStale).toContain("2026-12-20T00:00:00.000Z");
+    expect(zhStale).toContain("lurecheck update-ioc");
   });
 });
 

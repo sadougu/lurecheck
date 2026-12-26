@@ -41,41 +41,74 @@ export function checkerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Che
 const IOC_REFRESH_MS = 24 * 60 * 60 * 1000;
 const IOC_RETRY_MS = 60 * 1000;
 
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise<T | null>((resolve) => {
+    const onAbort = () => {
+      resolve(null);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(null);
+      },
+    );
+  });
+}
+
 /** Long-lived checker: reuses the HTTP cache, token and IOC list across checks (MCP server, hook). */
 export class Checker {
   readonly gh: GitHubClient;
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
-  private iocFailedOnly = false;
+  private iocNeedsRetry = false;
   private readonly fixedIoc: boolean;
+  private readonly iocDisabled: boolean;
+  /** Shared loads outlive any single caller; only `dispose` cancels them. */
+  private readonly iocAbort = new AbortController();
   private readonly opts: CheckerOptions;
 
   constructor(opts: CheckerOptions = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
     this.fixedIoc = opts.ioc !== undefined;
+    this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
 
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
     if (this.fixedIoc) return this.iocPromise!;
+    if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale =
-      this.iocPromise && (age > IOC_REFRESH_MS || (this.iocFailedOnly && age > IOC_RETRY_MS));
+      this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
-      this.iocFailedOnly = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal })
+      this.iocNeedsRetry = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
         .then((store) => {
-          this.iocFailedOnly = store.loaded.length === 0 && store.failed.length > 0;
+          this.iocNeedsRetry = store.needsRetry;
+          if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
           return store;
         })
         .catch(() => {
-          this.iocFailedOnly = true;
+          this.iocNeedsRetry = true;
+          this.iocLoadedAt = Date.now();
           return null;
         });
     }
-    return this.iocPromise;
+    return raceWithSignal(this.iocPromise, signal);
+  }
+
+  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  dispose(): void {
+    this.iocAbort.abort();
   }
 
   private now(): Date {
@@ -166,6 +199,7 @@ export class Checker {
     const data = await collectRepo(ref, {
       gh,
       ioc: iocPromise,
+      iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
     });
