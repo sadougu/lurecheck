@@ -38,6 +38,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsS
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
     super(message);
@@ -110,14 +111,63 @@ function combinedSignal(timeoutMs, signal) {
   }
   return ac.signal;
 }
-var fetchTransport = async (url, headers, signal) => {
+async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES) {
+  if (maxBytes <= 0) {
+    await res.body?.cancel().catch(() => {
+    });
+    return "";
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (truncated) {
+      await reader.cancel().catch(() => {
+      });
+    }
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+var fetchTransport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
   const out = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  return { status: res.status, headers: out, body: await res.text() };
+  const maxBodyBytes = opts?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  return { status: res.status, headers: out, body: await readResponseBody(res, maxBodyBytes) };
 };
 function defaultCacheDir(env = process.env) {
   if (env.LURECHECK_CACHE_DIR) return env.LURECHECK_CACHE_DIR;
@@ -191,7 +241,12 @@ var Http = class {
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
     let res;
     try {
-      res = await this.transport(url, reqHeaders, signal);
+      res = await this.transport(
+        url,
+        reqHeaders,
+        signal,
+        opts?.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : void 0
+      );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -590,7 +645,7 @@ var GitHubClient = class _GitHubClient {
    * GET an api.github.com path. Checks fresh disk cache before quota/budget gates.
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
-  async get(path, accept = "application/vnd.github+json", allowRetry = true) {
+  async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
     const token = this.activeToken();
@@ -600,6 +655,7 @@ var GitHubClient = class _GitHubClient {
       API_TTL_MS,
       this.signal,
       {
+        ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
             const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
@@ -627,7 +683,7 @@ var GitHubClient = class _GitHubClient {
     if (response.status === 401) {
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
-        return this.get(path, accept, false);
+        return this.get(path, accept, false, maxBodyBytes);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
@@ -639,7 +695,7 @@ var GitHubClient = class _GitHubClient {
           if (resetMs > 0 && resetMs < 7e4) {
             await sleep(resetMs + 1500, this.signal);
             this.state.limited.delete(resource);
-            return this.get(path, accept, false);
+            return this.get(path, accept, false, maxBodyBytes);
           }
         }
         throw new RateLimitError();
@@ -662,8 +718,8 @@ var GitHubClient = class _GitHubClient {
     if (!res) return null;
     return JSON.parse(res.body);
   }
-  async text(path, accept) {
-    const res = await this.get(path, accept);
+  async text(path, accept, maxBodyBytes) {
+    const res = await this.get(path, accept, true, maxBodyBytes);
     return res ? res.body : null;
   }
 };
@@ -895,6 +951,7 @@ async function lookupNpm(http, name, signal, onStale) {
 }
 
 // src/collect.ts
+var MAX_README_BYTES = 512 * 1024;
 function parseMeta(j) {
   return {
     fullName: j.full_name,
@@ -1095,7 +1152,8 @@ async function collectRepo(ref, deps) {
       data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
     }),
     runTask("readme", async () => {
-      data.readme = await gh.text(`${base}/readme`, "application/vnd.github.raw") ?? "";
+      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
       const list = await gh.json(`${base}/commits?per_page=100`);
@@ -1153,9 +1211,87 @@ var NON_RESOURCE_FILEHOST_PATH = /^\/(index\.html?|home|about|pricing|plans?|pro
 var DRIVE_NON_RESOURCE_PATH = /^\/drive(?:\/u\/\d+)?(?:\/my-drive)?\/?$/i;
 var MEGA_NON_RESOURCE_PATH = /^\/download\/?$/i;
 var URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
-var REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
-var REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
+var REL_HTML_LINK_RE = /<a\b[^<>]{0,512}\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 var REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
+var MAX_MD_LABEL_LEN = 512;
+var MAX_MD_DEST_LEN = 2048;
+function isAsciiSpace(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+function scanRelativeMdLinks(markdown) {
+  const results = [];
+  const len = markdown.length;
+  let pos = 0;
+  while (pos < len) {
+    const closeBracket = markdown.indexOf("](", pos);
+    if (closeBracket === -1) break;
+    let start = -1;
+    let depth = 0;
+    const minJ = Math.max(0, closeBracket - MAX_MD_LABEL_LEN);
+    for (let j = closeBracket - 1; j >= minJ; j--) {
+      const ch = markdown.charCodeAt(j);
+      if (ch === 10) break;
+      if (ch === 93) {
+        if (depth === 0) {
+          depth = 1;
+        } else {
+          break;
+        }
+      } else if (ch === 91) {
+        if (depth === 1) {
+          depth = 0;
+        } else {
+          if (j === 0 || markdown.charCodeAt(j - 1) !== 33) {
+            start = j;
+          }
+          break;
+        }
+      }
+    }
+    if (start === -1) {
+      pos = closeBracket + 2;
+      continue;
+    }
+    let k = closeBracket + 2;
+    const limit = Math.min(len, k + MAX_MD_DEST_LEN);
+    while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+    const hrefStart = k;
+    while (k < limit) {
+      const ch = markdown.charCodeAt(k);
+      if (ch === 41 || ch === 34 || ch === 39 || isAsciiSpace(ch)) break;
+      k++;
+    }
+    const hrefEnd = k;
+    if (hrefEnd === hrefStart) {
+      pos = closeBracket + 2;
+      continue;
+    }
+    const wsStart = k;
+    while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+    if (k > wsStart && k < limit && (markdown.charCodeAt(k) === 34 || markdown.charCodeAt(k) === 39)) {
+      k++;
+      while (k < limit) {
+        const ch = markdown.charCodeAt(k);
+        if (ch === 34 || ch === 39 || ch === 10) break;
+        k++;
+      }
+      if (k < limit && (markdown.charCodeAt(k) === 34 || markdown.charCodeAt(k) === 39)) {
+        k++;
+        while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+      } else {
+        pos = closeBracket + 2;
+        continue;
+      }
+    }
+    if (k < limit && markdown.charCodeAt(k) === 41) {
+      results.push({ start, end: k + 1, href: markdown.slice(hrefStart, hrefEnd) });
+      pos = k + 1;
+    } else {
+      pos = closeBracket + 2;
+    }
+  }
+  return results;
+}
 function hasFilehostResource(u, host, path, opts) {
   const trimmedPath = path.replace(/\/+$/, "");
   const hasPath = trimmedPath.length > 0;
@@ -1272,8 +1408,12 @@ function extractLinks(markdown, ref, aliases = []) {
     const url = m[0].replace(/[.,;:!?*_`]+$/, "");
     push(m.index ?? 0, url);
   }
+  for (const m of scanRelativeMdLinks(markdown)) {
+    const resolved = resolveRelativeHref(m.href, ref, false);
+    if (!resolved) continue;
+    push(m.start, resolved, m.end);
+  }
   for (const [re, requirePathChar] of [
-    [REL_MD_LINK_RE, false],
     [REL_HTML_LINK_RE, false],
     [REL_REF_DEF_RE, true]
   ]) {
@@ -1344,7 +1484,7 @@ function runAnywayHits(markdown) {
 var OBFUSCATED_INSTALL_PATTERNS = [
   {
     id: "base64-pipe-shell",
-    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
+    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]{0,128}\|\s*(?:ba|z|da|k|a)?sh\b/i
   },
   {
     id: "base64-herestring-shell",
@@ -1352,15 +1492,31 @@ var OBFUSCATED_INSTALL_PATTERNS = [
   },
   {
     id: "download-base64-shell",
-    re: /\b(?:curl|wget)\b[^\n|]*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
+    re: /\b(?:curl|wget)\b[^\n|]{0,512}\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]{0,128}\|\s*(?:ba|z|da|k|a)?sh\b/i
   },
   {
     id: "powershell-encoded",
-    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i
+    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,256}?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i
   }
 ];
+var HAS_BASE64_RE = /base64/i;
+var HAS_PS_ENC_FLAG_RE = /\s-(?:e|ec|enc|encodedcommand)\s/i;
 function obfuscatedInstallHits(markdown) {
-  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
+  const hasBase64 = HAS_BASE64_RE.test(markdown);
+  const hasPsEnc = HAS_PS_ENC_FLAG_RE.test(markdown);
+  if (!hasBase64 && !hasPsEnc) return [];
+  const lines = markdown.split("\n");
+  const hits = [];
+  for (const p of OBFUSCATED_INSTALL_PATTERNS) {
+    if (p.id === "powershell-encoded") {
+      if (!hasPsEnc) continue;
+      if (lines.some((line) => HAS_PS_ENC_FLAG_RE.test(line) && p.re.test(line))) hits.push(p.id);
+    } else {
+      if (!hasBase64) continue;
+      if (lines.some((line) => HAS_BASE64_RE.test(line) && p.re.test(line))) hits.push(p.id);
+    }
+  }
+  return hits;
 }
 var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
 function fakeMetricBadges(markdown) {

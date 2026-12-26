@@ -3,10 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
-import { collectRepo, findImpersonation, parseMeta } from "../src/collect.js";
+import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
-import { BudgetError, Http, HttpStatusError, RateLimitError, type HttpResponse, type Transport } from "../src/github/http.js";
+import {
+  BudgetError,
+  Http,
+  HttpStatusError,
+  RateLimitError,
+  readResponseBody,
+  type HttpResponse,
+  type Transport,
+} from "../src/github/http.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
 function fakeTransport(): { transport: Transport; urls: string[] } {
@@ -694,5 +702,75 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     const res = await pending;
     expect(res.verdict).toBe("error");
     expect(abortedCount).toBeGreaterThanOrEqual(2); // both npm and IOC in-flight requests aborted
+  });
+});
+
+describe("response body and README size caps", () => {
+  it("readResponseBody truncates oversized streams cleanly, retains initial bytes, and cancels the stream", async () => {
+    let canceled = false;
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        if (pulled > 100) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new TextEncoder().encode("A".repeat(1024)));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const res = new Response(stream);
+    const body = await readResponseBody(res, 2500);
+    expect(body).toBe("A".repeat(2500));
+    expect(canceled).toBe(true);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it("collectRepo passes MAX_README_BYTES to transport and caps oversized READMEs without failing", async () => {
+    let seenReadmeCap: number | undefined;
+    const prefix = "# Intro\nDownload https://raw.githubusercontent.com/a/big/main/app.zip\n";
+    const oversizedReadme = prefix + "x".repeat(MAX_README_BYTES + 50_000);
+    const transport: Transport = async (url, _headers, _signal, opts): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/a/big")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "a/big",
+            owner: { login: "a", type: "User" },
+            name: "big",
+            stargazers_count: 10,
+            forks_count: 1,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            default_branch: "main",
+            created_at: "2024-01-01T00:00:00Z",
+          }),
+        };
+      }
+      if (url.endsWith("/repos/a/big/readme")) {
+        seenReadmeCap = opts?.maxBodyBytes;
+        return { status: 200, headers: {}, body: oversizedReadme };
+      }
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/users/")) return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const d = await collectRepo(
+      { owner: "a", repo: "big" },
+      { gh: new GitHubClient({ transport, cacheDir: null, token: null }), ioc: null, skipRegistry: true },
+    );
+    expect(seenReadmeCap).toBe(MAX_README_BYTES);
+    expect(d.missing).toEqual([]);
+    expect(d.readme).toBeDefined();
+    expect(d.readme!.length).toBe(MAX_README_BYTES);
+    expect(d.readme!.startsWith(prefix)).toBe(true);
   });
 });

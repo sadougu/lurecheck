@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { FailureReason } from "../types.js";
 
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 export interface HttpResponse {
   status: number;
@@ -12,7 +13,17 @@ export interface HttpResponse {
   body: string;
 }
 
-export type Transport = (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<HttpResponse>;
+export interface TransportOptions {
+  /** Maximum number of response body bytes to read before truncating. */
+  maxBodyBytes?: number;
+}
+
+export type Transport = (
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  opts?: TransportOptions,
+) => Promise<HttpResponse>;
 
 export class RateLimitError extends Error {
   constructor(message = "GitHub API rate limit reached") {
@@ -108,14 +119,63 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return ac.signal;
 }
 
-export const fetchTransport: Transport = async (url, headers, signal) => {
+/** Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached. */
+export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<string> {
+  if (maxBytes <= 0) {
+    await res.body?.cancel().catch(() => {});
+    return "";
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (truncated) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+
+export const fetchTransport: Transport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(10_000, signal), redirect: "follow" });
   const out: Record<string, string> = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  return { status: res.status, headers: out, body: await res.text() };
+  const maxBodyBytes = opts?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  return { status: res.status, headers: out, body: await readResponseBody(res, maxBodyBytes) };
 };
 
 export function defaultCacheDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -168,6 +228,8 @@ export interface HttpGetOptions {
   onNetworkResponse?: (res: HttpResponse) => void;
   /** Override maximum stale age (ms) for this request. */
   maxStaleMs?: number;
+  /** Maximum response body bytes to read from the network before truncating. */
+  maxBodyBytes?: number;
 }
 
 export interface HttpGetResult {
@@ -258,7 +320,12 @@ export class Http {
 
     let res: HttpResponse;
     try {
-      res = await this.transport(url, reqHeaders, signal);
+      res = await this.transport(
+        url,
+        reqHeaders,
+        signal,
+        opts?.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : undefined,
+      );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };

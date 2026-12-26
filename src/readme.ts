@@ -33,9 +33,107 @@ const DRIVE_NON_RESOURCE_PATH = /^\/drive(?:\/u\/\d+)?(?:\/my-drive)?\/?$/i;
 const MEGA_NON_RESOURCE_PATH = /^\/download\/?$/i;
 
 const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
-const REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
-const REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
+const REL_HTML_LINK_RE = /<a\b[^<>]{0,512}\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 const REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
+
+const MAX_MD_LABEL_LEN = 512;
+const MAX_MD_DEST_LEN = 2048;
+
+function isAsciiSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
+/**
+ * Linear-time O(N) scanner for Markdown inline links `[label](href "title")`,
+ * excluding images `![alt](img)` while supporting single-level nested image badges `[![alt](img)](url)`.
+ */
+function scanRelativeMdLinks(markdown: string): { start: number; end: number; href: string }[] {
+  const results: { start: number; end: number; href: string }[] = [];
+  const len = markdown.length;
+  let pos = 0;
+
+  while (pos < len) {
+    const closeBracket = markdown.indexOf("](", pos);
+    if (closeBracket === -1) break;
+
+    // Walk backward to find the matching `[` within a bounded window on the same line,
+    // allowing at most one nested `[...]` (e.g. `[![alt](img)](url)`).
+    let start = -1;
+    let depth = 0;
+    const minJ = Math.max(0, closeBracket - MAX_MD_LABEL_LEN);
+    for (let j = closeBracket - 1; j >= minJ; j--) {
+      const ch = markdown.charCodeAt(j);
+      if (ch === 10 /* \n */) break;
+      if (ch === 93 /* ] */) {
+        if (depth === 0) {
+          depth = 1;
+        } else {
+          break;
+        }
+      } else if (ch === 91 /* [ */) {
+        if (depth === 1) {
+          depth = 0;
+        } else {
+          if (j === 0 || markdown.charCodeAt(j - 1) !== 33 /* ! */) {
+            start = j;
+          }
+          break;
+        }
+      }
+    }
+
+    if (start === -1) {
+      pos = closeBracket + 2;
+      continue;
+    }
+
+    // Parse `(\s*href(?:\s+["']title["'])?\s*)` forward within a bounded window.
+    let k = closeBracket + 2;
+    const limit = Math.min(len, k + MAX_MD_DEST_LEN);
+    while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+
+    const hrefStart = k;
+    while (k < limit) {
+      const ch = markdown.charCodeAt(k);
+      if (ch === 41 /* ) */ || ch === 34 /* " */ || ch === 39 /* ' */ || isAsciiSpace(ch)) break;
+      k++;
+    }
+    const hrefEnd = k;
+    if (hrefEnd === hrefStart) {
+      pos = closeBracket + 2;
+      continue;
+    }
+
+    const wsStart = k;
+    while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+
+    // Optional quoted title preceded by whitespace.
+    if (k > wsStart && k < limit && (markdown.charCodeAt(k) === 34 /* " */ || markdown.charCodeAt(k) === 39 /* ' */)) {
+      k++;
+      while (k < limit) {
+        const ch = markdown.charCodeAt(k);
+        if (ch === 34 /* " */ || ch === 39 /* ' */ || ch === 10 /* \n */) break;
+        k++;
+      }
+      if (k < limit && (markdown.charCodeAt(k) === 34 /* " */ || markdown.charCodeAt(k) === 39 /* ' */)) {
+        k++;
+        while (k < limit && isAsciiSpace(markdown.charCodeAt(k))) k++;
+      } else {
+        pos = closeBracket + 2;
+        continue;
+      }
+    }
+
+    if (k < limit && markdown.charCodeAt(k) === 41 /* ) */) {
+      results.push({ start, end: k + 1, href: markdown.slice(hrefStart, hrefEnd) });
+      pos = k + 1;
+    } else {
+      pos = closeBracket + 2;
+    }
+  }
+
+  return results;
+}
 
 function hasFilehostResource(
   u: URL,
@@ -190,8 +288,13 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
     const url = m[0].replace(/[.,;:!?*_`]+$/, "");
     push(m.index ?? 0, url);
   }
+  for (const m of scanRelativeMdLinks(markdown)) {
+    const resolved = resolveRelativeHref(m.href, ref, false);
+    if (!resolved) continue;
+    // Include the full link tag/text as preceding context so CTA labels ("Download") are preserved.
+    push(m.start, resolved, m.end);
+  }
   for (const [re, requirePathChar] of [
-    [REL_MD_LINK_RE, false],
     [REL_HTML_LINK_RE, false],
     [REL_REF_DEF_RE, true],
   ] as const) {
@@ -284,7 +387,7 @@ export function runAnywayHits(markdown: string): string[] {
 export const OBFUSCATED_INSTALL_PATTERNS: { id: string; re: RegExp }[] = [
   {
     id: "base64-pipe-shell",
-    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i,
+    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]{0,128}\|\s*(?:ba|z|da|k|a)?sh\b/i,
   },
   {
     id: "base64-herestring-shell",
@@ -292,16 +395,34 @@ export const OBFUSCATED_INSTALL_PATTERNS: { id: string; re: RegExp }[] = [
   },
   {
     id: "download-base64-shell",
-    re: /\b(?:curl|wget)\b[^\n|]*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i,
+    re: /\b(?:curl|wget)\b[^\n|]{0,512}\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]{0,128}\|\s*(?:ba|z|da|k|a)?sh\b/i,
   },
   {
     id: "powershell-encoded",
-    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i,
+    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,256}?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i,
   },
 ];
 
+const HAS_BASE64_RE = /base64/i;
+const HAS_PS_ENC_FLAG_RE = /\s-(?:e|ec|enc|encodedcommand)\s/i;
+
 export function obfuscatedInstallHits(markdown: string): string[] {
-  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
+  const hasBase64 = HAS_BASE64_RE.test(markdown);
+  const hasPsEnc = HAS_PS_ENC_FLAG_RE.test(markdown);
+  if (!hasBase64 && !hasPsEnc) return [];
+
+  const lines = markdown.split("\n");
+  const hits: string[] = [];
+  for (const p of OBFUSCATED_INSTALL_PATTERNS) {
+    if (p.id === "powershell-encoded") {
+      if (!hasPsEnc) continue;
+      if (lines.some((line) => HAS_PS_ENC_FLAG_RE.test(line) && p.re.test(line))) hits.push(p.id);
+    } else {
+      if (!hasBase64) continue;
+      if (lines.some((line) => HAS_BASE64_RE.test(line) && p.re.test(line))) hits.push(p.id);
+    }
+  }
+  return hits;
 }
 
 const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;

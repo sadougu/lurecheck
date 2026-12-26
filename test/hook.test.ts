@@ -535,6 +535,60 @@ describe("runHookOnInput", () => {
       expect(parse(decision.stdout).permission).toBe("ask");
     }
   });
+
+  it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
+    const payloads = [
+      "[".repeat(60_000),
+      "<a ".repeat(20_000),
+      "curl ".repeat(12_000),
+      "pwsh ".repeat(24_000),
+    ];
+
+    for (const readmeBody of payloads) {
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.endsWith("/repos/example/redos-test")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "example/redos-test",
+              owner: { login: "example", type: "User" },
+              name: "redos-test",
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (url.endsWith("/repos/example/redos-test/readme")) {
+          return { status: 200, headers: {}, body: readmeBody };
+        }
+        if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/users/")) {
+          return { status: 200, headers: {}, body: '{"login":"example","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const start = performance.now();
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/example/redos-test" } },
+        { checker, timeoutMs: 500, lang: "en" },
+      );
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(500);
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("no-lure-signals");
+    }
+  });
 });
 
 describe("targets and IOC lists", () => {
