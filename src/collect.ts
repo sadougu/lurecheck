@@ -19,6 +19,9 @@ import type {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
 
+/** Maximum README size (bytes/characters) retained for rule evaluation. */
+export const MAX_README_BYTES = 512 * 1024;
+
 export function parseMeta(j: Json): RepoMeta {
   return {
     fullName: j.full_name,
@@ -296,7 +299,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
-      data.readme = (await gh.text(`${base}/readme`, "application/vnd.github.raw")) ?? "";
+      const raw = (await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES)) ?? "";
+      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
       // Keep the full page: lure operators bump the README dozens of times, which pushes the copied
