@@ -5,7 +5,7 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
 import { extractTargets } from "./parse-command.js";
 import { detectLang, formatResult } from "./report.js";
-import { VERDICT_RANK } from "./score.js";
+import { deriveScoreBreakdown, VERDICT_RANK } from "./score.js";
 import type { CheckResult } from "./types.js";
 import { mapLimited } from "./util.js";
 
@@ -16,8 +16,9 @@ function compact(r: CheckResult) {
     npmPackage: r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    scoreBreakdown: r.scoreBreakdown ?? deriveScoreBreakdown(r),
+    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, weight: e.weight, title: e.title.en, detail: e.detail.en })),
+    trust: r.trust.map((e) => ({ id: e.ruleId, weight: e.weight, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
     ...(r.failureReason ? { failureReason: r.failureReason } : {}),
     ...(r.resetAt ? { resetAt: r.resetAt } : {}),
@@ -87,7 +88,17 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                lang === "zh"
+                  ? "该命令中未发现 GitHub 仓库或 npm 包。"
+                  : "No GitHub repository or npm package found in this command.",
+            },
+          ],
+        };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {
@@ -118,13 +129,14 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags: string[] = [];
-        if (r.stale || r.coverage.stale) flags.push("stale cache");
-        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        if (r.stale || r.coverage.stale) flags.push(lang === "zh" ? "过期缓存" : "stale cache");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(lang === "zh" ? "无效 Token" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
+        const trustSep = lang === "zh" ? "；" : "; ";
         const note = r.evidence[0]
-          ? `: ${r.evidence[0].title.en}`
+          ? `: ${r.evidence[0].title[lang]}`
           : r.trust.length > 0
-            ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]`
+            ? ` [${r.trust.map((t) => t.title[lang]).join(trustSep)}]`
             : "";
         return `${i + 1}. ${r.repo ?? r.target} — ${r.verdict}${scorePart}${flagPart}${note}`;
       });

@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-Z44XMN33.mjs";
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-HU4XZSIW.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -13,8 +13,9 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
+  deriveScoreBreakdown,
   mapLimited
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-UITAZQXY.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36645,8 +36646,9 @@ function compact(r) {
     npmPackage: r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    scoreBreakdown: r.scoreBreakdown ?? deriveScoreBreakdown(r),
+    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, weight: e.weight, title: e.title.en, detail: e.detail.en })),
+    trust: r.trust.map((e) => ({ id: e.ruleId, weight: e.weight, title: e.title.en, detail: e.detail.en })),
     coverage: r.coverage,
     ...r.failureReason ? { failureReason: r.failureReason } : {},
     ...r.resetAt ? { resetAt: r.resetAt } : {},
@@ -36694,7 +36696,14 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     async ({ command }) => {
       const targets = extractTargets(command, { limit: 5 });
       if (targets.length === 0) {
-        return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
+        return {
+          content: [
+            {
+              type: "text",
+              text: lang === "zh" ? "\u8BE5\u547D\u4EE4\u4E2D\u672A\u53D1\u73B0 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repository or npm package found in this command."
+            }
+          ]
+        };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       return {
@@ -36721,10 +36730,11 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags = [];
-        if (r.stale || r.coverage.stale) flags.push("stale cache");
-        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
+        if (r.stale || r.coverage.stale) flags.push(lang === "zh" ? "\u8FC7\u671F\u7F13\u5B58" : "stale cache");
+        if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(lang === "zh" ? "\u65E0\u6548 Token" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
-        const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
+        const trustSep = lang === "zh" ? "\uFF1B" : "; ";
+        const note = r.evidence[0] ? `: ${r.evidence[0].title[lang]}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.title[lang]).join(trustSep)}]` : "";
         return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {

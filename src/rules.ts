@@ -1,3 +1,4 @@
+import { formatPatternList, OBFUSCATED_INSTALL_LABELS, RUN_ANYWAY_LABELS } from "./i18n.js";
 import {
   dominantOtherRepo,
   fakeMetricBadges,
@@ -218,8 +219,8 @@ const obfuscatedInstall: Rule = (ctx) => {
       zh: "README 引导你执行经过混淆的命令",
     },
     {
-      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `检测到 ${hits.join(", ")}（将 base64 解码后直接管道给 shell 执行，或编码后的 PowerShell 命令）。正规项目不会把安装命令藏在编码载荷里。`,
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `检测到${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}。正规项目不会把安装命令藏在编码载荷里。`,
     },
     { hits },
   );
@@ -319,8 +320,8 @@ const lureStyleArchiveName: Rule = (ctx) => {
     20,
     { en: "Committed archive is named like known malware packages", zh: "仓库里的压缩包命名方式和已知恶意包一致" },
     {
-      en: `${short(files.map((f) => f.path))}. FakeGit payloads use "<name>_<version>.zip" with a two-part or alpha/beta version.`,
-      zh: `${short(files.map((f) => f.path))}。FakeGit 的载荷都用"<名称>_<版本>.zip"命名，版本号是两段式或带 alpha/beta。`,
+      en: `${short(files.map((f) => f.path))}. Known lure campaigns commonly package payloads as "<name>_<version>.zip" with a two-part or alpha/beta version.`,
+      zh: `${short(files.map((f) => f.path))}。常见的恶意诱饵仓库通常会把载荷命名为"<名称>_<版本>.zip"（使用两段式或带 alpha/beta 的版本号）。`,
     },
     { files: files.slice(0, 5).map((f) => f.path) },
   );
@@ -561,8 +562,8 @@ const runAnyway: Rule = (ctx) => {
     Math.min(25, hits.length * 12),
     { en: "README coaches you past security warnings", zh: "README 教你绕过安全警告" },
     {
-      en: `Found: ${hits.join(", ")}. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.`,
-      zh: `命中：${hits.join(", ")}。正规项目很少会让用户忽略 SmartScreen、关闭杀毒软件或者"不需要任何技术知识"。`,
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `发现以下引导：${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}。正规项目很少会让用户忽略系统安全警告、关闭杀毒软件或跳过检查。`,
     },
     { hits },
   );
@@ -668,8 +669,8 @@ const generatedUsername: Rule = ({ meta }) => {
     8,
     { en: "Username looks machine-generated", zh: "用户名像是批量生成的" },
     {
-      en: `"${meta.owner}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
-      zh: `"${meta.owner}"符合"拼接单词 + 三位数字"的模式，FakeGit 的数千个假账号都是这样。`,
+      en: `"${meta.owner}" follows the concatenated-words-plus-three-digits pattern commonly seen across bulk-created lure accounts.`,
+      zh: `"${meta.owner}"符合"拼接单词 + 三位数字"的命名模式，常见于批量注册的仿冒诱饵账号。`,
     },
   );
 };

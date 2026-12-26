@@ -1,25 +1,18 @@
 import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError } from "./github/http.js";
+import {
+  localizedInvalidTargetError,
+  localizedNpmLookupError,
+  localizedNpmNoRepoError,
+  localizedNpmNotFoundError,
+} from "./i18n.js";
 import { IocStore } from "./sources/ioc.js";
 import { lookupNpm } from "./sources/registries.js";
 import { runRules } from "./rules.js";
-import { decide } from "./score.js";
+import { decide, emptyScoreBreakdown } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, FailureReason, RepoData, Target } from "./types.js";
-
-function formatNpmError(pkgName: string, reason: FailureReason, status?: number): string {
-  switch (reason) {
-    case "timeout":
-      return `Timed out while looking up npm package "${pkgName}". Check your network connection and retry.`;
-    case "server-error":
-      return `npm registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
-    case "rate-limit":
-      return `npm registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
-    default:
-      return `Network error while looking up npm package "${pkgName}". Check your internet connection or proxy settings and retry.`;
-  }
-}
+import type { CheckResult, RepoData, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -85,9 +78,10 @@ export class Checker {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
+    const base = { target: raw, evidence: [], trust: [], score: 0, scoreBreakdown: emptyScoreBreakdown(), apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
+      const errLoc = localizedInvalidTargetError(raw);
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: errLoc.en, errorLocalized: errLoc };
     }
 
     const iocPromise = this.ioc(opts.signal);
@@ -102,6 +96,7 @@ export class Checker {
         })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedNpmLookupError(target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -114,11 +109,13 @@ export class Checker {
             reason,
             failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
           },
-          error: formatNpmError(target.name, reason, status),
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       const npmStaleIso = npmStaleFetchedAt !== null ? new Date(npmStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
+        const errLoc = localizedNpmNotFoundError();
         return {
           ...base,
           repo: null,
@@ -130,10 +127,12 @@ export class Checker {
             missing: [],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "npm package not found",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       if (!npmInfo.repository) {
+        const errLoc = localizedNpmNoRepoError();
         return {
           ...base,
           repo: null,
@@ -145,7 +144,8 @@ export class Checker {
             missing: ["repository"],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "The npm package does not name a GitHub repository, so its source cannot be checked.",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       ref = npmInfo.repository;
@@ -177,6 +177,7 @@ export class Checker {
       ...(npmInfo ? { npmPackage: npmInfo.name } : {}),
       verdict: d.verdict,
       score: d.score,
+      scoreBreakdown: d.scoreBreakdown,
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,

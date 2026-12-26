@@ -1,7 +1,13 @@
-import type { CheckResult, Evidence, FailureReason, Lang, Verdict } from "./types.js";
+import { formatCollectorName, localizeCheckError, parseLang } from "./i18n.js";
+import { deriveScoreBreakdown } from "./score.js";
+import type { CheckResult, Evidence, FailureReason, Lang, ScoreBreakdown, Verdict } from "./types.js";
+
+export { parseLang };
 
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
-  const v = (argLang ?? env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
+  const explicit = parseLang(argLang);
+  if (explicit) return explicit;
+  const v = (env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
   return v.startsWith("zh") ? "zh" : "en";
 }
 
@@ -15,22 +21,70 @@ export const VERDICT_LABEL: Record<Verdict, { en: string; zh: string }> = {
   error: { en: "ERROR", zh: "出错" },
 };
 
+export const QUALIFIED_NO_LURE_LABEL = {
+  en: "LOW RISK — minor signals below review threshold",
+  zh: "低风险 —— 存在轻微信号（低于复核阈值）",
+};
+
+export function verdictLabel(r: Pick<CheckResult, "verdict" | "evidence">, lang: Lang): string {
+  if (r.verdict === "no-lure-signals" && r.evidence.length > 0) {
+    return QUALIFIED_NO_LURE_LABEL[lang];
+  }
+  return VERDICT_LABEL[r.verdict][lang];
+}
+
 const COLORS = { red: "\x1b[31m", yellow: "\x1b[33m", green: "\x1b[32m", dim: "\x1b[2m", bold: "\x1b[1m", reset: "\x1b[0m" };
 
 function painter(enabled: boolean) {
   return (color: keyof typeof COLORS, s: string) => (enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s);
 }
 
-function verdictColor(v: Verdict): keyof typeof COLORS {
+function verdictColor(r: Pick<CheckResult, "verdict" | "evidence">): keyof typeof COLORS {
+  const v = r.verdict;
   if (v === "known-malicious" || v === "high") return "red";
   if (v === "review" || v === "incomplete" || v === "error") return "yellow";
-  if (v === "no-lure-signals") return "green";
+  if (v === "no-lure-signals") return r.evidence.length > 0 ? "yellow" : "green";
   return "dim";
 }
 
-function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>): string[] {
+function formatWeightTag(e: Evidence, lang: Lang, ignored = false): string {
+  if (e.severity === "critical") {
+    return lang === "zh" ? `[+${e.weight} 决定性]` : `[+${e.weight} decisive]`;
+  }
+  if (e.severity === "trust") {
+    if (ignored) {
+      return lang === "zh" ? `[${e.weight} 已忽略]` : `[${e.weight} ignored]`;
+    }
+    return `[${e.weight}]`;
+  }
+  return `[+${e.weight}]`;
+}
+
+function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>, ignored = false): string[] {
+  const weightTag = paint("dim", formatWeightTag(e, lang, ignored));
+  if (e.severity === "trust" && ignored) {
+    const mark = paint("dim", "–");
+    return [`  ${mark} ${paint("dim", e.title[lang])}  ${weightTag}`, paint("dim", `    ${e.detail[lang]}`)];
+  }
   const mark = e.severity === "critical" ? paint("red", "✖") : e.severity === "trust" ? paint("green", "✓") : paint("yellow", "!");
-  return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
+  return [`  ${mark} ${e.title[lang]}  ${weightTag}`, paint("dim", `    ${e.detail[lang]}`)];
+}
+
+function formatScoreBreakdownLine(b: ScoreBreakdown, lang: Lang): string {
+  const { review, high } = b.thresholds;
+  if (b.critical) {
+    return lang === "zh"
+      ? `评分：命中决定性规则（100/100）· 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
+      : `Score: decisive rule triggered (100/100) · thresholds: review ≥ ${review}, high ≥ ${high}`;
+  }
+  if (b.trustIgnoredReason === "unverified-npm-repository") {
+    return lang === "zh"
+      ? `评分：风险 +${b.riskTotal}，信任 0（已忽略 ${b.trustOffset}）· 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
+      : `Score: +${b.riskTotal} risk, 0 trust (${b.trustOffset} ignored) · thresholds: review ≥ ${review}, high ≥ ${high}`;
+  }
+  return lang === "zh"
+    ? `评分：风险 +${b.riskTotal}，信任 ${b.appliedTrustOffset} · 阈值：核实 ≥ ${review}，高风险 ≥ ${high}`
+    : `Score: +${b.riskTotal} risk, ${b.appliedTrustOffset} trust · thresholds: review ≥ ${review}, high ≥ ${high}`;
 }
 
 export function resultSubject(r: CheckResult): string {
@@ -40,7 +94,7 @@ export function resultSubject(r: CheckResult): string {
 
 export function oneLineReason(r: CheckResult, lang: Lang): string {
   const top = r.evidence.slice(0, 3).map((e) => e.title[lang]);
-  const label = VERDICT_LABEL[r.verdict][lang];
+  const label = verdictLabel(r, lang);
   const subject = resultSubject(r);
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
@@ -91,26 +145,44 @@ function failureHint(reason: FailureReason, lang: Lang, resetAt?: string, tokenI
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
-  const subject = r.npmPackage ? `${r.npmPackage} → ${r.repo ?? "?"}` : (r.repo ?? r.target);
+  const noRepoLabel = lang === "zh" ? "未找到关联仓库" : "no repository found";
+  const subject = r.npmPackage ? `${r.npmPackage} → ${r.repo ?? noRepoLabel}` : (r.repo ?? r.target);
   lines.push(`${paint("bold", "lurecheck")} · ${subject}`);
-  const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+  const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `风险分 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${r.error}`));
+  if (!hideScore) {
+    lines.push(paint("dim", formatScoreBreakdownLine(breakdown, lang)));
+  }
+  const localizedError = localizeCheckError(r, lang);
+  if (localizedError) lines.push(paint("dim", `  ${localizedError}`));
   lines.push("");
+
+  const trustIgnored =
+    breakdown.trustIgnoredReason === "unverified-npm-repository" ||
+    (r.trust.length > 0 && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH"));
 
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
     if (r.evidence.length) lines.push("");
-    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint));
+    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
+    if (trustIgnored) {
+      const note =
+        lang === "zh"
+          ? "  说明：由于该 npm 包声称的仓库链接未经验证，以上信任信号已忽略（实际抵扣 0）。"
+          : "  Note: Trust offset ignored (0 applied) because the npm package's repository link is unverified.";
+      lines.push(paint("dim", note));
+    }
   }
   if (r.evidence.length || r.trust.length) lines.push("");
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
+    const missingNames = r.coverage.missing.map((k) => formatCollectorName(k, lang));
     const cov = r.coverage.complete
       ? lang === "zh" ? "数据完整" : "complete"
-      : lang === "zh" ? `缺少：${r.coverage.missing.join(", ")}` : `missing: ${r.coverage.missing.join(", ")}`;
+      : lang === "zh" ? `缺少：${missingNames.join("、")}` : `missing: ${missingNames.join(", ")}`;
     lines.push(
       paint("dim", lang === "zh" ? `覆盖：${cov} · 调用 GitHub API ${r.apiCalls} 次` : `Coverage: ${cov} · ${r.apiCalls} GitHub API calls`),
     );

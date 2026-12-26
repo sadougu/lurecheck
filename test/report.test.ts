@@ -428,3 +428,218 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     }
   });
 });
+
+describe("score breakdown and localized presentation layer", () => {
+  it("displays a qualified banner, signed weights, and threshold legend when no-lure-signals has active risk signals", () => {
+    const r: CheckResult = {
+      target: "acme/minor",
+      repo: "acme/minor",
+      verdict: "no-lure-signals",
+      score: 18,
+      scoreBreakdown: {
+        riskTotal: 28,
+        trustOffset: -10,
+        appliedTrustOffset: -10,
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [
+        {
+          ruleId: "ARCHIVE_DOWNLOAD_LINK",
+          severity: "signal",
+          weight: 20,
+          title: { en: "README links straight to an archive or executable", zh: "README 直接链接到压缩包或可执行文件" },
+          detail: { en: "Linked file: app.zip.", zh: "链接的文件：app.zip。" },
+        },
+        {
+          ruleId: "ISSUES_DISABLED",
+          severity: "signal",
+          weight: 8,
+          title: { en: "Issues are turned off", zh: "Issues 被关闭了" },
+          detail: { en: "Nobody can report a problem on this repository.", zh: "别人没法在这个仓库里报告问题。" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "ORGANIC_ENGAGEMENT",
+          severity: "trust",
+          weight: -10,
+          title: { en: "People fork, watch and file issues", zh: "有人 fork、关注并提交 issue" },
+          detail: { en: "10 forks, 5 watchers, 2 open issues/PRs.", zh: "10 个 fork、5 个关注者、2 个未关闭的 issue/PR。" },
+        },
+      ],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 6,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).not.toContain("NO LURE SIGNALS FOUND");
+    expect(en).toContain("LOW RISK — minor signals below review threshold");
+    expect(en).toContain("score 18/100");
+    expect(en).toContain("+28 risk, -10 trust");
+    expect(en).toContain("review ≥ 30, high ≥ 60");
+    expect(en).toContain("[+20]");
+    expect(en).toContain("[+8]");
+    expect(en).toContain("[-10]");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).not.toContain("未发现诱饵信号");
+    expect(zh).toContain("低风险 —— 存在轻微信号（低于复核阈值）");
+    expect(zh).toContain("风险分 18/100");
+    expect(zh).toContain("风险 +28，信任 -10");
+    expect(zh).toContain("核实 ≥ 30，高风险 ≥ 60");
+    expect(zh).toContain("[+20]");
+    expect(zh).toContain("[-10]");
+  });
+
+  it("renders ignored trust signals with a muted indicator and explicit explanation on NPM_REPOSITORY_MISMATCH", () => {
+    const r: CheckResult = {
+      target: "npm:spoof-pkg",
+      repo: "verified-org/real-repo",
+      npmPackage: "spoof-pkg",
+      verdict: "review",
+      score: 40,
+      scoreBreakdown: {
+        riskTotal: 40,
+        trustOffset: -40,
+        appliedTrustOffset: 0,
+        trustIgnoredReason: "unverified-npm-repository",
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [
+        {
+          ruleId: "NPM_REPOSITORY_MISMATCH",
+          severity: "signal",
+          weight: 40,
+          title: { en: 'npm package "spoof-pkg" has no provenance and verified-org/real-repo does not mention it', zh: 'npm 包 "spoof-pkg" 没有来源证明，且 verified-org/real-repo 未提及该包' },
+          detail: { en: "Unverified link.", zh: "链接未验证。" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "Published by a GitHub organization with a verified domain", zh: "由已验证域名的 GitHub 组织发布" },
+          detail: { en: "verified-org.", zh: "verified-org。" },
+        },
+      ],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 7,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).toContain("0 trust (-40 ignored)");
+    expect(en).toContain("– Published by a GitHub organization with a verified domain  [-40 ignored]");
+    expect(en).not.toContain("✓ Published by a GitHub organization");
+    expect(en).toContain("Trust offset ignored (0 applied)");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).toContain("信任 0（已忽略 -40）");
+    expect(zh).toContain("– 由已验证域名的 GitHub 组织发布  [-40 已忽略]");
+    expect(zh).not.toContain("✓ 由已验证域名的 GitHub 组织发布");
+    expect(zh).toContain("实际抵扣 0");
+  });
+
+  it("maps all 12 collector keys to localized human-readable names in en and zh", () => {
+    const allKeys = [
+      "meta",
+      "readme",
+      "commits",
+      "tree",
+      "releases",
+      "starHistory",
+      "owner",
+      "impersonation",
+      "mcpRegistry",
+      "npm",
+      "repository",
+      "timeout",
+    ];
+    const r: CheckResult = {
+      target: "acme/demo",
+      repo: "acme/demo",
+      verdict: "incomplete",
+      score: 0,
+      evidence: [],
+      trust: [],
+      coverage: { complete: false, missing: allKeys, reason: "fetch-errors" },
+      apiCalls: 2,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).toContain("repository metadata");
+    expect(en).toContain("star history");
+    expect(en).toContain("MCP Registry");
+    expect(en).toContain("file tree");
+    expect(en).not.toContain("starHistory");
+    expect(en).not.toContain("mcpRegistry");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).toContain("仓库元数据");
+    expect(zh).toContain("提交历史");
+    expect(zh).toContain("文件目录树");
+    expect(zh).toContain("星标历史");
+    expect(zh).toContain("作者资料");
+    expect(zh).toContain("仿冒检测");
+    expect(zh).toContain("官方 MCP Registry");
+    expect(zh).toContain("npm 仓库");
+    expect(zh).toContain("关联的 GitHub 仓库");
+    expect(zh).toContain("超时未完成的检查");
+    for (const rawKey of ["meta", "commits", "tree", "releases", "starHistory", "owner", "impersonation", "mcpRegistry", "repository", "timeout"]) {
+      expect(zh).not.toContain(rawKey);
+    }
+  });
+
+  it("replaces '?' on unresolved npm targets and localizes CheckResult errors in zh without English leaks", async () => {
+    const noRepoTransport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/no-repo-pkg")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": {} } }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport: noRepoTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const noRepo = await checker.check("npm:no-repo-pkg");
+    expect(noRepo.verdict).toBe("incomplete");
+    expect(noRepo.scoreBreakdown).toEqual({
+      riskTotal: 0,
+      trustOffset: 0,
+      appliedTrustOffset: 0,
+      critical: false,
+      thresholds: { review: 30, high: 60 },
+    });
+
+    const noRepoEn = formatResult(noRepo, "en");
+    expect(noRepoEn).toContain("no-repo-pkg → no repository found");
+    expect(noRepoEn).not.toContain("→ ?");
+    expect(noRepoEn).not.toContain("score 0/100");
+
+    const noRepoZh = formatResult(noRepo, "zh");
+    expect(noRepoZh).toContain("no-repo-pkg → 未找到关联仓库");
+    expect(noRepoZh).not.toContain("→ ?");
+    expect(noRepoZh).not.toContain("风险分 0/100");
+    expect(noRepoZh).toContain("未声明关联的 GitHub 仓库");
+    expect(noRepoZh).toContain("关联的 GitHub 仓库");
+    expect(noRepoZh).not.toContain("does not name a GitHub repository");
+    expect(noRepoZh).not.toContain("repository");
+
+    const notFound = await checker.check("npm:missing-pkg");
+    const notFoundZh = formatResult(notFound, "zh");
+    expect(notFoundZh).toContain("未找到该 npm 包");
+    expect(notFoundZh).not.toContain("npm package not found");
+
+    const invalid = await checker.check("https://example.com/not-a-repo");
+    const invalidZh = formatResult(invalid, "zh");
+    expect(invalidZh).toContain("不是有效的 GitHub 仓库或 npm 包");
+    expect(invalidZh).not.toContain("Not a GitHub repository");
+  });
+});

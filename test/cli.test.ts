@@ -107,4 +107,42 @@ describe("cli", () => {
     const parsed = JSON.parse(out) as CheckResult[];
     expect(parsed.map((r) => r.target)).toEqual(targets);
   });
+
+  it("strictly validates --lang and never consumes positional targets as language values", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checkSpy = vi.spyOn(Checker.prototype, "check");
+
+    expect(await main(["check", "--lang", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("en, zh"));
+
+    expect(await main(["check", "--lang", "fr", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unsupported language "fr"'));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("en, zh"));
+
+    expect(await main(["check", "--lang=fr", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unsupported language "fr"'));
+
+    expect(await main(["check", "--lang", "--json", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--lang"));
+
+    expect(await main(["check", "--lang="])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--lang"));
+
+    expect(checkSpy).not.toHaveBeenCalled();
+  });
+
+  it("localizes CLI help and usage errors in Chinese when requested", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await main(["check", "--lang", "zh", "--help"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("退出码"));
+
+    expect(await main(["check", "--lang", "zh", "--bogus-flag", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("未知选项"));
+
+    expect(await main(["check", "--lang", "zh"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("请至少提供一个检查目标"));
+  });
 });

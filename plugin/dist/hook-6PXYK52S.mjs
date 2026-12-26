@@ -4,13 +4,14 @@ import {
   extractTargets,
   extractTargetsFromArgv,
   resultSubject
-} from "./chunk-MIAHHN5D.mjs";
+} from "./chunk-HU4XZSIW.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  emptyScoreBreakdown,
   githubWebUrlRef
-} from "./chunk-WXPUCC2W.mjs";
+} from "./chunk-UITAZQXY.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -146,6 +147,7 @@ async function runHookOnInput(input, opts = {}) {
       ...t.kind === "npm" ? { npmPackage: t.name } : {},
       verdict: "incomplete",
       score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
       evidence: [],
       trust: [],
       coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
