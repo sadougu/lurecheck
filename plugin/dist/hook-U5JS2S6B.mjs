@@ -9,7 +9,9 @@ import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
-  githubWebUrlRef
+  githubWebUrlRef,
+  parseTarget,
+  refKey
 } from "./chunk-WXPUCC2W.mjs";
 
 // src/hook.ts
@@ -49,32 +51,60 @@ function reasonText(results, lang, opts = {}) {
 ${lines.join("\n\n")}
 ${tail}`;
 }
-function overrideHint(lang) {
-  return lang === "zh" ? "[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002" : "[lurecheck] Blocked a high-risk target. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.";
+function canonicalAllowKey(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseTarget(trimmed);
+  if (!parsed) return null;
+  return parsed.kind === "github" ? refKey(parsed.ref) : `npm:${parsed.name}`;
+}
+function parseAllowlist(raw) {
+  const allow = /* @__PURE__ */ new Set();
+  if (!raw) return allow;
+  for (const part of raw.split(",")) {
+    const key = canonicalAllowKey(part);
+    if (key) allow.add(key);
+  }
+  return allow;
+}
+function isAllowlisted(r, allow) {
+  if (allow.size === 0) return false;
+  if (r.npmPackage && allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
+  const unverifiedNpmRepo = Boolean(r.npmPackage) && r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH");
+  if (r.repo && !unverifiedNpmRepo && allow.has(r.repo.toLowerCase())) return true;
+  const targetKey = canonicalAllowKey(r.target);
+  return targetKey ? allow.has(targetKey) : false;
+}
+function overrideHint(allowTargets, lang) {
+  return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u4EC5\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_ALLOW=${allowTargets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
 }
 function decideHook(results, opts) {
-  if (results.length === 0) return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
-  const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
+  const allow = opts.allow;
+  const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow))) : results;
+  if (effective.length === 0) return opts.agent === "cursor" ? JSON.stringify({ permission: "allow" }) : null;
+  const worst = effective.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
   const v = worst.verdict;
   const lang = opts.lang;
-  const isHigh = v === "high" || v === "known-malicious";
+  const isKnownMalicious = v === "known-malicious";
+  const isHeuristicHigh = v === "high";
   const isReview = v === "review";
   if (opts.mode === "context") {
-    if (!isHigh && !isReview) return null;
-    const ctx = reasonText(results, lang, { plugin: opts.plugin });
+    if (!isKnownMalicious && !isHeuristicHigh && !isReview) return null;
+    const ctx = reasonText(effective, lang, { plugin: opts.plugin });
     return opts.agent === "claude" ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } }) : null;
   }
-  if (isHigh || isReview) {
-    const action = isHigh ? opts.highAction ?? "deny" : "ask";
-    const reason = reasonText(results, lang, { plugin: opts.plugin });
-    const userHint = action === "deny" ? overrideHint(lang) : null;
+  if (isKnownMalicious || isHeuristicHigh || isReview) {
+    const action = isKnownMalicious ? "deny" : isHeuristicHigh ? opts.highAction ?? "deny" : "ask";
+    const reason = reasonText(effective, lang, { plugin: opts.plugin });
+    const allowTargets = isHeuristicHigh ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",") : "";
+    const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
     if (opts.agent === "cursor") {
       const userMessage = userHint ? `${reason}
 ${userHint}` : reason;
       return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
     }
     if (opts.agent === "codex") {
-      return isHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
+      return isKnownMalicious || isHeuristicHigh ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) : null;
     }
     return JSON.stringify({
       ...userHint ? { systemMessage: userHint } : {},
@@ -155,7 +185,8 @@ async function runHookOnInput(input, opts = {}) {
     return { stdout: decideHook(timedOut, { agent, mode, lang, plugin }), results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  return { stdout: decideHook(results, { agent, mode, lang, highAction, plugin }), results };
+  const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  return { stdout: decideHook(results, { agent, mode, lang, highAction, plugin, allow }), results };
 }
 function parseAgentArg(argv) {
   for (let i = 0; i < argv.length; i++) {
@@ -184,6 +215,7 @@ async function runHook(argv = process.argv.slice(3)) {
 export {
   decideHook,
   hookTargets,
+  parseAllowlist,
   runHook,
   runHookOnInput
 };

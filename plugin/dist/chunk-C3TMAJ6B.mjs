@@ -126,11 +126,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-GCIDXEIU.mjs");
+      const { runHook } = await import("./hook-U5JS2S6B.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-VWH4V7F3.mjs");
+      const { runMcpServer } = await import("./mcp-OV4VHSFL.mjs");
       await runMcpServer();
       return -1;
     }

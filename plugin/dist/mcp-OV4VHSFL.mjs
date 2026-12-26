@@ -1,6 +1,6 @@
 import {
   VERSION
-} from "./chunk-KZV2IMNB.mjs";
+} from "./chunk-C3TMAJ6B.mjs";
 import {
   detectLang,
   extractTargets,

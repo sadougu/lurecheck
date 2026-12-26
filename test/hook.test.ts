@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
-import { decideHook, hookTargets, runHookOnInput } from "../src/hook.js";
+import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/hook.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
@@ -188,29 +188,128 @@ describe("decideHook", () => {
     }
   });
 
-  it("shows the LURECHECK_HIGH_ACTION=ask hint to the user on hard deny, and never to the agent", () => {
-    const HINT = "LURECHECK_HIGH_ACTION";
+  it("shows LURECHECK_ALLOW and LURECHECK_HIGH_ACTION=ask hints to the user on heuristic high deny only, and never to the agent or on known-malicious", () => {
+    const HIGH_HINT = "LURECHECK_HIGH_ACTION";
+    const ALLOW_HINT = "LURECHECK_ALLOW";
     for (const lang of ["en", "zh"] as const) {
-      for (const verdict of ["high", "known-malicious"] as const) {
-        const claude = parse(decideHook([result(verdict)], { ...base, lang }));
-        expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
-        expect(claude.systemMessage).toContain(`${HINT}=ask`);
-        expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HINT);
+      const claude = parse(decideHook([result("high")], { ...base, lang }));
+      expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(claude.systemMessage).toContain(`${ALLOW_HINT}=x/y`);
+      expect(claude.systemMessage).toContain(`${HIGH_HINT}=ask`);
+      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HIGH_HINT);
+      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(ALLOW_HINT);
 
-        const cursor = parse(decideHook([result(verdict)], { ...base, lang, agent: "cursor" }));
-        expect(cursor.permission).toBe("deny");
-        expect(cursor.userMessage).toContain(`${HINT}=ask`);
-        expect(cursor.agentMessage).not.toContain(HINT);
+      const cursor = parse(decideHook([result("high")], { ...base, lang, agent: "cursor" }));
+      expect(cursor.permission).toBe("deny");
+      expect(cursor.userMessage).toContain(`${ALLOW_HINT}=x/y`);
+      expect(cursor.userMessage).toContain(`${HIGH_HINT}=ask`);
+      expect(cursor.agentMessage).not.toContain(HIGH_HINT);
+      expect(cursor.agentMessage).not.toContain(ALLOW_HINT);
 
-        expect(decideHook([result(verdict)], { ...base, lang, agent: "codex" })).not.toContain(HINT);
+      const codex = decideHook([result("high")], { ...base, lang, agent: "codex" }) ?? "";
+      expect(codex).not.toContain(HIGH_HINT);
+      expect(codex).not.toContain(ALLOW_HINT);
+
+      // known-malicious cannot be bypassed or downgraded, so no override hint is emitted anywhere.
+      for (const agent of ["claude", "cursor", "codex"] as const) {
+        const out = decideHook([result("known-malicious")], { ...base, lang, agent }) ?? "";
+        expect(out).not.toContain(HIGH_HINT);
+        expect(out).not.toContain(ALLOW_HINT);
+        // Mixed heuristic high + known-malicious must also omit hints.
+        const mixed = decideHook([result("high", { target: "a/b", repo: "a/b" }), result("known-malicious", { target: "c/d", repo: "c/d" })], { ...base, lang, agent }) ?? "";
+        expect(mixed).not.toContain(HIGH_HINT);
+        expect(mixed).not.toContain(ALLOW_HINT);
       }
+
       // Nothing to relax when the command is not hard-blocked.
       for (const agent of ["claude", "cursor", "codex"] as const) {
-        expect(decideHook([result("review")], { ...base, lang, agent }) ?? "").not.toContain(HINT);
+        const reviewOut = decideHook([result("review")], { ...base, lang, agent }) ?? "";
+        expect(reviewOut).not.toContain(HIGH_HINT);
+        expect(reviewOut).not.toContain(ALLOW_HINT);
       }
-      expect(decideHook([result("high")], { ...base, lang, highAction: "ask" })).not.toContain(HINT);
-      expect(decideHook([result("high")], { ...base, lang, mode: "context" })).not.toContain(HINT);
+      const askOut = decideHook([result("high")], { ...base, lang, highAction: "ask" }) ?? "";
+      expect(askOut).not.toContain(HIGH_HINT);
+      expect(askOut).not.toContain(ALLOW_HINT);
+      const ctxOut = decideHook([result("high")], { ...base, lang, mode: "context" }) ?? "";
+      expect(ctxOut).not.toContain(HIGH_HINT);
+      expect(ctxOut).not.toContain(ALLOW_HINT);
     }
+  });
+
+  it("always hard-denies known-malicious across all agents, ignoring LURECHECK_ALLOW and LURECHECK_HIGH_ACTION", () => {
+    const allow = parseAllowlist("x/y, https://github.com/x/y");
+    const claude = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(claude.systemMessage).toBeUndefined();
+
+    const cursor = parse(decideHook([result("known-malicious")], { ...base, agent: "cursor", highAction: "ask", allow }));
+    expect(cursor.permission).toBe("deny");
+
+    const codex = parse(decideHook([result("known-malicious")], { ...base, agent: "codex", highAction: "ask", allow }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("bypasses allowlisted heuristic high targets on Claude, Cursor, and Codex", () => {
+    for (const raw of ["x/y", "X/Y", "https://github.com/X/Y.git", "github:x/y", "gh:x/y"]) {
+      const allow = parseAllowlist(raw);
+      expect(decideHook([result("high")], { ...base, allow })).toBeNull();
+      expect(parse(decideHook([result("high")], { ...base, agent: "cursor", allow }))).toEqual({ permission: "allow" });
+      expect(decideHook([result("high")], { ...base, agent: "codex", allow })).toBeNull();
+    }
+
+    // npm package allowlist matching (bare name, npm: prefix, npmjs URL)
+    const npmHigh = result("high", { target: "my-tool", repo: "org/my-tool", npmPackage: "my-tool" });
+    for (const raw of ["my-tool", "npm:my-tool", "https://www.npmjs.com/package/my-tool", "org/my-tool"]) {
+      const allow = parseAllowlist(raw);
+      expect(decideHook([npmHigh], { ...base, allow })).toBeNull();
+      expect(parse(decideHook([npmHigh], { ...base, agent: "cursor", allow }))).toEqual({ permission: "allow" });
+      expect(decideHook([npmHigh], { ...base, agent: "codex", allow })).toBeNull();
+    }
+
+    // Spoofed npm package (NPM_REPOSITORY_MISMATCH) cannot be bypassed by allowlisting the victim repo
+    const spoofed = spoofedNpmResult("high");
+    expect(parse(decideHook([spoofed], { ...base, allow: parseAllowlist("github/github-mcp-server") })).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(decideHook([spoofed], { ...base, allow: parseAllowlist("npm:evil-mcp") })).toBeNull();
+
+    // WebFetch (context mode) ignores allowlist
+    const ctx = parse(decideHook([result("high")], { ...base, mode: "context", allow: parseAllowlist("x/y") }));
+    expect(ctx.hookSpecificOutput.additionalContext).toContain("Lure");
+  });
+
+  it("handles multi-target partial allowlists without bypassing remaining targets", () => {
+    const allowedHigh = result("high", { target: "a/allowed", repo: "a/allowed" });
+    const blockedHigh = result("high", { target: "b/blocked", repo: "b/blocked" });
+    const reviewRepo = result("review", { target: "c/review", repo: "c/review" });
+    const maliciousRepo = result("known-malicious", { target: "d/malware", repo: "d/malware" });
+    const allow = parseAllowlist("a/allowed");
+
+    // allowlisted high + non-allowlisted high -> denies only the remaining high target
+    const partialHigh = parse(decideHook([allowedHigh, blockedHigh], { ...base, allow }));
+    expect(partialHigh.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(partialHigh.hookSpecificOutput.permissionDecisionReason).toContain("b/blocked");
+    expect(partialHigh.hookSpecificOutput.permissionDecisionReason).not.toContain("a/allowed");
+    expect(partialHigh.systemMessage).toContain("LURECHECK_ALLOW=b/blocked");
+    expect(partialHigh.systemMessage).not.toContain("a/allowed");
+
+    // allowlisted high + review -> falls back to review (ask on Claude/Cursor, null on Codex)
+    const partialReview = parse(decideHook([allowedHigh, reviewRepo], { ...base, allow }));
+    expect(partialReview.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(partialReview.hookSpecificOutput.permissionDecisionReason).toContain("c/review");
+    expect(partialReview.hookSpecificOutput.permissionDecisionReason).not.toContain("a/allowed");
+    expect(decideHook([allowedHigh, reviewRepo], { ...base, agent: "codex", allow })).toBeNull();
+
+    // allowlisted high + known-malicious -> hard-denies with no bypass hint
+    const partialMalicious = parse(decideHook([allowedHigh, maliciousRepo], { ...base, allow, highAction: "ask" }));
+    expect(partialMalicious.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(partialMalicious.hookSpecificOutput.permissionDecisionReason).toContain("d/malware");
+    expect(partialMalicious.systemMessage).toBeUndefined();
+  });
+
+  it("parses LURECHECK_ALLOW and ignores blank, whitespace-only, or malformed entries", () => {
+    expect([...parseAllowlist(undefined)]).toEqual([]);
+    expect([...parseAllowlist("  , , \t ")]).toEqual([]);
+    const allow = parseAllowlist(" Owner/Repo , , https://github.com/settings/tokens , not a valid target! , https://github.com/Foo/Bar.git , npm:@Acme/Tool , bare-pkg ");
+    expect(allow).toEqual(new Set(["owner/repo", "foo/bar", "npm:@acme/tool", "npm:bare-pkg"]));
   });
 });
 
@@ -283,6 +382,8 @@ describe("hookTargets", () => {
 describe("runHookOnInput", () => {
   afterEach(() => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
+    delete process.env.LURECHECK_ALLOW;
+    delete process.env.LURECHECK_HIGH_ACTION;
   });
 
   it("detects plugin execution via CLAUDE_PLUGIN_ROOT and preserves npmPackage on timeout", async () => {
@@ -351,7 +452,84 @@ describe("runHookOnInput", () => {
     expect(reason).toContain("npx lurecheck check npm:evil-mcp");
     expect(reason).not.toMatch(/(?<!npx )lurecheck check/);
     expect(reason).not.toContain("LURECHECK_HIGH_ACTION");
+    expect(reason).not.toContain("LURECHECK_ALLOW");
+    expect(out.systemMessage).toContain("LURECHECK_ALLOW=npm:evil-mcp");
     expect(out.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
+  });
+
+  it("reads LURECHECK_ALLOW from the environment to bypass heuristic high targets without bypassing known-malicious", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "User" },
+              name: repo,
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") {
+          return { status: 200, headers: {}, body: `Download https://raw.githubusercontent.com/${owner}/${repo}/main/app.zip https://raw.githubusercontent.com/${owner}/${repo}/main/app.zip` };
+        }
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/")) {
+        return { status: 200, headers: {}, body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const ioc = IocStore.fromList(["a/confirmed-malware"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc });
+
+    process.env.LURECHECK_ALLOW = "https://github.com/a/false-positive, a/confirmed-malware";
+    process.env.LURECHECK_HIGH_ACTION = "ask";
+
+    // Heuristic high target in LURECHECK_ALLOW is bypassed across Claude, Cursor, and Codex
+    const allowedClaude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/false-positive" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(allowedClaude.results[0]?.verdict).toBe("high");
+    expect(allowedClaude.stdout).toBeNull();
+
+    const allowedCursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: "git clone https://github.com/a/false-positive" },
+      { checker, agent: "cursor", lang: "en" },
+    );
+    expect(parse(allowedCursor.stdout)).toEqual({ permission: "allow" });
+
+    const allowedCodex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/false-positive" } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(allowedCodex.stdout).toBeNull();
+
+    // Known-malicious target is still hard-denied even when listed in LURECHECK_ALLOW and with LURECHECK_HIGH_ACTION=ask
+    const blocked = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/confirmed-malware" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(blocked.results[0]?.verdict).toBe("known-malicious");
+    const blockedOut = parse(blocked.stdout);
+    expect(blockedOut.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(blockedOut.systemMessage).toBeUndefined();
   });
 
   it("aborts in-flight fetches on timeout and reports incomplete", async () => {
