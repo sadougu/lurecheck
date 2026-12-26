@@ -639,6 +639,13 @@ function looksLikeAgentArtifact(meta) {
 function daysBetween(a, b) {
   return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
 }
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 // src/collect.ts
 function parseMeta(j) {
@@ -872,13 +879,6 @@ var URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
 var REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
 var REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 var REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
-function pathOf(u) {
-  try {
-    return decodeURIComponent(u.pathname);
-  } catch {
-    return u.pathname;
-  }
-}
 function hasFilehostResource(u, host, path, opts) {
   const trimmedPath = path.replace(/\/+$/, "");
   const hasPath = trimmedPath.length > 0;
@@ -910,7 +910,7 @@ function classifyLink(rawUrl, ref, aliases = []) {
   }
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
-  const path = pathOf(u);
+  const path = safeDecodeURIComponent(u.pathname);
   const selfPrefixes = repoPrefixes(ref, aliases);
   const isSelfPath = (lowerPath) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath, suffix) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
@@ -1081,17 +1081,10 @@ function obfuscatedInstallHits(markdown) {
   return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
 var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
-function safeDecode(s) {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-}
 function fakeMetricBadges(markdown) {
   const out = [];
   for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = safeDecode(m[1] ?? "");
+    const spec = safeDecodeURIComponent(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
     if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
   }
@@ -1102,8 +1095,8 @@ function fakeMetricBadges(markdown) {
     if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const value = safeDecode(m[2] ?? "");
+    const label = safeDecodeURIComponent(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecodeURIComponent(m[2] ?? "");
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;
@@ -1158,11 +1151,7 @@ function isSelfBlobTextScript(l) {
   }
   const host = u.hostname.toLowerCase();
   if (host !== "github.com" && host !== "www.github.com") return false;
-  let pathname = u.pathname;
-  try {
-    pathname = decodeURIComponent(pathname);
-  } catch {
-  }
+  const pathname = safeDecodeURIComponent(u.pathname);
   if (!/\.(bat|cmd)$/i.test(pathname)) return false;
   if (!/^\/[^/]+\/[^/]+\/blob\//i.test(pathname)) return false;
   const raw = u.searchParams.get("raw") ?? "";
