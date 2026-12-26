@@ -76,6 +76,7 @@ export class Checker {
       return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository or npm package: ${raw}` };
     }
 
+    const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
     let npmInfo: RepoData["npm"];
     let ref;
@@ -105,7 +106,7 @@ export class Checker {
 
     const data = await collectRepo(ref, {
       gh,
-      ioc: await this.ioc(opts.signal),
+      ioc: iocPromise,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
     });

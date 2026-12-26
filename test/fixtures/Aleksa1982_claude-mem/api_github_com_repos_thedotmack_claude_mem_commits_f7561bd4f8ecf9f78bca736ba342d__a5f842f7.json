@@ -1,0 +1,13 @@
+{
+ "url": "https://api.github.com/repos/thedotmack/claude-mem/commits/f7561bd4f8ecf9f78bca736ba342dd4f1d65d534",
+ "accept": "application/vnd.github.sha",
+ "status": 200,
+ "headers": {
+  "etag": "W/\"1da9089a7c39c7e9cd92e82e79aa80fd09c8cc0d8a42770872ae63786b550c01\"",
+  "x-ratelimit-remaining": "51",
+  "x-ratelimit-reset": "1794974579",
+  "content-type": "application/vnd.github.sha; charset=utf-8"
+ },
+ "body": "f7561bd4f8ecf9f78bca736ba342dd4f1d65d534",
+ "fetchedAt": 1794970981402
+}

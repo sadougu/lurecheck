@@ -33,10 +33,15 @@ function evidenceLine(e: Evidence, lang: Lang, paint: ReturnType<typeof painter>
   return [`  ${mark} ${e.title[lang]}`, paint("dim", `    ${e.detail[lang]}`)];
 }
 
+export function resultSubject(r: CheckResult): string {
+  if (r.npmPackage) return r.repo ? `${r.npmPackage} → ${r.repo}` : r.npmPackage;
+  return r.repo ?? r.target;
+}
+
 export function oneLineReason(r: CheckResult, lang: Lang): string {
   const top = r.evidence.slice(0, 3).map((e) => e.title[lang]);
   const label = VERDICT_LABEL[r.verdict][lang];
-  const subject = r.repo ?? r.target;
+  const subject = resultSubject(r);
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
 

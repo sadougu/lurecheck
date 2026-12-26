@@ -1,4 +1,4 @@
-import { githubRefFromToken, parseTarget, refFromMatch, refKey } from "./target.js";
+import { githubRefFromString, parseTarget, refFromMatch, refKey } from "./target.js";
 import type { Target } from "./types.js";
 
 /**
@@ -18,11 +18,12 @@ export const COMMON_NPM = new Set([
 const INSTALL_VERBS = new Set([
   "git", "gh", "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "pip", "pip3", "pipx", "uv", "uvx",
   "npx", "npm", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno", "go", "cargo", "claude", "codex", "gemini", "brew", "degit",
-  "giget", "aria2c",
+  "giget", "aria2c", "powershell", "pwsh",
 ]);
 
 const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
@@ -38,73 +39,71 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--node-options", "--shell", "--location", "--filter", "-F",
 ]);
 
-const GIT_GLOBAL_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
-const GIT_FETCH_SUBCOMMANDS = new Set(["clone", "fetch", "pull", "ls-remote"]);
-const GIT_CLONE_VALUE_FLAGS = new Set([
-  "-b", "--branch", "-o", "--origin", "--depth", "-c", "--config", "-u", "--upload-pack",
-  "--reference", "--reference-if-able", "--separate-git-dir", "--filter", "-j", "--jobs",
-  "--shallow-since", "--shallow-exclude", "--server-option", "--template", "--name",
-]);
+const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
+const phrases = (group: string, subs: string): string[] => [...words(subs)].map((w) => `${group} ${w}`);
 
-const GH_VALUE_FLAGS = new Set([
-  "-R", "--repo", "--org", "--fork-name", "--remote-name", "--pin", "-p", "--pattern",
-  "-D", "--dir", "-O", "--output", "-A", "--archive", "-H", "--hostname",
-]);
+/**
+ * Subcommands that never fetch or install code, so a GitHub URL in their arguments is only text.
+ * Deliberately a deny-list: anything not named here is still checked, so a new or rare way to
+ * install something costs one extra lookup instead of a missed lure.
+ */
+const NPM_NON_FETCH = words(
+  "test t tst run run-script start stop restart publish unpublish info view show list ls ll la why explain outdated version whoami login logout config search docs repo bugs help",
+);
+const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
+  git: words(
+    "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree",
+  ),
+  gh: new Set([
+    ...words("issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"),
+    ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
+    ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
+    ...phrases("release", "create view list edit delete upload delete-asset"),
+    ...phrases("run", "view list watch rerun cancel delete"),
+  ]),
+  npm: NPM_NON_FETCH,
+  pnpm: NPM_NON_FETCH,
+  yarn: NPM_NON_FETCH,
+  bun: NPM_NON_FETCH,
+  pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
+  pip3: words("list show freeze check config search index cache inspect hash debug help uninstall"),
+  pipx: words("list uninstall environment help"),
+  uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
+  go: words("test vet fmt doc list version env clean help"),
+  cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
+  brew: words("info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"),
+  deno: words("fmt lint doc info task help"),
+};
 
-const CURL_VALUE_FLAGS = new Set([
-  "-d", "--data", "--data-raw", "--data-ascii", "--data-binary", "--data-urlencode", "--json",
-  "-H", "--header", "--proxy-header", "-F", "--form", "--form-string",
-  "-b", "--cookie", "-c", "--cookie-jar", "-A", "--user-agent", "-e", "--referer",
-  "-o", "--output", "--output-dir", "-D", "--dump-header", "-T", "--upload-file",
-  "-K", "--config", "--trace", "--trace-ascii", "-w", "--write-out",
-  "-u", "--user", "-X", "--request", "-x", "--proxy", "-U", "--proxy-user",
-  "--resolve", "--connect-to", "--interface", "--cacert", "--capath", "--cert", "--key",
-  "-m", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "--max-redirs",
-  "--limit-rate", "-r", "--range",
-]);
-const CURL_SHORT_VALUE_FLAGS = new Set(["d", "H", "F", "b", "c", "A", "e", "o", "D", "T", "K", "w", "u", "X", "x", "U", "m", "r"]);
+/** Flags before the subcommand that take a separate value (npm-style runners fall back to RUNNER_VALUE_FLAGS). */
+const GLOBAL_VALUE_FLAGS: Record<string, Set<string>> = {
+  git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
+  gh: words("-R --repo"),
+  go: words("-C"),
+  cargo: words("-C --config --color --manifest-path"),
+};
 
-const WGET_VALUE_FLAGS = new Set([
-  "-O", "--output-document", "-P", "--directory-prefix", "-o", "--output-file", "-a", "--append-output",
-  "--header", "-U", "--user-agent", "--referer", "--load-cookies", "--save-cookies",
-  "--post-data", "--post-file", "--body-data", "--body-file", "--method",
-  "--user", "--password", "--http-user", "--http-password", "-i", "--input-file",
-  "-t", "--tries", "-T", "--timeout", "--wait", "--limit-rate", "--bind-address",
-  "--ca-certificate", "--certificate", "--private-key", "-e", "--execute",
-]);
+/** AI CLIs take a free-text prompt; only these subcommands install something. */
+const AGENT_CLIS = new Set(["claude", "codex", "gemini"]);
+const AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
 
-const ARIA2_VALUE_FLAGS = new Set([
-  "-o", "--out", "-d", "--dir", "-l", "--log", "-i", "--input-file",
-  "--header", "-U", "--user-agent", "--referer", "--load-cookies", "--save-cookies",
-  "-x", "--max-connection-per-server", "-s", "--split", "-j", "--max-concurrent-downloads",
-  "--http-user", "--http-passwd", "--all-proxy", "--https-proxy", "--http-proxy",
-]);
-
-const PS_WEB_VALUE_FLAGS = new Set([
-  "-outfile", "-o", "-headers", "-h", "-body", "-useragent", "-method", "-contenttype",
-  "-infile", "-websession", "-sessionvariable", "-credential", "-proxy", "-proxycredential",
-  "-timeoutsec", "-maximumredirection", "-form", "-certificate", "-certificatethumbprint",
-  "-authentication", "-token",
-]);
-
-const PIP_GLOBAL_VALUE_FLAGS = new Set([
-  "--python", "--cache-dir", "--config", "--log", "--proxy", "--retries", "--timeout",
-  "--cert", "--client-cert", "--keyring-provider",
-]);
-const PIP_INSTALL_VALUE_FLAGS = new Set([
-  "-i", "--index-url", "--extra-index-url", "-f", "--find-links", "-t", "--target",
-  "-c", "--constraint", "-r", "--requirement", "--prefix", "--root", "--src",
-  "--platform", "--python-version", "--implementation", "--abi", "--cache-dir", "--log",
-]);
-
-const UV_GLOBAL_VALUE_FLAGS = new Set(["--directory", "--project", "--config-file", "--cache-dir", "-C"]);
-const UV_PKG_VALUE_FLAGS = new Set([
-  "--python", "-p", "--index-url", "--extra-index-url", "--default-index", "--index",
-  "--cache-dir", "--config-file", "--directory", "--project", "-C", "--exclude-newer",
-  "--resolution", "--prerelease", "--python-preference", "--with-requirements",
-  "-r", "--requirement", "-c", "--constraint", "--target", "--prefix",
-]);
-const UV_SPEC_FLAGS = new Set(["--from", "--with", "--with-editable", "-e", "--editable"]);
+/** Download-tool flags whose value is request data, never something that is fetched. */
+const CURL_DATA_FLAGS = words(
+  "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out",
+);
+/** Every short curl option that takes a value; the first one in a cluster (`-sSLd`, `-ofile`) claims the rest. */
+const CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+const WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
+const PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
+const DATA_FLAGS: Record<string, Set<string>> = {
+  curl: CURL_DATA_FLAGS,
+  wget: WGET_DATA_FLAGS,
+  aria2c: WGET_DATA_FLAGS,
+  iwr: PS_WEB_DATA_FLAGS,
+  irm: PS_WEB_DATA_FLAGS,
+  "invoke-webrequest": PS_WEB_DATA_FLAGS,
+  "invoke-restmethod": PS_WEB_DATA_FLAGS,
+};
 
 const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 
@@ -161,6 +160,11 @@ export function tokenize(command: string): string[][] {
       } else {
         push();
       }
+      if (c === "<" && command.slice(i, i + 3) === "<<<") {
+        cur.push("<<<");
+        i += 2;
+        continue;
+      }
       if (c === "<" && command[i + 1] === "<") {
         i++;
         continue;
@@ -199,12 +203,14 @@ function basename(p: string): string {
 }
 
 function stripVersion(spec: string): string {
-  if (spec.startsWith("@")) {
-    const at = spec.indexOf("@", 1);
-    return at === -1 ? spec : spec.slice(0, at);
+  const aliasMatch = /^.+@npm:(.+)$/i.exec(spec);
+  const effective = aliasMatch ? aliasMatch[1]! : spec;
+  if (effective.startsWith("@")) {
+    const at = effective.indexOf("@", 1);
+    return at === -1 ? effective : effective.slice(0, at);
   }
-  const at = spec.indexOf("@");
-  return at === -1 ? spec : spec.slice(0, at);
+  const at = effective.indexOf("@");
+  return at === -1 ? effective : effective.slice(0, at);
 }
 
 function isLocalPath(s: string): boolean {
@@ -224,7 +230,7 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
     if (t?.kind === "github") out.push(t);
     return;
   }
-  const ref = githubRefFromToken(spec);
+  const ref = githubRefFromString(spec);
   if (ref) {
     out.push({ kind: "github", ref, raw: spec });
     return;
@@ -247,7 +253,9 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
       explicit.push(a.slice(10));
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
-    } else if (RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
     } else if (a === "--") {
       i++;
@@ -296,7 +304,7 @@ function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_F
       afterDoubleDash = true;
       continue;
     }
-    if (valueFlags.has(a)) {
+    if (a === "<<<" || valueFlags.has(a)) {
       i++;
       continue;
     }
@@ -305,11 +313,11 @@ function positionalArgs(args: string[], valueFlags: Set<string> = RUNNER_VALUE_F
   return out;
 }
 
-function findFirstPositional(args: string[], valueFlags: Set<string> = RUNNER_VALUE_FLAGS): { value: string; index: number } | null {
+function findFirstPositional(args: string[]): { value: string; index: number } | null {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
-    if (valueFlags.has(a)) {
+    if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
       continue;
     }
@@ -318,71 +326,53 @@ function findFirstPositional(args: string[], valueFlags: Set<string> = RUNNER_VA
   return null;
 }
 
-function pushGithubToken(token: string, out: Target[]): boolean {
-  const ref = githubRefFromToken(token);
-  if (!ref) return false;
-  out.push({ kind: "github", ref, raw: token });
+/** False only when the subcommand is known not to fetch or install anything. */
+function mayFetch(verb: string, args: string[]): boolean {
+  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
+  if (!nonFetch) return true;
+  const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  let path = "";
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (valueFlags.has(a)) {
+      i++;
+    } else if (a.startsWith("-")) {
+      // `npm --loglevel info install <url>`: the next word may be this flag's value, so do not trust it.
+      if (!a.includes("=")) return true;
+    } else if (!(verb === "cargo" && a.startsWith("+"))) {
+      if (nonFetch.has(path ? `${path} ${a}` : a)) return false;
+      if (path) return true;
+      path = a;
+    }
+  }
   return true;
 }
 
-function pushGithubSpec(spec: string, out: Target[]): boolean {
-  if (!spec || spec.startsWith("-") || /\s/.test(spec)) return false;
-  if (pushGithubToken(spec, out)) return true;
-  if (isExplicitGithubSpec(spec)) {
-    const t = parseTarget(spec.replace(/^gh:/i, "github:").replace(/#.*$/, ""));
-    if (t?.kind === "github") {
-      out.push(t);
-      return true;
-    }
+/** Whether a flag carries request data: in the next argument, in this one, or not at all. */
+function dataFlagValue(verb: string, arg: string): "next" | "inline" | null {
+  const flags = DATA_FLAGS[verb];
+  if (!flags || !arg.startsWith("-")) return null;
+  const name = flags === PS_WEB_DATA_FLAGS ? arg.toLowerCase() : arg;
+  if (flags.has(name)) return "next";
+  const cut = name.search(/[=:]/);
+  if (cut > 0 && flags.has(name.slice(0, cut))) return "inline";
+  if (verb === "curl" && /^-[A-Za-z]{2}/.test(arg)) {
+    const at = [...arg].findIndex((c, i) => i > 0 && CURL_SHORT_VALUE.has(c));
+    if (at > 0 && flags.has(`-${arg[at]}`)) return at === arg.length - 1 ? "next" : "inline";
   }
-  return false;
+  return null;
 }
 
-interface ScanArgsOpts {
-  valueFlags?: Set<string>;
-  urlFlags?: Set<string>;
-  shortValueFlags?: Set<string>;
-  caseInsensitive?: boolean;
-  stopAfterFirstPositional?: boolean;
-}
-
-function extractGithubArgs(args: string[], out: Target[], opts: ScanArgsOpts = {}): void {
-  let afterDoubleDash = false;
+/** Any GitHub URL handed to an install/download command, except inside request data. */
+function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (afterDoubleDash) {
-      pushGithubToken(a, out);
-      if (opts.stopAfterFirstPositional) return;
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a.startsWith("-")) {
-      const eq = a.indexOf("=");
-      if (eq !== -1) {
-        const flag = opts.caseInsensitive ? a.slice(0, eq).toLowerCase() : a.slice(0, eq);
-        if (opts.urlFlags?.has(flag)) pushGithubToken(a.slice(eq + 1), out);
-        continue;
-      }
-      const flag = opts.caseInsensitive ? a.toLowerCase() : a;
-      if (opts.urlFlags?.has(flag)) {
-        if (args[i + 1]) pushGithubToken(args[++i]!, out);
-        continue;
-      }
-      if (opts.valueFlags?.has(flag)) {
-        i++;
-        continue;
-      }
-      if (opts.shortValueFlags && /^-[a-zA-Z]+$/.test(a) && opts.shortValueFlags.has(a[a.length - 1]!)) {
-        i++;
-        continue;
-      }
-      continue;
-    }
-    pushGithubToken(a, out);
-    if (opts.stopAfterFirstPositional) return;
+    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    const ref = githubRefFromString(a);
+    if (ref) out.push({ kind: "github", ref, raw: a });
   }
 }
 
@@ -392,220 +382,94 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   const verb = basename(t[0]!);
   const args = t.slice(1);
 
-  // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."` (and Codex argv arrays).
+  // `eval` executes its non-option arguments as a shell script.
+  if (verb === "eval" && depth < 3) {
+    const scriptArgs = args[0] === "--" ? args.slice(1) : args;
+    const script = scriptArgs.join(" ").trim();
+    if (script) {
+      for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+    }
+    return;
+  }
+
+  // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb) && depth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c$/i.test(a);
-      if (isCmdFlag && args[i + 1]) {
-        const script = isPs ? args.slice(i + 1).join(" ") : args[i + 1]!;
-        for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+      if (a === "<<<") {
+        if (args[i + 1]) {
+          for (const seg of tokenize(args[i + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
+        }
         return;
       }
-      if (!a.startsWith("-")) break;
+      if (a === "--") break;
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
+      if (isCmdFlag) {
+        let next = i + 1;
+        if (!isPs && args[next] === "--") next++;
+        if (args[next]) {
+          const script = isPs ? args.slice(next).join(" ") : args[next]!;
+          for (const seg of tokenize(script)) analyzeSegment(seg, out, opts, depth + 1);
+        }
+        return;
+      }
+      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
+        i++;
+        continue;
+      }
+      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
+    }
+    const hsIdx = args.indexOf("<<<");
+    if (hsIdx !== -1 && args[hsIdx + 1]) {
+      for (const seg of tokenize(args[hsIdx + 1]!)) analyzeSegment(seg, out, opts, depth + 1);
+      return;
     }
   }
 
   if (!INSTALL_VERBS.has(verb)) return;
 
-  if (verb === "git") {
-    const first = findFirstPositional(args, GIT_GLOBAL_VALUE_FLAGS);
-    if (!first) return;
-    const subArgs = args.slice(first.index + 1);
-    if (GIT_FETCH_SUBCOMMANDS.has(first.value)) {
-      extractGithubArgs(subArgs, out, { valueFlags: GIT_CLONE_VALUE_FLAGS });
-    } else if (first.value === "submodule") {
-      const sub2 = findFirstPositional(subArgs, new Set());
-      if (sub2?.value === "add") {
-        extractGithubArgs(subArgs.slice(sub2.index + 1), out, { valueFlags: GIT_CLONE_VALUE_FLAGS });
-      }
-    } else if (first.value === "remote") {
-      const sub2 = findFirstPositional(subArgs, new Set());
-      if (sub2 && (sub2.value === "add" || sub2.value === "set-url")) {
-        extractGithubArgs(subArgs.slice(sub2.index + 1), out, { valueFlags: new Set(["-t", "-m"]) });
-      }
-    }
-    return;
-  }
-
-  if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_VALUE_FLAGS);
-    if (ghSub[0] === "repo" && (ghSub[1] === "clone" || ghSub[1] === "fork") && ghSub[2]) {
-      pushGithubSpec(ghSub[2], out);
-    } else if ((ghSub[0] === "extension" || ghSub[0] === "ext") && ghSub[1] === "install" && ghSub[2]) {
-      pushGithubSpec(ghSub[2], out);
-    } else if (ghSub[0] === "release" && ghSub[1] === "download") {
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i]!;
-        if (a === "-R" || a === "--repo") {
-          if (args[i + 1]) pushGithubSpec(args[++i]!, out);
-        } else if (a.startsWith("--repo=")) {
-          pushGithubSpec(a.slice(7), out);
-        } else if (a.startsWith("-R=")) {
-          pushGithubSpec(a.slice(3), out);
-        }
-      }
-    }
-    return;
-  }
-
-  if (verb === "curl") {
-    extractGithubArgs(args, out, {
-      valueFlags: CURL_VALUE_FLAGS,
-      urlFlags: new Set(["--url"]),
-      shortValueFlags: CURL_SHORT_VALUE_FLAGS,
-    });
-    return;
-  }
-
-  if (verb === "wget") {
-    extractGithubArgs(args, out, { valueFlags: WGET_VALUE_FLAGS });
-    return;
-  }
-
-  if (verb === "aria2c") {
-    extractGithubArgs(args, out, { valueFlags: ARIA2_VALUE_FLAGS });
-    return;
-  }
-
-  if (verb === "iwr" || verb === "irm" || verb === "invoke-webrequest" || verb === "invoke-restmethod") {
-    extractGithubArgs(args, out, {
-      valueFlags: PS_WEB_VALUE_FLAGS,
-      urlFlags: new Set(["-uri"]),
-      caseInsensitive: true,
-    });
-    return;
-  }
-
-  if (verb === "pip" || verb === "pip3") {
-    const first = findFirstPositional(args, PIP_GLOBAL_VALUE_FLAGS);
-    if (first && (first.value === "install" || first.value === "download" || first.value === "wheel")) {
-      extractGithubArgs(args.slice(first.index + 1), out, {
-        valueFlags: PIP_INSTALL_VALUE_FLAGS,
-        urlFlags: new Set(["-e", "--editable"]),
-      });
-    }
-    return;
-  }
-
-  if (verb === "pipx") {
-    const first = findFirstPositional(args, new Set());
-    if (first && (first.value === "install" || first.value === "run" || first.value === "inject" || first.value === "upgrade")) {
-      extractGithubArgs(args.slice(first.index + 1), out, {
-        valueFlags: new Set(["--python", "--index-url", "--pip-args", "--suffix"]),
-        urlFlags: new Set(["--spec"]),
-        stopAfterFirstPositional: first.value === "run",
-      });
-    }
-    return;
-  }
-
-  if (verb === "uv") {
-    const first = findFirstPositional(args, UV_GLOBAL_VALUE_FLAGS);
-    if (!first) return;
-    const rest = args.slice(first.index + 1);
-    if (first.value === "pip") {
-      const sub2 = findFirstPositional(rest, UV_GLOBAL_VALUE_FLAGS);
-      if (sub2 && (sub2.value === "install" || sub2.value === "download")) {
-        extractGithubArgs(rest.slice(sub2.index + 1), out, { valueFlags: UV_PKG_VALUE_FLAGS, urlFlags: UV_SPEC_FLAGS });
-      }
-    } else if (first.value === "tool") {
-      const sub2 = findFirstPositional(rest, UV_GLOBAL_VALUE_FLAGS);
-      if (sub2 && (sub2.value === "install" || sub2.value === "run")) {
-        extractGithubArgs(rest.slice(sub2.index + 1), out, {
-          valueFlags: UV_PKG_VALUE_FLAGS,
-          urlFlags: UV_SPEC_FLAGS,
-          stopAfterFirstPositional: sub2.value === "run",
-        });
-      }
-    } else if (first.value === "add" || first.value === "run") {
-      extractGithubArgs(rest, out, {
-        valueFlags: UV_PKG_VALUE_FLAGS,
-        urlFlags: UV_SPEC_FLAGS,
-        stopAfterFirstPositional: first.value === "run",
-      });
-    }
-    return;
-  }
-
-  if (verb === "uvx") {
-    extractGithubArgs(args, out, {
-      valueFlags: UV_PKG_VALUE_FLAGS,
-      urlFlags: UV_SPEC_FLAGS,
-      stopAfterFirstPositional: true,
-    });
-    return;
-  }
-
-  if (verb === "go") {
-    const first = findFirstPositional(args, new Set(["-C"]));
-    if (first && (first.value === "install" || first.value === "get" || first.value === "run")) {
-      extractGithubArgs(args.slice(first.index + 1), out, {
-        valueFlags: new Set(["-C", "-o", "-mod", "-modfile", "-tags", "-ldflags", "-gcflags", "-overlay"]),
-        stopAfterFirstPositional: first.value === "run",
-      });
-    }
-    return;
-  }
-
-  if (verb === "cargo") {
-    const cargoArgs = args[0]?.startsWith("+") ? args.slice(1) : args;
-    const first = findFirstPositional(cargoArgs, new Set(["-C", "--config", "--manifest-path", "--color"]));
-    if (first && (first.value === "install" || first.value === "add" || first.value === "binstall")) {
-      extractGithubArgs(cargoArgs.slice(first.index + 1), out, {
-        valueFlags: new Set([
-          "--branch", "--tag", "--rev", "--path", "--root", "--target", "--target-dir",
-          "--features", "-F", "--bin", "--example", "--jobs", "-j", "--profile",
-          "--registry", "--index", "--version", "--manifest-path", "--config",
-        ]),
-        urlFlags: new Set(["--git"]),
-      });
-    }
-    return;
-  }
+  if (!mayFetch(verb, args)) return;
+  pushGithubUrls(verb, args, out);
 
   const sub = positionalArgs(args);
 
-  if (verb === "brew") {
-    if (sub[0] === "tap" || sub[0] === "install" || sub[0] === "reinstall") {
-      for (const s of sub.slice(1)) {
-        if (pushGithubToken(s, out)) continue;
-        const m = s.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(\/[^/]+)?$/);
-        if (!m || m[1]!.toLowerCase() === "homebrew") continue;
-        if (sub[0] !== "tap" && !m[3]) continue; // `brew install foo/bar` without a formula is not a tap ref
-        const repo = m[2]!.startsWith("homebrew-") ? m[2]! : `homebrew-${m[2]}`;
-        const ref = refFromMatch(m[1], repo);
-        if (ref) out.push({ kind: "github", ref, raw: s });
-      }
+  if (verb === "gh") {
+    const ghSub = positionalArgs(args, GLOBAL_VALUE_FLAGS.gh);
+    const specs: (string | undefined)[] = [];
+    if (ghSub[0] === "repo" && (ghSub[1] === "clone" || ghSub[1] === "fork")) specs.push(ghSub[2]);
+    if (/^ext(ensions?)?$/.test(ghSub[0] ?? "") && ghSub[1] === "install") specs.push(ghSub[2]);
+    if (["release download", "run download", "pr checkout"].includes(`${ghSub[0]} ${ghSub[1]}`)) {
+      args.forEach((a, i) => {
+        if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
+        else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
+      });
     }
-    return;
+    for (const spec of specs) {
+      const tg = spec ? parseTarget(spec) : null;
+      if (tg?.kind === "github") out.push(tg);
+    }
+  }
+
+  if (verb === "brew" && (sub[0] === "tap" || sub[0] === "install" || sub[0] === "reinstall")) {
+    for (const s of sub.slice(1)) {
+      const m = s.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(\/[^/]+)?$/);
+      if (!m || m[1]!.toLowerCase() === "homebrew") continue;
+      if (sub[0] !== "tap" && !m[3]) continue; // `brew install foo/bar` without a formula is not a tap ref
+      const repo = m[2]!.startsWith("homebrew-") ? m[2]! : `homebrew-${m[2]}`;
+      const ref = refFromMatch(m[1], repo);
+      if (ref) out.push({ kind: "github", ref, raw: s });
+    }
   }
 
   if (verb === "degit" || verb === "giget") {
     if (sub[0]) packageTarget(sub[0].replace(/^(github:|gh:)/, "github:"), out, { skipCommon: false });
-    return;
   }
 
-  if (verb === "deno") {
-    const first = findFirstPositional(args, new Set(["-c", "--config", "--import-map", "-n", "--name", "--root", "--lock"]));
-    if (first && (first.value === "run" || first.value === "install" || first.value === "add")) {
-      const denoValFlags = new Set(["-c", "--config", "--import-map", "-n", "--name", "--root", "--lock", "--env-file", "--ext"]);
-      const rest = args.slice(first.index + 1);
-      for (let i = 0; i < rest.length; i++) {
-        const a = rest[i]!;
-        if (a === "--") break;
-        if (denoValFlags.has(a)) {
-          i++;
-          continue;
-        }
-        if (a.startsWith("-")) continue;
-        if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
-        else pushGithubToken(a, out);
-        if (first.value === "run") break;
-      }
+  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
+    for (const a of args) {
+      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
     }
-    return;
   }
 
   const firstPos = findFirstPositional(args);
@@ -614,8 +478,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
       ? args
       : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx"
         ? args.slice(firstPos.index + 1)
-        : (verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")) ||
-            (verb === "bun" && firstPos?.value === "x")
+        : (verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x")) || (verb === "bun" && firstPos?.value === "x")
           ? args.slice(firstPos.index + 1)
           : null;
   if (runner) {
@@ -636,18 +499,20 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
 
   const installSubs = new Set(["install", "i", "add", "a", "isntall", "global"]);
   if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
-    const locIdx = args.indexOf("--location");
+    const ddIdx = args.indexOf("--");
+    const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
+    const locIdx = flagArgs.indexOf("--location");
     const global =
       sub[0] === "global" ||
-      args.includes("-g") ||
-      args.includes("--global") ||
-      args.includes("--location=global") ||
-      (locIdx !== -1 && args[locIdx + 1] === "global");
+      flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||
+      flagArgs.includes("--global") ||
+      flagArgs.includes("--location=global") ||
+      (locIdx !== -1 && flagArgs[locIdx + 1] === "global");
     const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
     // Project dependencies are a package-scanner's job; in hook mode only check global installs,
-    // plus direct GitHub references (`npm install github:owner/repo`, `owner/repo`, or a GitHub URL).
+    // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
     for (const p of pkgs) {
-      if (opts.skipCommon && !global && !isExplicitGithubSpec(p) && !githubRefFromToken(p)) continue;
+      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
       packageTarget(p, out, opts);
     }
     return;
