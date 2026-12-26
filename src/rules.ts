@@ -12,7 +12,7 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
-import { daysBetween, looksLikeAgentArtifact } from "./util.js";
+import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent } from "./util.js";
 
 export interface RuleContext {
   data: RepoData;
@@ -100,12 +100,7 @@ function isSelfBlobTextScript(l: ReadmeLink): boolean {
   }
   const host = u.hostname.toLowerCase();
   if (host !== "github.com" && host !== "www.github.com") return false;
-  let pathname = u.pathname;
-  try {
-    pathname = decodeURIComponent(pathname);
-  } catch {
-    /* keep raw pathname */
-  }
+  const pathname = safeDecodeURIComponent(u.pathname);
   if (!/\.(bat|cmd)$/i.test(pathname)) return false;
   if (!/^\/[^/]+\/[^/]+\/blob\//i.test(pathname)) return false;
   const raw = u.searchParams.get("raw") ?? "";
