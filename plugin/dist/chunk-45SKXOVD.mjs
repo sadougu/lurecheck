@@ -1,10 +1,8 @@
-#!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   detectLang,
   extractTargets,
   formatResult
-} from "./chunk-BSCCQUKT.mjs";
+} from "./chunk-HYG6XXRS.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -15,7 +13,7 @@ import {
   checkerOptionsFromEnv,
   defaultCacheDir,
   mapLimited
-} from "./chunk-LVFNK4DM.mjs";
+} from "./chunk-NLLMJ6QV.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.3";
@@ -128,11 +126,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-X5TQ5Z7X.mjs");
+      const { runHook } = await import("./hook-S4LUACYQ.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-UH2E7PSE.mjs");
+      const { runMcpServer } = await import("./mcp-PAXBJQHY.mjs");
       await runMcpServer();
       return -1;
     }

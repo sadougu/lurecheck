@@ -43,3 +43,11 @@ export async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) 
   await Promise.all(workers);
   return out;
 }
+
+export function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}

@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -316,6 +314,13 @@ async function mapLimited(items, limit, fn) {
   });
   await Promise.all(workers);
   return out;
+}
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 // src/github/client.ts
@@ -890,13 +895,6 @@ var URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
 var REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
 var REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 var REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
-function pathOf(u) {
-  try {
-    return decodeURIComponent(u.pathname);
-  } catch {
-    return u.pathname;
-  }
-}
 function hasFilehostResource(u, host, path, opts) {
   const trimmedPath = path.replace(/\/+$/, "");
   const hasPath = trimmedPath.length > 0;
@@ -919,7 +917,12 @@ function repoPrefixes(ref, aliases) {
   }
   return out;
 }
-function classifyLink(rawUrl, ref, aliases = []) {
+function repoSelfKeys(ref, aliases) {
+  const keys = /* @__PURE__ */ new Set([`${ref.owner}/${ref.repo}`.toLowerCase()]);
+  for (const a of aliases) keys.add(`${a.owner}/${a.repo}`.toLowerCase());
+  return keys;
+}
+function classifyLinkWithPrefixes(rawUrl, selfPrefixes) {
   let u;
   try {
     u = new URL(rawUrl);
@@ -928,8 +931,7 @@ function classifyLink(rawUrl, ref, aliases = []) {
   }
   const host = u.hostname.toLowerCase();
   const isGithub = host === "github.com" || host === "www.github.com";
-  const path = pathOf(u);
-  const selfPrefixes = repoPrefixes(ref, aliases);
+  const path = safeDecodeURIComponent(u.pathname);
   const isSelfPath = (lowerPath) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath, suffix) => selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
   const firstSegment = path.split("/")[1]?.toLowerCase();
@@ -979,11 +981,10 @@ function classifyLink(rawUrl, ref, aliases = []) {
   }
   return { kind: "other" };
 }
-function otherRepoOf(rawUrl, ref, aliases = []) {
+function otherRepoOf(rawUrl, selfKeys) {
   const m = rawUrl.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)/i);
   if (!m) return void 0;
   const key = `${m[1]}/${m[2].replace(/\.git$/i, "")}`.toLowerCase();
-  const selfKeys = /* @__PURE__ */ new Set([`${ref.owner}/${ref.repo}`.toLowerCase(), ...aliases.map((a) => `${a.owner}/${a.repo}`.toLowerCase())]);
   return selfKeys.has(key) ? void 0 : key;
 }
 function resolveRelativeHref(href, ref, requirePathChar = false) {
@@ -998,11 +999,13 @@ function resolveRelativeHref(href, ref, requirePathChar = false) {
   return `https://github.com/${ref.owner}/${ref.repo}/blob/HEAD/${rel}`;
 }
 function extractLinks(markdown, ref, aliases = []) {
+  const selfPrefixes = repoPrefixes(ref, aliases);
+  const selfKeys = repoSelfKeys(ref, aliases);
   const found = [];
   const push = (index, url, contextIndex = index) => {
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
-    const otherRepo = otherRepoOf(url, ref, aliases);
-    found.push({ index, link: { url, context, ...classifyLink(url, ref, aliases), ...otherRepo ? { otherRepo } : {} } });
+    const otherRepo = otherRepoOf(url, selfKeys);
+    found.push({ index, link: { url, context, ...classifyLinkWithPrefixes(url, selfPrefixes), ...otherRepo ? { otherRepo } : {} } });
   };
   for (const m of markdown.matchAll(URL_RE)) {
     const url = m[0].replace(/[.,;:!?*_`]+$/, "");
@@ -1099,17 +1102,10 @@ function obfuscatedInstallHits(markdown) {
   return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
 var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
-function safeDecode(s) {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-}
 function fakeMetricBadges(markdown) {
   const out = [];
   for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = safeDecode(m[1] ?? "");
+    const spec = safeDecodeURIComponent(m[1] ?? "");
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
     if (FAKE_METRIC_LABEL.test(label)) out.push(spec);
   }
@@ -1120,8 +1116,8 @@ function fakeMetricBadges(markdown) {
     if (FAKE_METRIC_LABEL.test(label) && message) out.push(`${label}-${message}`);
   }
   for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = safeDecode(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
-    const value = safeDecode(m[2] ?? "");
+    const label = safeDecodeURIComponent(m[1] ?? "").toLowerCase().replace(/_/g, " ").trim();
+    const value = safeDecodeURIComponent(m[2] ?? "");
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(`${label}/${value}`);
   }
   return out;
@@ -1135,7 +1131,8 @@ var short = (urls, n = 3) => urls.slice(0, n).join(", ");
 var MANIFESTS = /(^|\/)(SKILL\.md|package\.json|manifest\.json|pyproject\.toml|setup\.py|setup\.cfg|requirements\.txt|Cargo\.toml|go\.mod|server\.json|plugin\.json|marketplace\.json|deno\.json|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|.*\.csproj|Package\.swift|CMakeLists\.txt|Makefile)$/i;
 var IGNORED_TREE_DIRS = /(^|\/)(test|tests|__tests__|fixtures?|testdata|spec|examples?|samples?|node_modules|vendor|third_party)\//i;
 function treeArchives(ctx) {
-  return (ctx.data.tree?.files ?? []).filter(
+  if (ctx._treeArchives !== void 0) return ctx._treeArchives;
+  return ctx._treeArchives = (ctx.data.tree?.files ?? []).filter(
     (f) => LURE_EXT.test(f.path) && f.size >= 50 * 1024 && !IGNORED_TREE_DIRS.test(f.path)
   );
 }
@@ -1143,13 +1140,14 @@ function hasManifest(ctx) {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
 function ciBuiltReleases(ctx) {
+  if (ctx._ciBuiltReleases !== void 0) return ctx._ciBuiltReleases;
   const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
+  if (!rel) return ctx._ciBuiltReleases = { ci: false, checksums: false };
   const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
   const checksums = rel.assets.some(
     (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(a.name)
   );
-  return { ci, checksums };
+  return ctx._ciBuiltReleases = { ci, checksums };
 }
 function ownerCommits(ctx) {
   const owner = ctx.meta.owner.toLowerCase();
@@ -1157,11 +1155,12 @@ function ownerCommits(ctx) {
 }
 var README_ONLY_MSG = /^(update|create|edit|add)\s+readme(\.md)?\s*$/i;
 function isEstablished(ctx) {
+  if (ctx._isEstablished !== void 0) return ctx._isEstablished;
   const o = ctx.data.owner;
-  if (!o) return false;
-  if (o.type === "Organization" && o.isVerified) return true;
-  if (!o.createdAt || o.followers === null) return false;
-  return daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
+  if (!o) return ctx._isEstablished = false;
+  if (o.type === "Organization" && o.isVerified) return ctx._isEstablished = true;
+  if (!o.createdAt || o.followers === null) return ctx._isEstablished = false;
+  return ctx._isEstablished = daysBetween(o.createdAt, ctx.now) / 365 >= 3 && o.followers >= 100;
 }
 function hasOrganicEngagement(meta) {
   return meta.stars >= 20 && meta.forks / meta.stars >= 0.02 && (meta.watchers ?? 0) >= 3 && meta.hasIssues && meta.openIssues >= 1;
@@ -1176,22 +1175,23 @@ function isSelfBlobTextScript(l) {
   }
   const host = u.hostname.toLowerCase();
   if (host !== "github.com" && host !== "www.github.com") return false;
-  let pathname = u.pathname;
-  try {
-    pathname = decodeURIComponent(pathname);
-  } catch {
-  }
+  const pathname = safeDecodeURIComponent(u.pathname);
   if (!/\.(bat|cmd)$/i.test(pathname)) return false;
   if (!/^\/[^/]+\/[^/]+\/blob\//i.test(pathname)) return false;
   const raw = u.searchParams.get("raw") ?? "";
   return !/^(true|1)$/i.test(raw);
 }
+function cachedRunAnywayHits(ctx) {
+  if (ctx._runAnywayHits !== void 0) return ctx._runAnywayHits;
+  return ctx._runAnywayHits = runAnywayHits(ctx.data.readme ?? "");
+}
 function suspiciousArchiveLinks(ctx) {
+  if (ctx._suspiciousArchiveLinks !== void 0) return ctx._suspiciousArchiveLinks;
   const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
-  return (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
+  return ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
     if (l.location === "repo-release" && ci && checksums) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url)) return false;
@@ -1208,14 +1208,14 @@ var knownMalicious = ({ data }) => data.ioc ? ev(
   { source: data.ioc.source }
 ) : null;
 var MILD_BINARY_FAQ_COACHING = /* @__PURE__ */ new Set(["av-exclusion", "smartscreen"]);
-var readmeArchiveLure = (ctx) => {
+function computeReadmeArchiveLure(ctx) {
   if (!ctx.readme) return null;
   const links = suspiciousArchiveLinks(ctx);
   const clickable = ctx.readme.clickable.length || 1;
   const share = links.length / clickable;
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
-  const coaching = runAnywayHits(ctx.data.readme ?? "");
+  const coaching = cachedRunAnywayHits(ctx);
   const maxSameSuspicious = maxSameUrlCount(links);
   const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
@@ -1240,6 +1240,10 @@ var readmeArchiveLure = (ctx) => {
     },
     { archiveLinks: links.length, clickableLinks: ctx.readme.clickable.length, share: Number(share.toFixed(2)), urls, coaching }
   );
+}
+var readmeArchiveLure = (ctx) => {
+  if (ctx._readmeArchiveLure !== void 0) return ctx._readmeArchiveLure;
+  return ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
 };
 var obfuscatedInstall = (ctx) => {
   const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
@@ -1525,7 +1529,7 @@ var pagesRedirect = (ctx) => {
   );
 };
 var runAnyway = (ctx) => {
-  const hits = runAnywayHits(ctx.data.readme ?? "");
+  const hits = cachedRunAnywayHits(ctx);
   if (hits.length === 0) return null;
   return ev(
     "BYPASS_WARNINGS_COACHING",
