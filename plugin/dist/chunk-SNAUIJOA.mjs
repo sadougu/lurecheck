@@ -1574,6 +1574,7 @@ function forwardFinder(s, re) {
     return at;
   };
 }
+var CODE_STRING_PREFIX = /[^$\w.-](?!(?:href|src)\b)[A-Za-z_]\w*[ \t]+=[ \t]+["']$/i;
 function markdownLinks(markdown) {
   const out = [];
   const hrefStop = forwardFinder(markdown, /[)\s"']/g);
@@ -1733,7 +1734,12 @@ function extractLinks(markdown, ref, aliases = []) {
     const otherRepo = otherRepoOf(url, selfKeys);
     const classified = classifyLinkWithPrefixes(url, selfPrefixes);
     const cleanUrl = sanitizeInlineText(url, Infinity);
-    found.push({ index, link: { url: cleanUrl, context, ...classified, ...otherRepo ? { otherRepo } : {} } });
+    const codeString = CODE_STRING_PREFIX.test(contextIndex <= 80 ? `
+${context}` : context);
+    found.push({
+      index,
+      link: { url: cleanUrl, context, ...classified, ...otherRepo ? { otherRepo } : {}, ...codeString ? { codeString } : {} }
+    });
   };
   const pushRelative = ({ start, end, href }, requirePathChar = false) => {
     const resolved = resolveRelativeHref(href, ref, requirePathChar);
@@ -1944,8 +1950,9 @@ function computeReadmeArchiveLure(ctx) {
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
   const coaching = cachedRunAnywayHits(ctx);
-  const maxSameSuspicious = maxSameUrlCount(links);
-  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks);
+  const isSample = (l) => l.codeString === true && l.location === "external";
+  const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
+  const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
   const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
   const funnelShare = links.length >= 2 && share >= 0.5;
   const repeatedUrl = links.length >= 2 && (maxSameNonRelease >= 3 || maxSameSuspicious >= 3 && !(strongTrust && share < 0.25));

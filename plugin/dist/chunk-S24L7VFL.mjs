@@ -7,7 +7,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-SUOQRFBX.mjs";
+} from "./chunk-SNAUIJOA.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([

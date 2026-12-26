@@ -45,6 +45,7 @@ max-sixty/worktrunk
 ryoppippi/ccusage
 
 # --- Well-known general projects
+tqdm/tqdm
 facebook/react
 vercel/next.js
 microsoft/vscode
