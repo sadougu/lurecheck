@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-import { createRequire as __lcCreateRequire } from 'node:module'; const require = __lcCreateRequire(import.meta.url);
 import {
   main
-} from "./chunk-AICYDWGI.mjs";
-import "./chunk-RUCUC7WI.mjs";
-import "./chunk-JPKBT7O7.mjs";
+} from "./chunk-JYOINQU4.mjs";
+import "./chunk-6EXTWJDC.mjs";
+import "./chunk-NLLMJ6QV.mjs";
 
 // src/bin.ts
 main(process.argv.slice(2)).then(

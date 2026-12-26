@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { Checker } from "../src/check.js";
 import { collectRepo, findImpersonation } from "../src/collect.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { GitHubClient, resourceFor } from "../src/github/client.js";
@@ -315,5 +316,199 @@ describe("Http disk cache", () => {
       else process.env.LURECHECK_CACHE_TTL_MS = prevTtl;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("concurrent stage overlap in Checker.check and collectRepo", () => {
+  const sleep = (ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error("aborted"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new Error("aborted"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+  it("overlaps IOC loading with lookupNpm, overlaps lookupMcpRegistry with repo fetches, and starts findImpersonation right after commits settle", async () => {
+    const timeline: Record<string, { start: number; end: number }> = {};
+    const t0 = performance.now();
+    const record = async <T>(key: string, delayMs: number, signal: AbortSignal | undefined, value: T): Promise<T> => {
+      const start = performance.now() - t0;
+      await sleep(delayMs, signal);
+      const end = performance.now() - t0;
+      timeline[key] = { start, end };
+      return value;
+    };
+
+    const transport: Transport = async (url, _headers, signal): Promise<HttpResponse> => {
+      if (url.includes("registry.npmjs.org/github-mcp-server")) {
+        return record("npm", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                repository: { url: "https://github.com/github/github-mcp-server.git" },
+              },
+            },
+          }),
+        });
+      }
+      if (url.includes("raw.githubusercontent.com/island-io/")) {
+        return record("ioc", 50, signal, {
+          status: 200,
+          headers: {},
+          body: "repository,zip_sha256\n",
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server")) {
+        return record("meta", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "github/github-mcp-server",
+            owner: { login: "github", type: "Organization" },
+            name: "github-mcp-server",
+            description: "GitHub official MCP server",
+            fork: false,
+            archived: false,
+            stargazers_count: 34_000,
+            forks_count: 2_000,
+            subscribers_count: 200,
+            open_issues_count: 50,
+            has_issues: true,
+            topics: ["mcp"],
+            language: "Go",
+            created_at: "2024-01-01T00:00:00Z",
+            pushed_at: "2026-11-10T00:00:00Z",
+            default_branch: "main",
+            size: 1000,
+          }),
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server/commits?per_page=100")) {
+        return record("commits", 20, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify([
+            {
+              sha: "abc123",
+              author: { login: "alice" },
+              committer: { login: "alice" },
+              commit: { author: { name: "Alice", date: "2026-11-01T00:00:00Z" }, message: "feat: server" },
+            },
+          ]),
+        });
+      }
+      if (url.endsWith("/repos/github/github-mcp-server/readme")) {
+        // Deliberately slower than commits so we can verify impersonation starts before readme settles.
+        return record("readme", 110, signal, { status: 200, headers: {}, body: "# GitHub MCP Server\nRun `npx github-mcp-server`" });
+      }
+      if (url.includes("/git/trees/")) {
+        return record("tree", 50, signal, { status: 200, headers: {}, body: '{"truncated":false,"tree":[{"path":"go.mod","type":"blob","size":100}]}' });
+      }
+      if (url.includes("/releases?")) {
+        return record("releases", 50, signal, { status: 200, headers: {}, body: "[]" });
+      }
+      if (url.endsWith("/orgs/github")) {
+        return record("owner", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ login: "github", type: "Organization", created_at: "2008-05-11T00:00:00Z", followers: 10000, public_repos: 500, is_verified: true }),
+        });
+      }
+      if (url.includes("registry.modelcontextprotocol.io")) {
+        return record("mcpRegistry", 50, signal, {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            servers: [{ server: { name: "com.github/github-mcp-server", repository: { url: "https://github.com/github/github-mcp-server" } } }],
+          }),
+        });
+      }
+      if (url.endsWith("/repos/alice/github-mcp-server")) {
+        return record("impersonation", 40, signal, { status: 404, headers: {}, body: '{"message":"Not Found"}' });
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, now: () => new Date("2026-11-18T00:00:00Z") });
+    const res = await checker.check("npm:github-mcp-server");
+
+    expect(res.verdict).toBe("no-lure-signals");
+    expect(res.coverage.complete).toBe(true);
+    expect(res.trust.map((t) => t.ruleId)).toContain("OFFICIAL_MCP_REGISTRY");
+
+    // 1. IOC loading overlaps with lookupNpm.
+    expect(timeline.ioc!.start).toBeLessThan(timeline.npm!.end);
+    // 2. MCP registry lookup overlaps with repo data fetches (starts before readme and impersonation finish).
+    expect(timeline.mcpRegistry!.start).toBeLessThan(timeline.readme!.end);
+    expect(timeline.mcpRegistry!.start).toBeLessThan(timeline.impersonation!.end);
+    // 3. findImpersonation starts right after commits settles, without waiting for slow readme.
+    expect(timeline.impersonation!.start).toBeGreaterThanOrEqual(timeline.commits!.end - 1);
+    expect(timeline.impersonation!.start).toBeLessThan(timeline.readme!.end);
+  });
+
+  it("applies async IOC promises to canonical redirects and early-return notFound/meta-error paths", async () => {
+    const delayedIoc = new Promise<IocStore>((resolve) => {
+      setTimeout(() => resolve(IocStore.fromList(["canonical-org/app", "deleted-org/lure"], "async-feed")), 25);
+    });
+
+    const notFoundTransport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: '{"message":"Not Found"}',
+    });
+    const dNotFound = await collectRepo(
+      { owner: "deleted-org", repo: "lure" },
+      { gh: new GitHubClient({ transport: notFoundTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
+    );
+    expect(dNotFound.notFound).toBe(true);
+    expect(dNotFound.ioc).toEqual({ source: "async-feed" });
+
+    const errorTransport: Transport = async (): Promise<HttpResponse> => ({
+      status: 500,
+      headers: {},
+      body: '{"message":"boom"}',
+    });
+    const dMetaErr = await collectRepo(
+      { owner: "deleted-org", repo: "lure" },
+      { gh: new GitHubClient({ transport: errorTransport, cacheDir: null, token: null }), ioc: delayedIoc, skipRegistry: true },
+    );
+    expect(dMetaErr.missing).toContain("meta");
+    expect(dMetaErr.ioc).toEqual({ source: "async-feed" });
+  });
+
+  it("aborts overlapped IOC and repo requests cleanly without unhandled rejections", async () => {
+    let abortedCount = 0;
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise<HttpResponse>((_resolve, reject) => {
+        if (signal?.aborted) {
+          abortedCount++;
+          reject(new Error("aborted"));
+          return;
+        }
+        signal?.addEventListener("abort", () => {
+          abortedCount++;
+          reject(new Error("aborted"));
+        });
+      });
+
+    const ac = new AbortController();
+    const checker = new Checker({ transport, cacheDir: null, token: null });
+    const pending = checker.check("npm:github-mcp-server", { signal: ac.signal });
+    setTimeout(() => ac.abort(), 15);
+    const res = await pending;
+    expect(res.verdict).toBe("error");
+    expect(abortedCount).toBeGreaterThanOrEqual(2); // both npm and IOC in-flight requests aborted
   });
 });
