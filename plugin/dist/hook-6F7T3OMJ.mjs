@@ -4,13 +4,13 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-HQAKQP5M.mjs";
+} from "./chunk-JCY7MPYD.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   githubWebUrlRef
-} from "./chunk-5YWFGJ62.mjs";
+} from "./chunk-7IV7EDI7.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {

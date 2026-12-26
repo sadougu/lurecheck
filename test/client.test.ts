@@ -1033,6 +1033,11 @@ describe("response body and README size caps", () => {
     expect(pulled).toBeLessThan(10);
   });
 
+  it("rejects an oversized body that must arrive whole instead of cutting it", async () => {
+    await expect(readResponseBody(new Response('{"a":"' + "x".repeat(5000) + '"}'), 1000, true)).rejects.toThrow("exceeds 1000 bytes");
+    expect(await readResponseBody(new Response('{"a":1}'), 1000, true)).toBe('{"a":1}');
+  });
+
   it("collectRepo passes MAX_README_BYTES to transport and caps oversized READMEs without failing", async () => {
     let seenReadmeCap: number | undefined;
     const prefix = "# Intro\nDownload https://raw.githubusercontent.com/a/big/main/app.zip\n";

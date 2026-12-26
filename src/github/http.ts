@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { FailureReason } from "../types.js";
 
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+/** Safety limit for responses that must arrive whole; full npm metadata of a popular package already exceeds 30 MB. */
+export const DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 
 export interface HttpResponse {
   status: number;
@@ -14,7 +15,7 @@ export interface HttpResponse {
 }
 
 export interface TransportOptions {
-  /** Maximum number of response body bytes to read before truncating. */
+  /** Keep only this many body bytes, for text that is still useful when cut. Without it, an oversized body is an error. */
   maxBodyBytes?: number;
 }
 
@@ -119,8 +120,11 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return ac.signal;
 }
 
-/** Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached. */
-export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<string> {
+/**
+ * Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached.
+ * With `whole`, a body over the cap throws: half a JSON document must not be parsed or cached.
+ */
+export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false): Promise<string> {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {});
     return "";
@@ -156,6 +160,7 @@ export async function readResponseBody(res: Response, maxBytes = DEFAULT_MAX_BOD
     }
     reader.releaseLock();
   }
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
   if (chunks.length === 0) return "";
   if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
   const combined = new Uint8Array(total);
@@ -174,8 +179,8 @@ export const fetchTransport: Transport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const maxBodyBytes = opts?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  return { status: res.status, headers: out, body: await readResponseBody(res, maxBodyBytes) };
+  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
+  return { status: res.status, headers: out, body };
 };
 
 export function defaultCacheDir(env: NodeJS.ProcessEnv = process.env): string {
