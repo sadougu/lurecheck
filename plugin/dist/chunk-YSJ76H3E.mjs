@@ -619,7 +619,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
 }
-function dedupeTargets(out, limit) {
+function dedupeTargetsDetailed(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -628,17 +628,28 @@ function dedupeTargets(out, limit) {
     seen.add(key);
     unique.push(t);
   }
-  return unique.slice(0, limit);
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets
+  };
 }
-function extractTargets(command, opts = {}) {
+function extractTargetsDetailed(command, opts = {}) {
   const out = [];
   analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
 }
-function extractTargetsFromArgv(argv, opts = {}) {
+function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
   analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargets(out, opts.limit ?? 5);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+function extractTargets(command, opts = {}) {
+  return extractTargetsDetailed(command, opts).targets;
 }
 
 // src/report.ts
@@ -761,8 +772,9 @@ function formatResult(r, lang, color = false) {
 }
 
 export {
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   extractTargets,
-  extractTargetsFromArgv,
   detectLang,
   VERDICT_LABEL,
   resultSubject,
