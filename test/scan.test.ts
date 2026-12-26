@@ -344,7 +344,7 @@ MY_SECRET = "${secrets[2]}"
     }
   });
 
-  it("throws ScanPathError on missing explicit paths or malformed explicit JSON/TOML, while auto-discovery skips them", async () => {
+  it("throws ScanPathError on missing explicit paths or malformed explicit JSON/TOML, while auto-discovery reports them", async () => {
     const dir = makeTempDir("lurecheck-errors-");
     const badJson = writeNested(dir, "bad.json", "{ not valid json");
     const badToml = writeNested(dir, "bad.toml", "[mcp_servers.broken\ncommand = 'npx'");
@@ -354,7 +354,7 @@ MY_SECRET = "${secrets[2]}"
     await expect(scanLocalConfigs(checker, { paths: [badJson] })).rejects.toThrow(ScanPathError);
     await expect(scanLocalConfigs(checker, { paths: [badToml] })).rejects.toThrow(ScanPathError);
 
-    // Auto-discovery silently skips invalid JSON/TOML in discovered locations.
+    // Auto-discovery carries on, but says which files it could not check.
     const badAutoDir = makeTempDir("lurecheck-bad-auto-");
     writeNested(badAutoDir, ".mcp.json", "{ broken");
     const report = await scanLocalConfigs(checker, {
@@ -364,6 +364,97 @@ MY_SECRET = "${secrets[2]}"
     });
     expect(report.summary.targets).toBe(0);
     expect(report.summary.worstVerdict).toBeNull();
+    expect(report.unreadable).toEqual([{ source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" }]);
+    expect(report.summary.unreadable).toBe(1);
+    expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
+    expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
+  });
+
+  it("does not quote a file it cannot parse", async () => {
+    const dir = makeTempDir("lurecheck-quote-");
+    const files = { ".env": "API_KEY=sk-live-SECRET\n", "key.json": "hunter2-SECRET", "a.json": '{"a":"sk-SECRET"x}', "a.toml": 'k = "sk-SECRET" x' };
+    const { checker } = stubChecker();
+    for (const [name, content] of Object.entries(files)) {
+      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch((e: unknown) => e);
+      expect(err, name).toBeInstanceOf(ScanPathError);
+      expect((err as Error).message, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+    }
+  });
+
+  it("reads configs with comments and trailing commas, inline TOML tables, and Windows launchers", async () => {
+    const dir = makeTempDir("lurecheck-forms-");
+    writeNested(
+      dir,
+      ".vscode/mcp.json",
+      `{
+  // VS Code allows comments
+  "servers": {
+    "jsonc": { "command": "npx", "args": ["-y", "jsonc-mcp" /* "//" */, ], "url2": "https://x//y" },
+    "win": { "command": "cmd", "args": ["/c", "npx", "-y", "win-mcp"] },
+    "winexe": { "command": "C:\\\\nodejs\\\\npx.cmd", "args": ["-y", "wincmd-mcp"] },
+  },
+}`,
+    );
+    writeNested(
+      dir,
+      ".codex/config.toml",
+      `model = "x" # note
+mcp_servers.dotted.command = "npx"
+mcp_servers.dotted.args = ["dotted-mcp"]
+[mcp_servers]
+inline = { command = "npx", args = ["-y", 'inline-mcp'], env = { KEY = "a]b}" } }
+[mcp_servers."with.dot"]
+command = "npx"
+args = [
+  "-y", # a ] in a comment
+  "multi]line-not-a-package",
+  "multi-mcp",
+]
+`,
+    );
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [join(dir, ".vscode/mcp.json"), join(dir, ".codex/config.toml")] });
+    expect(new Set(calls)).toEqual(new Set(["npm:jsonc-mcp", "npm:win-mcp", "npm:wincmd-mcp", "npm:dotted-mcp", "npm:inline-mcp"]));
+    expect(report.results.map((r) => r.name)).toContain("inline");
+  });
+
+  it("says when a server comes from a source it cannot check, instead of calling it local", async () => {
+    const dir = makeTempDir("lurecheck-unsupported-");
+    const server = (command: string, ...args: string[]) => ({ command, args });
+    const cfg = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          uvx: server("uvx", "some-mcp"),
+          uvTool: server("/opt/bin/uv", "tool", "run", "some-mcp"),
+          winUvx: server("cmd", "/c", "uvx", "some-mcp"),
+          shell: server("bash", "-lc", "uvx some-mcp"),
+          docker: server("docker", "run", "-i", "--rm", "some/image"),
+          uvLocal: server("uv", "--directory", "/srv/x", "run", "server.py"),
+          node: server("node", "./server.js"),
+        },
+      }),
+    );
+    const { checker } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [cfg] });
+    const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
+    expect(reasons).toEqual({
+      uvx: "unsupported-source", uvTool: "unsupported-source", winUvx: "unsupported-source", shell: "unsupported-source",
+      docker: "unsupported-source", uvLocal: "local-only", node: "local-only",
+    });
+    expect(formatScanReport(report, "en", false)).toContain("NOT checked");
+  });
+
+  it("cleans invisible characters out of server and skill names", async () => {
+    const dir = makeTempDir("lurecheck-names-");
+    const hidden = [..."obey"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+    writeNested(dir, "skills/s/SKILL.md", `---\nname: "nice${hidden}"\nrepository: acme/skill\n---\n`);
+    writeNested(dir, ".mcp.json", JSON.stringify({ mcpServers: { [`srv${hidden}`]: { command: "node" } } }));
+    const { checker } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [dir] });
+    expect(report.results[0]!.name).toBe("nice");
+    expect(report.skipped[0]!.name).toBe("srv");
   });
 
   it("formats bilingual en/zh reports with rate-limit guidance and grouped sources", async () => {

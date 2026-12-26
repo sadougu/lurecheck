@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-RCCW56UM.mjs";
+} from "./chunk-WZUOVXP3.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-QTFOND3W.mjs";
+} from "./chunk-F2B525L5.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -36738,7 +36738,8 @@ var scanReportOutputShape = {
   scannedAt: external_exports.string(),
   summary: external_exports.looseObject({ sources: external_exports.number(), targets: external_exports.number(), skipped: external_exports.number(), worstVerdict: verdictSchema.nullable() }),
   results: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), ...checkResultShape })),
-  skipped: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() }))
+  skipped: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })),
+  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
 };
 var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
@@ -36794,13 +36795,14 @@ function serializeScanReport(report, lang) {
     scannedAt: report.scannedAt,
     summary: { ...report.summary },
     results: report.results.map((entry) => ({
-      source: entry.source,
+      source: sanitizeInlineText(entry.source, 1e3),
       agent: entry.agent,
       kind: entry.kind,
       name: entry.name,
       ...serializeResult(entry.result, lang)
     })),
-    skipped: report.skipped
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) }))
   };
 }
 function resolveLang(lang) {
@@ -36952,7 +36954,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
           structuredContent: serializeScanReport(report, activeLang)
         };
       } catch (err) {
-        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: err.message }] };
+        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
         throw err;
       }
     }

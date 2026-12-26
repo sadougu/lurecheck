@@ -137,7 +137,8 @@ async function cmdScan(flags: Flags): Promise<number> {
     const color = !process.env.NO_COLOR;
     process.stdout.write(`${formatScanReport(report, lang, color)}\n`);
   }
-  return report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
 }
 
 function cmdParse(args: string[]): number {

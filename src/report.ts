@@ -208,6 +208,8 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
   switch (reason) {
     case "local-only":
       return lang === "zh" ? "仅本地命令/目录（已跳过）" : "local-only (skipped)";
+    case "unsupported-source":
+      return lang === "zh" ? "PyPI 包或容器镜像，暂不支持检查（未检查）" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "非 GitHub 远程地址（已跳过）" : "non-GitHub remote URL (skipped)";
     case "no-targets":
@@ -225,7 +227,19 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
       : report.scope;
   lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
 
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+      ),
+    );
+  }
+
   if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
     lines.push(
       paint(
         "dim",
@@ -260,7 +274,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   for (const src of report.sources) {
     if (src.entries.length === 0 && src.skipped.length === 0) continue;
     lines.push("");
-    lines.push(`${paint("bold", src.path)} ${paint("dim", `[${src.agent}]`)}`);
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
 
     for (const entry of src.entries) {
       const r = entry.result;

@@ -96,7 +96,7 @@ A single check makes about **6–10 requests** and caches responses locally. A G
 
 ### Claude Code Plugin
 
-Installs a `PreToolUse` hook, three MCP tools (`check_repo`, `check_install_command`, `rank_candidates`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
+Installs a `PreToolUse` hook, four MCP tools (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`), and a vetting skill that prompts Claude to verify sources before recommending or installing them.
 
 ```text
 /plugin marketplace add sadougu/lurecheck

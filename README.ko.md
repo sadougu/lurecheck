@@ -96,7 +96,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure
 
 ### Claude Code 플러그인
 
-`PreToolUse` 훅, MCP 도구 3종(`check_repo`, `check_install_command`, `rank_candidates`), 그리고 Claude가 추천·설치 전에 출처를 검증하도록 안내하는 스킬을 추가합니다.
+`PreToolUse` 훅, MCP 도구 4종(`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`), 그리고 Claude가 추천·설치 전에 출처를 검증하도록 안내하는 스킬을 추가합니다.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -131,6 +131,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 - `check_repo` — GitHub 저장소, URL 또는 `npm:<package>` 검사
 - `check_install_command` — 셸 명령이 설치하려는 모든 저장소/패키지 추출 및 검사
 - `rank_candidates` — 최대 8개 후보를 병렬 검사하여 신뢰도 순으로 정렬
+- `scan_local_config` — 로컬 MCP 설정과 설치된 skill 디렉터리를 비밀 값 노출 없이 점검
 
 ### Codex CLI & Cursor *(실험적)*
 
@@ -145,6 +146,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # 명령이 가져오거나 설치할 대상 출력
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # stdio 기반 MCP 서버 실행

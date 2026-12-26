@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-QTFOND3W.mjs";
+} from "./chunk-F2B525L5.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -17,13 +17,212 @@ import {
   githubRefFromString,
   mapLimited,
   parseTarget,
-  refKey
+  refKey,
+  sanitizeInlineText
 } from "./chunk-K7YVSSVU.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, extname, join, resolve } from "path";
+
+// src/config-parse.ts
+var ConfigSyntaxError = class extends Error {
+  constructor(line) {
+    super(line === null ? "syntax error" : `syntax error at line ${line}`);
+    this.line = line;
+    this.name = "ConfigSyntaxError";
+  }
+  line;
+};
+function stripJsonExtras(s) {
+  const out = s.split("");
+  let last = -1;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') {
+      for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === "\\") i++;
+      last = i;
+    } else if (c === "/" && (s[i + 1] === "/" || s[i + 1] === "*")) {
+      const line = s[i + 1] === "/";
+      const found = s.indexOf(line ? "\n" : "*/", i + 2);
+      const end = found === -1 ? s.length : line ? found : found + 2;
+      for (; i < end; i++) if (s[i] !== "\n") out[i] = " ";
+      i--;
+    } else if (!/\s/.test(c)) {
+      if ((c === "]" || c === "}") && out[last] === ",") out[last] = " ";
+      last = i;
+    }
+  }
+  return out.join("");
+}
+function parseJsonConfig(content) {
+  const text = content.replace(/^\ufeff/, "");
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(stripJsonExtras(text));
+    } catch (err) {
+      const at = /position (\d+)/.exec(err instanceof Error ? err.message : "")?.[1];
+      throw new ConfigSyntaxError(at ? text.slice(0, Number(at)).split("\n").length : null);
+    }
+  }
+}
+var TOML_ESCAPES = { b: "\b", t: "	", n: "\n", f: "\f", r: "\r", e: "\x1B", '"': '"', "\\": "\\" };
+var TOML_MAX_DEPTH = 50;
+var TomlReader = class {
+  constructor(s) {
+    this.s = s;
+  }
+  s;
+  i = 0;
+  read() {
+    const root = /* @__PURE__ */ Object.create(null);
+    let table = root;
+    for (this.skipBlank(); this.i < this.s.length; this.skipBlank()) {
+      if (this.take("[[")) {
+        const path = this.key();
+        this.expect("]]");
+        const parent = this.descend(root, path.slice(0, -1));
+        const name = path[path.length - 1];
+        const list = Array.isArray(parent[name]) ? parent[name] : parent[name] = [];
+        list.push(table = /* @__PURE__ */ Object.create(null));
+      } else if (this.take("[")) {
+        const path = this.key();
+        this.expect("]");
+        table = this.descend(root, path);
+      } else {
+        this.pair(table, 0);
+      }
+      this.skipSpace();
+      if (this.i < this.s.length && !/[\r\n#]/.test(this.s[this.i])) this.fail();
+    }
+    return root;
+  }
+  fail() {
+    throw new ConfigSyntaxError(this.s.slice(0, this.i).split("\n").length);
+  }
+  take(token) {
+    if (!this.s.startsWith(token, this.i)) return false;
+    this.i += token.length;
+    return true;
+  }
+  expect(token) {
+    this.skipSpace();
+    if (!this.take(token)) this.fail();
+  }
+  skipSpace() {
+    while (this.s[this.i] === " " || this.s[this.i] === "	") this.i++;
+  }
+  skipBlank() {
+    for (; this.i < this.s.length; this.i++) {
+      if (this.s[this.i] === "#") {
+        const end = this.s.indexOf("\n", this.i);
+        this.i = end === -1 ? this.s.length : end;
+      }
+      if (this.i < this.s.length && !/\s/.test(this.s[this.i])) return;
+    }
+  }
+  descend(from, path) {
+    let t = from;
+    for (const part of path) {
+      let next = t[part];
+      if (Array.isArray(next)) next = next[next.length - 1];
+      if (next === void 0) next = t[part] = /* @__PURE__ */ Object.create(null);
+      if (next === null || typeof next !== "object") this.fail();
+      t = next;
+    }
+    return t;
+  }
+  key() {
+    const path = [];
+    do {
+      this.skipSpace();
+      const c = this.s[this.i];
+      if (c === '"' || c === "'") {
+        path.push(this.string());
+      } else {
+        const start = this.i;
+        while (/[\w-]/.test(this.s[this.i] ?? "")) this.i++;
+        if (this.i === start) this.fail();
+        path.push(this.s.slice(start, this.i));
+      }
+      this.skipSpace();
+    } while (this.take("."));
+    return path;
+  }
+  pair(table, depth) {
+    const path = this.key();
+    this.expect("=");
+    this.skipSpace();
+    this.descend(table, path.slice(0, -1))[path[path.length - 1]] = this.value(depth);
+  }
+  value(depth) {
+    if (depth > TOML_MAX_DEPTH) this.fail();
+    const c = this.s[this.i];
+    if (c === '"' || c === "'") return this.string();
+    if (this.take("[")) {
+      const items = [];
+      for (this.skipBlank(); !this.take("]"); this.skipBlank()) {
+        items.push(this.value(depth + 1));
+        this.skipBlank();
+        if (!this.take(",") && this.s[this.i] !== "]") this.fail();
+      }
+      return items;
+    }
+    if (this.take("{")) {
+      const table = /* @__PURE__ */ Object.create(null);
+      for (this.skipBlank(); !this.take("}"); this.skipBlank()) {
+        this.pair(table, depth + 1);
+        this.skipBlank();
+        if (!this.take(",") && this.s[this.i] !== "}") this.fail();
+      }
+      return table;
+    }
+    const start = this.i;
+    while (this.i < this.s.length && !/[,\]}\r\n#]/.test(this.s[this.i])) this.i++;
+    const raw = this.s.slice(start, this.i).trim();
+    if (!raw) this.fail();
+    return raw;
+  }
+  string() {
+    const quote = this.s[this.i];
+    const multiline = this.s.startsWith(quote.repeat(3), this.i);
+    const close = multiline ? quote.repeat(3) : quote;
+    this.i += close.length;
+    if (multiline && !this.take("\n")) this.take("\r\n");
+    let out = "";
+    while (!this.s.startsWith(close, this.i)) {
+      const c = this.s[this.i];
+      if (c === void 0 || c === "\n" && !multiline) this.fail();
+      this.i++;
+      out += c === "\\" && quote === '"' ? this.escape() : c;
+    }
+    this.i += close.length;
+    for (; multiline && this.s[this.i] === quote; this.i++) out += quote;
+    return out;
+  }
+  escape() {
+    const c = this.s[this.i++] ?? this.fail();
+    const known = TOML_ESCAPES[c];
+    if (known !== void 0) return known;
+    if (c === "u" || c === "U") {
+      const hex = this.s.slice(this.i, this.i += c === "u" ? 4 : 8);
+      const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
+      if (code > 1114111) this.fail();
+      return String.fromCodePoint(code);
+    }
+    if (!/\s/.test(c)) this.fail();
+    while (/\s/.test(this.s[this.i] ?? "")) this.i++;
+    return "";
+  }
+};
+function parseTomlConfig(content) {
+  return new TomlReader(content.replace(/^\ufeff/, "")).read();
+}
+
+// src/scan.ts
 var ScanPathError = class extends Error {
   constructor(message) {
     super(message);
@@ -252,6 +451,22 @@ function pickSafeServerSpec(raw) {
   }
   return spec.command || spec.url ? spec : null;
 }
+var UNSUPPORTED_LAUNCHERS = {
+  uvx: /^/,
+  uv: /^(tool|--with|--from)\b/,
+  pipx: /^(run|install)$/,
+  docker: /^(run|pull)$/,
+  podman: /^(run|pull)$/,
+  dnx: /^/
+};
+function usesUnsupportedLauncher(argv) {
+  const words = argv.flatMap((a) => a.split(/\s+/)).filter(Boolean);
+  return words.slice(0, 4).some((w, i) => {
+    const name = (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+    const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name) ? UNSUPPORTED_LAUNCHERS[name] : void 0;
+    return fetches !== void 0 && words.slice(i + 1).some((arg) => fetches.test(arg));
+  });
+}
 function extractTargetsFromServerSpec(spec) {
   const found = [];
   if (spec.command) {
@@ -266,13 +481,16 @@ function extractTargetsFromServerSpec(spec) {
   }
   const unique = dedupeTargetList(found);
   if (unique.length > 0) return { targets: unique };
+  if (spec.command && usesUnsupportedLauncher([spec.command, ...spec.args ?? []])) {
+    return { targets: [], skipReason: "unsupported-source" };
+  }
   return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
 }
 function collectServerMap(map, source, out, namePrefix = "") {
   if (!map || typeof map !== "object" || Array.isArray(map)) return;
   for (const [name, raw] of Object.entries(map)) {
     const spec = pickSafeServerSpec(raw);
-    const fullName = namePrefix ? `${namePrefix}:${name}` : name;
+    const fullName = sanitizeInlineText(namePrefix ? `${namePrefix}:${name}` : name);
     if (!spec) {
       out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
@@ -281,26 +499,12 @@ function collectServerMap(map, source, out, namePrefix = "") {
     out.push({ source, kind: "mcp-server", name: fullName, targets, ...skipReason ? { skipReason } : {} });
   }
 }
-function parseMcpJsonContent(content, source, strict) {
-  let parsed;
-  try {
-    parsed = JSON.parse(content);
-  } catch (err) {
-    if (strict) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new ScanPathError(`Invalid JSON in ${source.path}: ${msg}`);
-    }
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    if (strict) {
-      throw new ScanPathError(`Expected a JSON object in ${source.path}`);
-    }
-    return [];
-  }
+function parseMcpConfig(parsed, source) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
   const root = parsed;
   const items = [];
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
+  if (root.mcp_servers) collectServerMap(root.mcp_servers, source, items);
   if (root.servers) collectServerMap(root.servers, source, items);
   if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
     const nested = root.mcp.servers;
@@ -313,189 +517,6 @@ function parseMcpJsonContent(content, source, strict) {
         if (projServers) collectServerMap(projServers, source, items, basename(projPath) || projPath);
       }
     }
-  }
-  return items;
-}
-function stripTomlComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quote) {
-      if (c === "\\" && quote === '"') {
-        i++;
-      } else if (c === quote) {
-        quote = null;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === "#") {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-function parseTomlStringToken(raw) {
-  const s = raw.trim();
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    try {
-      return JSON.parse(s);
-    } catch {
-      return s.slice(1, -1);
-    }
-  }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    return s.slice(1, -1);
-  }
-  return null;
-}
-function parseTomlStringArray(raw) {
-  const s = raw.trim();
-  if (!s.startsWith("[") || !s.endsWith("]")) return null;
-  const inner = s.slice(1, -1).trim();
-  if (!inner) return [];
-  const items = [];
-  let cur = "";
-  let quote = null;
-  for (let i = 0; i < inner.length; i++) {
-    const c = inner[i];
-    if (quote) {
-      cur += c;
-      if (c === "\\" && quote === '"' && i + 1 < inner.length) {
-        cur += inner[++i];
-      } else if (c === quote) {
-        quote = null;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      cur += c;
-    } else if (c === ",") {
-      const tok = parseTomlStringToken(cur);
-      if (tok !== null) items.push(tok);
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  if (cur.trim()) {
-    const tok = parseTomlStringToken(cur);
-    if (tok !== null) items.push(tok);
-  }
-  return items;
-}
-function parseTomlTablePath(header) {
-  const parts = [];
-  let cur = "";
-  let quote = null;
-  for (let i = 0; i < header.length; i++) {
-    const c = header[i];
-    if (quote) {
-      if (c === "\\" && quote === '"' && i + 1 < header.length) {
-        cur += header[++i];
-      } else if (c === quote) {
-        quote = null;
-      } else {
-        cur += c;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === ".") {
-      const trimmed = cur.trim();
-      if (!trimmed) return null;
-      parts.push(trimmed);
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  if (quote) return null;
-  const last = cur.trim();
-  if (!last) return null;
-  parts.push(last);
-  return parts;
-}
-function parseCodexTomlContent(content, source, strict) {
-  const servers = /* @__PURE__ */ new Map();
-  const lines = content.split(/\r?\n/);
-  let currentServer = null;
-  let pendingKey = null;
-  let pendingValue = "";
-  const flushPending = () => {
-    if (!pendingKey || !currentServer) return;
-    const arr = parseTomlStringArray(pendingValue);
-    if (arr) {
-      const spec = servers.get(currentServer) ?? {};
-      spec.args = arr;
-      servers.set(currentServer, spec);
-    }
-    pendingKey = null;
-    pendingValue = "";
-  };
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const cleaned = stripTomlComment(lines[lineIdx]).trim();
-    if (!cleaned) continue;
-    if (pendingKey) {
-      pendingValue += ` ${cleaned}`;
-      if (cleaned.includes("]")) flushPending();
-      continue;
-    }
-    if (cleaned.startsWith("[")) {
-      if (!cleaned.endsWith("]")) {
-        if (strict) throw new ScanPathError(`Invalid TOML table header in ${source.path} at line ${lineIdx + 1}`);
-        currentServer = null;
-        continue;
-      }
-      const isArrayTable = cleaned.startsWith("[[") && cleaned.endsWith("]]");
-      const inner = isArrayTable ? cleaned.slice(2, -2).trim() : cleaned.slice(1, -1).trim();
-      const parts = parseTomlTablePath(inner);
-      if (!parts) {
-        if (strict) throw new ScanPathError(`Invalid TOML table path in ${source.path} at line ${lineIdx + 1}`);
-        currentServer = null;
-        continue;
-      }
-      if (parts.length === 2 && (parts[0] === "mcp_servers" || parts[0] === "mcpServers")) {
-        currentServer = parts[1];
-        if (!servers.has(currentServer)) servers.set(currentServer, {});
-      } else {
-        currentServer = null;
-      }
-      continue;
-    }
-    if (!currentServer) continue;
-    const eq = cleaned.indexOf("=");
-    if (eq === -1) {
-      if (strict) throw new ScanPathError(`Invalid TOML assignment in ${source.path} at line ${lineIdx + 1}`);
-      continue;
-    }
-    const key = cleaned.slice(0, eq).trim().replace(/^["']|["']$/g, "");
-    const val = cleaned.slice(eq + 1).trim();
-    if (key === "command") {
-      const str = parseTomlStringToken(val);
-      if (str) servers.get(currentServer).command = str;
-    } else if (key === "url" || key === "http_url" || key === "server_url") {
-      const str = parseTomlStringToken(val);
-      if (str) servers.get(currentServer).url = str;
-    } else if (key === "args") {
-      if (val.startsWith("[") && !val.endsWith("]")) {
-        pendingKey = "args";
-        pendingValue = val;
-      } else {
-        const arr = parseTomlStringArray(val);
-        if (arr) servers.get(currentServer).args = arr;
-      }
-    }
-  }
-  if (pendingKey) {
-    if (strict) throw new ScanPathError(`Unterminated TOML array in ${source.path}`);
-    flushPending();
-  }
-  const items = [];
-  for (const [name, spec] of servers) {
-    if (!spec.command && !spec.url) {
-      items.push({ source, kind: "mcp-server", name, targets: [], skipReason: "local-only" });
-      continue;
-    }
-    const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    items.push({ source, kind: "mcp-server", name, targets, ...skipReason ? { skipReason } : {} });
   }
   return items;
 }
@@ -589,17 +610,11 @@ function parseSkillMarkdown(content) {
   }
   return { name, targets: dedupeTargetList(targets) };
 }
-function parseSkillSource(source, strict) {
+function parseSkillSource(source) {
   const targets = [];
   let skillName;
   if (source.kind === "skill-file") {
-    let md;
-    try {
-      md = readFileSync(source.path, "utf8");
-    } catch (err) {
-      if (strict) throw new ScanPathError(`Cannot read ${source.path}: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }
+    const md = readFileSync(source.path, "utf8");
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
@@ -621,46 +636,45 @@ function parseSkillSource(source, strict) {
     }
     const skillMd = join(source.path, "SKILL.md");
     if (existsSync(skillMd)) {
-      try {
-        const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
-        if (parsed.name) skillName = parsed.name;
-        targets.push(...parsed.targets);
-      } catch (err) {
-        if (strict) throw new ScanPathError(`Cannot read ${skillMd}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+      if (parsed.name) skillName = parsed.name;
+      targets.push(...parsed.targets);
     }
   }
+  skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
   if (unique.length === 0) {
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
   }
   return [{ source, kind: "skill", name: skillName, targets: unique }];
 }
-function parseDiscoveredSource(source, strict) {
-  if (source.kind === "skill-dir" || source.kind === "skill-file") {
-    return parseSkillSource(source, strict);
-  }
-  let content;
-  try {
-    content = readFileSync(source.path, "utf8");
-  } catch (err) {
-    if (strict) {
-      throw new ScanPathError(`Cannot read ${source.path}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    return [];
-  }
-  if (extname(source.path).toLowerCase() === ".toml") {
-    return parseCodexTomlContent(content, source, strict);
-  }
-  return parseMcpJsonContent(content, source, strict);
+function readFailure(err) {
+  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
+  const code = err?.code;
+  return typeof code === "string" ? code : "unexpected content";
+}
+function parseDiscoveredSource(source) {
+  if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
+  const content = readFileSync(source.path, "utf8");
+  const toml = extname(source.path).toLowerCase() === ".toml";
+  return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
 async function scanLocalConfigs(checker, opts = {}) {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
   const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
   const itemsBySource = /* @__PURE__ */ new Map();
   const uniqueTargets = /* @__PURE__ */ new Map();
+  const unreadable = [];
   for (const src of sources) {
-    const items = parseDiscoveredSource(src, explicit);
+    let items;
+    try {
+      items = parseDiscoveredSource(src);
+    } catch (err) {
+      const error = readFailure(err);
+      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
+      unreadable.push({ source: src.path, agent: src.agent, error });
+      continue;
+    }
     itemsBySource.set(src.path, { source: src, items });
     for (const item of items) {
       for (const t of item.targets) {
@@ -734,6 +748,7 @@ async function scanLocalConfigs(checker, opts = {}) {
     scannedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
     summary: {
       sources: sourceReports.length,
+      unreadable: unreadable.length,
       entries: totalEntries,
       targets: allResults.length,
       uniqueTargets: uniqueTargets.size,
@@ -743,7 +758,8 @@ async function scanLocalConfigs(checker, opts = {}) {
     },
     sources: sourceReports,
     results: allResults,
-    skipped: allSkipped
+    skipped: allSkipped,
+    unreadable
   };
 }
 
@@ -863,7 +879,8 @@ async function cmdScan(flags) {
     process.stdout.write(`${formatScanReport(report, lang, color)}
 `);
   }
-  return report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
+  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
 }
 function cmdParse(args) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -911,11 +928,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-4JSZ3AWI.mjs");
+      const { runHook } = await import("./hook-3UD5S4P2.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-DI5LKERP.mjs");
+      const { runMcpServer } = await import("./mcp-AHGSIW7M.mjs");
       await runMcpServer();
       return -1;
     }

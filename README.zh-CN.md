@@ -96,7 +96,7 @@ npx lurecheck check sadougu/lurecheck-demo-lure --lang zh
 
 ### Claude Code 插件
 
-安装后会自动启用 `PreToolUse` Hook、三个 MCP 工具（`check_repo`、`check_install_command`、`rank_candidates`），以及一个提醒 Claude 在推荐/安装前先核验来源的 Skill。
+安装后会自动启用 `PreToolUse` Hook、四个 MCP 工具（`check_repo`、`check_install_command`、`rank_candidates`、`scan_local_config`），以及一个提醒 Claude 在推荐/安装前先核验来源的 Skill。
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -131,6 +131,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 - `check_repo` — 检查单个 GitHub 仓库、URL 或 `npm:<包名>`
 - `check_install_command` — 解析并检查一条 shell 命令将要安装的全部仓库/包
 - `rank_candidates` — 并发检查最多 8 个候选仓库，按可信度从高到低排序
+- `scan_local_config` — 审计本机的 MCP 配置和已安装的 skill 目录，不会暴露密钥
 
 ### Codex CLI 与 Cursor *（实验性，尚未完整实测）*
 
@@ -145,6 +146,7 @@ claude mcp add lurecheck -- npx -y lurecheck mcp
 
 ```bash
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell 命令>"   # 解析这条命令会拉取或安装哪些仓库/包
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                    # 启动 stdio MCP Server

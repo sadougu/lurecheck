@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
+import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
 import { extractTargets, extractTargetsFromArgv } from "./parse-command.js";
 import { VERDICT_RANK } from "./score.js";
 import { githubRefFromString, parseTarget, refKey } from "./target.js";
@@ -16,9 +17,10 @@ import type {
   SkippedEntry,
   SkipReason,
   Target,
+  UnreadableSource,
   Verdict,
 } from "./types.js";
-import { mapLimited } from "./util.js";
+import { mapLimited, sanitizeInlineText } from "./util.js";
 
 /** Error thrown when a user-supplied explicit scan path is missing, unreadable, or malformed. */
 export class ScanPathError extends Error {
@@ -327,6 +329,26 @@ function pickSafeServerSpec(raw: unknown): SafeServerSpec | null {
   return spec.command || spec.url ? spec : null;
 }
 
+/** Launchers that fetch what they run from a place lurecheck has no check for (PyPI, container registries). */
+const UNSUPPORTED_LAUNCHERS: Record<string, RegExp> = {
+  uvx: /^/,
+  uv: /^(tool|--with|--from)\b/,
+  pipx: /^(run|install)$/,
+  docker: /^(run|pull)$/,
+  podman: /^(run|pull)$/,
+  dnx: /^/,
+};
+
+/** True for `uvx x`, `docker run x` and the like, also behind a short wrapper such as `cmd /c` or `bash -lc`. */
+function usesUnsupportedLauncher(argv: string[]): boolean {
+  const words = argv.flatMap((a) => a.split(/\s+/)).filter(Boolean);
+  return words.slice(0, 4).some((w, i) => {
+    const name = (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+    const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name) ? UNSUPPORTED_LAUNCHERS[name] : undefined;
+    return fetches !== undefined && words.slice(i + 1).some((arg) => fetches.test(arg));
+  });
+}
+
 function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]; skipReason?: SkipReason } {
   const found: Target[] = [];
   if (spec.command) {
@@ -341,6 +363,9 @@ function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]
   }
   const unique = dedupeTargetList(found);
   if (unique.length > 0) return { targets: unique };
+  if (spec.command && usesUnsupportedLauncher([spec.command, ...(spec.args ?? [])])) {
+    return { targets: [], skipReason: "unsupported-source" };
+  }
   return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
 }
 
@@ -353,7 +378,7 @@ function collectServerMap(
   if (!map || typeof map !== "object" || Array.isArray(map)) return;
   for (const [name, raw] of Object.entries(map as Record<string, unknown>)) {
     const spec = pickSafeServerSpec(raw);
-    const fullName = namePrefix ? `${namePrefix}:${name}` : name;
+    const fullName = sanitizeInlineText(namePrefix ? `${namePrefix}:${name}` : name);
     if (!spec) {
       out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
@@ -363,28 +388,14 @@ function collectServerMap(
   }
 }
 
-export function parseMcpJsonContent(content: string, source: DiscoveredSource, strict: boolean): ExtractedItem[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch (err) {
-    if (strict) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new ScanPathError(`Invalid JSON in ${source.path}: ${msg}`);
-    }
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    if (strict) {
-      throw new ScanPathError(`Expected a JSON object in ${source.path}`);
-    }
-    return [];
-  }
+function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedItem[] {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScanPathError("expected an object at the top level");
 
   const root = parsed as Record<string, unknown>;
   const items: ExtractedItem[] = [];
 
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
+  if (root.mcp_servers) collectServerMap(root.mcp_servers, source, items); // Codex
   if (root.servers) collectServerMap(root.servers, source, items);
   if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
     const nested = (root.mcp as Record<string, unknown>).servers;
@@ -400,211 +411,6 @@ export function parseMcpJsonContent(content: string, source: DiscoveredSource, s
     }
   }
 
-  return items;
-}
-
-// ---- Lightweight zero-dependency TOML parser for Codex `[mcp_servers.*]` ---
-
-function stripTomlComment(line: string): string {
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i]!;
-    if (quote) {
-      if (c === "\\" && quote === '"') {
-        i++;
-      } else if (c === quote) {
-        quote = null;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === "#") {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-
-function parseTomlStringToken(raw: string): string | null {
-  const s = raw.trim();
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    try {
-      return JSON.parse(s) as string;
-    } catch {
-      return s.slice(1, -1);
-    }
-  }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    return s.slice(1, -1);
-  }
-  return null;
-}
-
-function parseTomlStringArray(raw: string): string[] | null {
-  const s = raw.trim();
-  if (!s.startsWith("[") || !s.endsWith("]")) return null;
-  const inner = s.slice(1, -1).trim();
-  if (!inner) return [];
-  const items: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < inner.length; i++) {
-    const c = inner[i]!;
-    if (quote) {
-      cur += c;
-      if (c === "\\" && quote === '"' && i + 1 < inner.length) {
-        cur += inner[++i]!;
-      } else if (c === quote) {
-        quote = null;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      cur += c;
-    } else if (c === ",") {
-      const tok = parseTomlStringToken(cur);
-      if (tok !== null) items.push(tok);
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  if (cur.trim()) {
-    const tok = parseTomlStringToken(cur);
-    if (tok !== null) items.push(tok);
-  }
-  return items;
-}
-
-function parseTomlTablePath(header: string): string[] | null {
-  const parts: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < header.length; i++) {
-    const c = header[i]!;
-    if (quote) {
-      if (c === "\\" && quote === '"' && i + 1 < header.length) {
-        cur += header[++i]!;
-      } else if (c === quote) {
-        quote = null;
-      } else {
-        cur += c;
-      }
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === ".") {
-      const trimmed = cur.trim();
-      if (!trimmed) return null;
-      parts.push(trimmed);
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  if (quote) return null;
-  const last = cur.trim();
-  if (!last) return null;
-  parts.push(last);
-  return parts;
-}
-
-/**
- * Parses Codex `config.toml` `[mcp_servers.<name>]` sections.
- * Deliberately ignores `env`, `http_headers`, `headers`, and nested `[mcp_servers.<name>.env]` subtables.
- */
-export function parseCodexTomlContent(content: string, source: DiscoveredSource, strict: boolean): ExtractedItem[] {
-  const servers = new Map<string, SafeServerSpec>();
-  const lines = content.split(/\r?\n/);
-  let currentServer: string | null = null;
-  let pendingKey: "args" | null = null;
-  let pendingValue = "";
-
-  const flushPending = () => {
-    if (!pendingKey || !currentServer) return;
-    const arr = parseTomlStringArray(pendingValue);
-    if (arr) {
-      const spec = servers.get(currentServer) ?? {};
-      spec.args = arr;
-      servers.set(currentServer, spec);
-    }
-    pendingKey = null;
-    pendingValue = "";
-  };
-
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const cleaned = stripTomlComment(lines[lineIdx]!).trim();
-    if (!cleaned) continue;
-
-    if (pendingKey) {
-      pendingValue += ` ${cleaned}`;
-      if (cleaned.includes("]")) flushPending();
-      continue;
-    }
-
-    if (cleaned.startsWith("[")) {
-      if (!cleaned.endsWith("]")) {
-        if (strict) throw new ScanPathError(`Invalid TOML table header in ${source.path} at line ${lineIdx + 1}`);
-        currentServer = null;
-        continue;
-      }
-      const isArrayTable = cleaned.startsWith("[[") && cleaned.endsWith("]]");
-      const inner = isArrayTable ? cleaned.slice(2, -2).trim() : cleaned.slice(1, -1).trim();
-      const parts = parseTomlTablePath(inner);
-      if (!parts) {
-        if (strict) throw new ScanPathError(`Invalid TOML table path in ${source.path} at line ${lineIdx + 1}`);
-        currentServer = null;
-        continue;
-      }
-      // Only handle direct `[mcp_servers.<name>]`; skip subtables like `[mcp_servers.<name>.env]`.
-      if (parts.length === 2 && (parts[0] === "mcp_servers" || parts[0] === "mcpServers")) {
-        currentServer = parts[1]!;
-        if (!servers.has(currentServer)) servers.set(currentServer, {});
-      } else {
-        currentServer = null;
-      }
-      continue;
-    }
-
-    if (!currentServer) continue;
-
-    const eq = cleaned.indexOf("=");
-    if (eq === -1) {
-      if (strict) throw new ScanPathError(`Invalid TOML assignment in ${source.path} at line ${lineIdx + 1}`);
-      continue;
-    }
-    const key = cleaned.slice(0, eq).trim().replace(/^["']|["']$/g, "");
-    const val = cleaned.slice(eq + 1).trim();
-
-    // Only read safe execution/endpoint keys; skip env, headers, bearer_token_env_var, etc.
-    if (key === "command") {
-      const str = parseTomlStringToken(val);
-      if (str) servers.get(currentServer)!.command = str;
-    } else if (key === "url" || key === "http_url" || key === "server_url") {
-      const str = parseTomlStringToken(val);
-      if (str) servers.get(currentServer)!.url = str;
-    } else if (key === "args") {
-      if (val.startsWith("[") && !val.endsWith("]")) {
-        pendingKey = "args";
-        pendingValue = val;
-      } else {
-        const arr = parseTomlStringArray(val);
-        if (arr) servers.get(currentServer)!.args = arr;
-      }
-    }
-  }
-
-  if (pendingKey) {
-    if (strict) throw new ScanPathError(`Unterminated TOML array in ${source.path}`);
-    flushPending();
-  }
-
-  const items: ExtractedItem[] = [];
-  for (const [name, spec] of servers) {
-    if (!spec.command && !spec.url) {
-      items.push({ source, kind: "mcp-server", name, targets: [], skipReason: "local-only" });
-      continue;
-    }
-    const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    items.push({ source, kind: "mcp-server", name, targets, ...(skipReason ? { skipReason } : {}) });
-  }
   return items;
 }
 
@@ -722,18 +528,12 @@ export function parseSkillMarkdown(content: string): { name?: string; targets: T
   return { name, targets: dedupeTargetList(targets) };
 }
 
-function parseSkillSource(source: DiscoveredSource, strict: boolean): ExtractedItem[] {
+function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
   const targets: Target[] = [];
   let skillName: string;
 
   if (source.kind === "skill-file") {
-    let md: string;
-    try {
-      md = readFileSync(source.path, "utf8");
-    } catch (err) {
-      if (strict) throw new ScanPathError(`Cannot read ${source.path}: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
-    }
+    const md = readFileSync(source.path, "utf8");
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
@@ -759,16 +559,13 @@ function parseSkillSource(source: DiscoveredSource, strict: boolean): ExtractedI
     }
     const skillMd = join(source.path, "SKILL.md");
     if (existsSync(skillMd)) {
-      try {
-        const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
-        if (parsed.name) skillName = parsed.name;
-        targets.push(...parsed.targets);
-      } catch (err) {
-        if (strict) throw new ScanPathError(`Cannot read ${skillMd}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+      if (parsed.name) skillName = parsed.name;
+      targets.push(...parsed.targets);
     }
   }
 
+  skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
   if (unique.length === 0) {
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
@@ -776,25 +573,18 @@ function parseSkillSource(source: DiscoveredSource, strict: boolean): ExtractedI
   return [{ source, kind: "skill", name: skillName, targets: unique }];
 }
 
-function parseDiscoveredSource(source: DiscoveredSource, strict: boolean): ExtractedItem[] {
-  if (source.kind === "skill-dir" || source.kind === "skill-file") {
-    return parseSkillSource(source, strict);
-  }
+/** Why a file could not be read, without quoting it: configs hold secrets, and the caller may be an agent. */
+function readFailure(err: unknown): string {
+  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" ? code : "unexpected content";
+}
 
-  let content: string;
-  try {
-    content = readFileSync(source.path, "utf8");
-  } catch (err) {
-    if (strict) {
-      throw new ScanPathError(`Cannot read ${source.path}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    return [];
-  }
-
-  if (extname(source.path).toLowerCase() === ".toml") {
-    return parseCodexTomlContent(content, source, strict);
-  }
-  return parseMcpJsonContent(content, source, strict);
+function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
+  if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
+  const content = readFileSync(source.path, "utf8");
+  const toml = extname(source.path).toLowerCase() === ".toml";
+  return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
 
 // ---- Orchestration ---------------------------------------------------------
@@ -812,8 +602,19 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
   const itemsBySource = new Map<string, { source: DiscoveredSource; items: ExtractedItem[] }>();
   const uniqueTargets = new Map<string, Target>();
 
+  const unreadable: UnreadableSource[] = [];
+
   for (const src of sources) {
-    const items = parseDiscoveredSource(src, explicit);
+    let items: ExtractedItem[];
+    try {
+      items = parseDiscoveredSource(src);
+    } catch (err) {
+      const error = readFailure(err);
+      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
+      // An audit must not look clean because a file was skipped.
+      unreadable.push({ source: src.path, agent: src.agent, error });
+      continue;
+    }
     itemsBySource.set(src.path, { source: src, items });
     for (const item of items) {
       for (const t of item.targets) {
@@ -891,6 +692,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     scannedAt: (opts.now ? opts.now() : new Date()).toISOString(),
     summary: {
       sources: sourceReports.length,
+      unreadable: unreadable.length,
       entries: totalEntries,
       targets: allResults.length,
       uniqueTargets: uniqueTargets.size,
@@ -901,5 +703,6 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     sources: sourceReports,
     results: allResults,
     skipped: allSkipped,
+    unreadable,
   };
 }

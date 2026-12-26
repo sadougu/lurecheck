@@ -22,7 +22,7 @@ const INSTALL_VERBS = new Set([
 ]);
 
 const WRAPPERS = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
 const SHELL_VALUE_FLAGS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 /** PowerShell options that take a value, in the abbreviations it accepts (`-ep`, `-exec`, `-w`, `-WindowStyle`…). */
 const PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
@@ -207,9 +207,9 @@ export function tokenize(command: string): string[][] {
   return segments;
 }
 
-/** The command a path runs: `/usr/bin/git` is `git`, and `pip3.12` or `pip-3.12` is `pip`. */
+/** The command a path runs: `/usr/bin/git` is `git`, `npx.cmd` is `npx`, and `pip3.12` or `pip-3.12` is `pip`. */
 function basename(p: string): string {
-  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
   return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
 }
 
@@ -431,6 +431,13 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
     if (script) analyzeScript(script, out, opts, depth + 1);
+    return;
+  }
+
+  // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
+  if (verb === "cmd" && depth < 3) {
+    const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
     return;
   }
 

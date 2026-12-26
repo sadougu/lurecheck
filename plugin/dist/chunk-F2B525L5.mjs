@@ -106,7 +106,7 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "pwsh"
 ]);
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice", "doas", "timeout", "stdbuf", "caffeinate"]);
-var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
+var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
 var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
 var WRAPPER_VALUE_FLAGS = {
@@ -278,7 +278,7 @@ function tokenize(command) {
   return segments;
 }
 function basename(p) {
-  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.exe$/, "");
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
   return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
 }
 function stripVersion(spec) {
@@ -474,6 +474,11 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
     if (script) analyzeScript(script, out, opts, depth + 1);
+    return;
+  }
+  if (verb === "cmd" && depth < 3) {
+    const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
     return;
   }
   if (SHELLS.has(verb) && depth < 3) {
@@ -801,6 +806,8 @@ function skipReasonLabel(reason, lang) {
   switch (reason) {
     case "local-only":
       return lang === "zh" ? "\u4EC5\u672C\u5730\u547D\u4EE4/\u76EE\u5F55\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "local-only (skipped)";
+    case "unsupported-source":
+      return lang === "zh" ? "PyPI \u5305\u6216\u5BB9\u5668\u955C\u50CF\uFF0C\u6682\u4E0D\u652F\u6301\u68C0\u67E5\uFF08\u672A\u68C0\u67E5\uFF09" : "PyPI package or container image, which lurecheck cannot check (NOT checked)";
     case "non-github-url":
       return lang === "zh" ? "\u975E GitHub \u8FDC\u7A0B\u5730\u5740\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "non-GitHub remote URL (skipped)";
     case "no-targets":
@@ -812,7 +819,16 @@ function formatScanReport(report, lang, color = false) {
   const lines = [];
   const scopeText = report.scope === "explicit" ? lang === "zh" ? "\u6307\u5B9A\u8DEF\u5F84" : "explicit paths" : report.scope;
   lines.push(`${paint("bold", "lurecheck scan")} \xB7 ${scopeText}`);
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh" ? `\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u5176\u4E2D\u5185\u5BB9\u672A\u68C0\u67E5\uFF1A${sanitizeInlineText(u.source, Infinity)} [${u.agent}]\uFF08${u.error}\uFF09` : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`
+      )
+    );
+  }
   if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
     lines.push(
       paint(
         "dim",
@@ -837,7 +853,7 @@ function formatScanReport(report, lang, color = false) {
   for (const src of report.sources) {
     if (src.entries.length === 0 && src.skipped.length === 0) continue;
     lines.push("");
-    lines.push(`${paint("bold", src.path)} ${paint("dim", `[${src.agent}]`)}`);
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
     for (const entry of src.entries) {
       const r = entry.result;
       const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";

@@ -96,7 +96,7 @@ Cada comprobación realiza entre **6 y 10 peticiones** y almacena las respuestas
 
 ### Plugin de Claude Code
 
-Instala un hook `PreToolUse`, tres herramientas MCP (`check_repo`, `check_install_command`, `rank_candidates`) y una skill que indica a Claude verificar fuentes antes de recomendarlas o instalarlas.
+Instala un hook `PreToolUse`, cuatro herramientas MCP (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`) y una skill que indica a Claude verificar fuentes antes de recomendarlas o instalarlas.
 
 ```text
 /plugin marketplace add sadougu/lurecheck
@@ -131,6 +131,7 @@ Herramientas expuestas:
 - `check_repo` — verifica un repositorio de GitHub, URL o `npm:<package>`
 - `check_install_command` — extrae y verifica cada repo/paquete en un comando de shell
 - `rank_candidates` — verifica hasta 8 candidatos en paralelo y los ordena de mayor a menor confianza
+- `scan_local_config` — audita las configuraciones MCP locales y los directorios de skills instalados sin exponer secretos
 
 ### Codex CLI y Cursor *(experimental)*
 
@@ -145,6 +146,7 @@ Ambos comparten el mismo punto de entrada `lurecheck hook` (consulta la document
 
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [ruta...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # muestra qué repos/paquetes instalaría el comando
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # ejecuta el servidor MCP por stdio

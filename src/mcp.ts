@@ -120,6 +120,7 @@ const scanReportOutputShape = {
   summary: z.looseObject({ sources: z.number(), targets: z.number(), skipped: z.number(), worstVerdict: verdictSchema.nullable() }),
   results: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape })),
   skipped: z.array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() })),
+  unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
 };
 
 const MAX_COMMAND_TARGETS = 5;
@@ -185,13 +186,14 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
     scannedAt: report.scannedAt,
     summary: { ...report.summary },
     results: report.results.map((entry) => ({
-      source: entry.source,
+      source: sanitizeInlineText(entry.source, 1000),
       agent: entry.agent,
       kind: entry.kind,
       name: entry.name,
       ...serializeResult(entry.result, lang),
     })),
-    skipped: report.skipped,
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
   };
 }
 
@@ -399,7 +401,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           structuredContent: serializeScanReport(report, activeLang),
         };
       } catch (err) {
-        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: err.message }] };
+        if (err instanceof ScanPathError) return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
         throw err;
       }
     },

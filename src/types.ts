@@ -103,7 +103,7 @@ export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
 
 export type ScanEntryKind = "mcp-server" | "skill";
 
-export type SkipReason = "local-only" | "non-github-url" | "no-targets";
+export type SkipReason = "local-only" | "non-github-url" | "unsupported-source" | "no-targets";
 
 export interface DiscoveredSource {
   path: string;
@@ -132,6 +132,13 @@ export interface SkippedEntry {
   reason: SkipReason;
 }
 
+/** A discovered file that could not be read or parsed, so nothing in it was checked. */
+export interface UnreadableSource {
+  source: string;
+  agent: string;
+  error: string;
+}
+
 export interface ScanSourceReport {
   path: string;
   agent: string;
@@ -142,6 +149,7 @@ export interface ScanSourceReport {
 
 export interface ScanSummary {
   sources: number;
+  unreadable: number;
   entries: number;
   targets: number;
   uniqueTargets: number;
@@ -157,6 +165,7 @@ export interface ScanReport {
   sources: ScanSourceReport[];
   results: ScannedEntry[];
   skipped: SkippedEntry[];
+  unreadable: UnreadableSource[];
 }
 
 // ---- collected data -------------------------------------------------------
