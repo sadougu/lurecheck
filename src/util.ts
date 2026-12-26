@@ -51,3 +51,46 @@ export function safeDecodeURIComponent(value: string): string {
     return value;
   }
 }
+
+// Structured terminal sequences: OSC and DCS/SOS/PM/APC strings, then CSI, each in 7-bit (ESC x) and 8-bit form.
+// Payloads stop at any control character, so an unterminated opener is never scanned past the next one.
+const STRUCTURED_ESCAPE_RE =
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
+// Remaining 2-byte/nF ESC sequences (e.g. ESC c, ESC ( B).
+const SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
+// Characters that render as nothing or reorder text: bidi controls, zero-width characters, variation selectors, and
+// the tag block, which can carry whole sentences that a model reads and a person never sees.
+const INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
+const LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
+/** Removing a sequence can join the halves of another. Deeper nesting only leaves visible text, never a control character. */
+const MAX_ESCAPE_PASSES = 4;
+
+/**
+ * Neutralizes untrusted text for single-line rendering in terminals, AI hooks, and MCP outputs.
+ * Strips ANSI/C1 escape sequences, invisible and bidi characters, and control characters; collapses
+ * line breaks and whitespace; and enforces a safe maximum character length. Linear in the input.
+ */
+export function sanitizeInlineText(input: string, maxLen = 160): string {
+  if (!input) return "";
+  let out = input;
+  for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
+    const next = out.replace(STRUCTURED_ESCAPE_RE, "");
+    if (next === out) break;
+    out = next;
+  }
+  out = out
+    .replace(SIMPLE_ESCAPE_RE, "")
+    .replace(INVISIBLE_RE, "")
+    .replace(LINE_BREAK_OR_TAB_RE, " ")
+    .replace(CONTROL_CHAR_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (Number.isFinite(maxLen) && maxLen > 0) {
+    const chars = Array.from(out);
+    if (chars.length > maxLen) {
+      return maxLen <= 1 ? "…" : `${chars.slice(0, maxLen - 1).join("").trimEnd()}…`;
+    }
+  }
+  return out;
+}

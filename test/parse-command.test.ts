@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { extractTargets, extractTargetsFromArgv, tokenize } from "../src/parse-command.js";
+import {
+  extractTargets,
+  extractTargetsDetailed,
+  extractTargetsFromArgv,
+  extractTargetsFromArgvDetailed,
+  tokenize,
+} from "../src/parse-command.js";
 
 const fmt = (cmd: string, skipCommon = true) =>
   extractTargets(cmd, { skipCommon }).map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`));
@@ -163,6 +169,50 @@ describe("extractTargets (hook mode)", () => {
   it("enforces recursion depth bounds on deeply nested eval and shell commands", () => {
     const nested = `eval 'bash -c "eval \\"bash -c '\''git clone https://github.com/a/b'\''\\""'`;
     expect(fmt(nested)).toEqual([]);
+  });
+
+  it("reports truncation metadata when unique targets exceed the cap", () => {
+    const fourTargets =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3; " +
+      "git clone https://github.com/test-lure/blocked-repo";
+    const res4 = extractTargetsDetailed(fourTargets, { skipCommon: true, limit: 3 });
+    expect(res4.truncated).toBe(true);
+    expect(res4.totalCount).toBe(4);
+    expect(res4.targets).toHaveLength(3);
+    expect(res4.uncheckedTargets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
+
+    const sixTargets =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3 " +
+      "https://github.com/benign-org/repo4 https://github.com/benign-org/repo5; git clone https://github.com/test-lure/blocked-repo";
+    const res6 = extractTargetsDetailed(sixTargets, { limit: 5 });
+    expect(res6.truncated).toBe(true);
+    expect(res6.totalCount).toBe(6);
+    expect(res6.targets).toHaveLength(5);
+    expect(res6.uncheckedTargets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
+
+    const argvRes = extractTargetsFromArgvDetailed(["bash", "-lc", fourTargets], { skipCommon: true, limit: 3 });
+    expect(argvRes.truncated).toBe(true);
+    expect(argvRes.totalCount).toBe(4);
+    expect(argvRes.targets).toHaveLength(3);
+    expect(argvRes.uncheckedTargets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
+  });
+
+  it("does not trigger truncation when repeated URLs deduplicate within the cap", () => {
+    const repeated =
+      "git clone https://github.com/benign-org/repo1 && " +
+      "git clone https://github.com/BENIGN-ORG/REPO1 && " +
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1.git";
+    const res = extractTargetsDetailed(repeated, { skipCommon: true, limit: 3 });
+    expect(res.truncated).toBe(false);
+    expect(res.totalCount).toBe(1);
+    expect(res.targets).toHaveLength(1);
+    expect(res.uncheckedTargets).toEqual([]);
   });
 });
 

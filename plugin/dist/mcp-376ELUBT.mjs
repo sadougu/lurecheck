@@ -1,11 +1,11 @@
 import {
   VERSION
-} from "./chunk-LKJIDRGQ.mjs";
+} from "./chunk-7EGRMLSK.mjs";
 import {
   detectLang,
-  extractTargets,
+  extractTargetsDetailed,
   formatResult
-} from "./chunk-BIR2OVRJ.mjs";
+} from "./chunk-J3YWRQKO.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -13,8 +13,9 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
-  mapLimited
-} from "./chunk-RL4VO7KN.mjs";
+  mapLimited,
+  sanitizeInlineText
+} from "./chunk-B4PQPR5O.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36638,21 +36639,33 @@ var StdioServerTransport = class {
 };
 
 // src/mcp.ts
+function formatTargetId(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`;
+}
 function compact(r) {
   return {
-    target: r.target,
-    repo: r.repo,
-    npmPackage: r.npmPackage,
+    target: sanitizeInlineText(r.target),
+    repo: r.repo ? sanitizeInlineText(r.repo) : r.repo,
+    npmPackage: r.npmPackage ? sanitizeInlineText(r.npmPackage) : r.npmPackage,
     verdict: r.verdict,
     score: r.score,
-    signals: r.evidence.map((e) => ({ id: e.ruleId, severity: e.severity, title: e.title.en, detail: e.detail.en })),
-    trust: r.trust.map((e) => ({ id: e.ruleId, title: e.title.en, detail: e.detail.en })),
+    signals: r.evidence.map((e) => ({
+      id: e.ruleId,
+      severity: e.severity,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600)
+    })),
+    trust: r.trust.map((e) => ({
+      id: e.ruleId,
+      title: sanitizeInlineText(e.title.en, 240),
+      detail: sanitizeInlineText(e.detail.en, 600)
+    })),
     coverage: r.coverage,
     ...r.failureReason ? { failureReason: r.failureReason } : {},
-    ...r.resetAt ? { resetAt: r.resetAt } : {},
+    ...r.resetAt ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale ? { stale: true } : {},
     ...r.tokenInvalid ? { tokenInvalid: true } : {},
-    error: r.error
+    error: r.error ? sanitizeInlineText(r.error, 300) : r.error
   };
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
@@ -36692,15 +36705,27 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       inputSchema: { command: external_exports.string().describe("The shell command you are about to run") }
     },
     async ({ command }) => {
-      const targets = extractTargets(command, { limit: 5 });
+      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, { limit: 5 });
       if (targets.length === 0) {
         return { content: [{ type: "text", text: "No GitHub repository or npm package found in this command." }] };
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
+      const textParts = results.map((r) => formatResult(r, lang, false));
+      const uncheckedIds = uncheckedTargets.map(formatTargetId);
+      if (truncated) {
+        const warning = lang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
+        textParts.push(warning);
+      }
+      const jsonPayload = truncated ? {
+        results: results.map(compact),
+        truncated: true,
+        totalCount,
+        uncheckedTargets: uncheckedIds
+      } : results.map(compact);
       return {
         content: [
-          { type: "text", text: results.map((r) => formatResult(r, lang, false)).join("\n\n") },
-          { type: "text", text: JSON.stringify(results.map(compact), null, 2) }
+          { type: "text", text: textParts.join("\n\n") },
+          { type: "text", text: JSON.stringify(jsonPayload, null, 2) }
         ]
       };
     }
@@ -36722,10 +36747,12 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const scorePart = hideScore ? "" : ` (score ${r.score})`;
         const flags = [];
         if (r.stale || r.coverage.stale) flags.push("stale cache");
+        if (r.coverage.iocStale) flags.push("stale ioc");
+        if (r.coverage.missing.includes("ioc")) flags.push("missing ioc");
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push("invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
-        const note = r.evidence[0] ? `: ${r.evidence[0].title.en}` : r.trust.length > 0 ? ` [${r.trust.map((t) => t.ruleId).join(", ")}]` : "";
-        return `${i + 1}. ${r.repo ?? r.target} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
+        const note = r.evidence[0] ? `: ${sanitizeInlineText(r.evidence[0].title.en, 240)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]` : "";
+        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [
@@ -36742,6 +36769,7 @@ async function runMcpServer() {
   await server.connect(new StdioServerTransport());
 }
 export {
+  compact,
   compareCandidates,
   createServer,
   runMcpServer
