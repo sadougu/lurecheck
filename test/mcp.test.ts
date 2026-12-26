@@ -376,4 +376,86 @@ describe("MCP server diagnostics", () => {
     expect(c.trust[0]!.detail).toBe("org (blog LINE)");
     expect(c.error).toBe("err NEXT");
   });
+
+  it("warns and reports truncated/uncheckedTargets in check_install_command when targets exceed the cap", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const sixTargetsCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3 " +
+        "https://github.com/benign-org/repo4 https://github.com/benign-org/repo5; git clone https://github.com/test-lure/blocked-repo";
+      const truncatedRes = await client.callTool({ name: "check_install_command", arguments: { command: sixTargetsCmd } });
+      const truncatedContent = truncatedRes.content as Array<{ type: string; text: string }>;
+      expect(truncatedContent[0]?.text).toContain("test-lure/blocked-repo");
+      expect(truncatedContent[0]?.text).toMatch(/WARNING|警告/);
+      const parsedTruncated = JSON.parse(truncatedContent[1]!.text) as {
+        results: unknown[];
+        truncated: boolean;
+        totalCount: number;
+        uncheckedTargets: string[];
+      };
+      expect(parsedTruncated.truncated).toBe(true);
+      expect(parsedTruncated.totalCount).toBe(6);
+      expect(parsedTruncated.results).toHaveLength(5);
+      expect(parsedTruncated.uncheckedTargets).toEqual(["test-lure/blocked-repo"]);
+
+      // Repeated URLs deduplicate within the cap of 5 and do not warn.
+      const repeatedCmd =
+        "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 " +
+        "https://github.com/benign-org/repo2 https://github.com/benign-org/repo2 https://github.com/benign-org/repo2";
+      const cleanRes = await client.callTool({ name: "check_install_command", arguments: { command: repeatedCmd } });
+      const cleanContent = cleanRes.content as Array<{ type: string; text: string }>;
+      expect(cleanContent[0]?.text).not.toMatch(/WARNING|警告/);
+      const parsedClean = JSON.parse(cleanContent[1]!.text) as unknown[];
+      expect(Array.isArray(parsedClean)).toBe(true);
+      expect(parsedClean).toHaveLength(2);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

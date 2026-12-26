@@ -257,6 +257,55 @@ describe("decideHook", () => {
     expect(note).not.toContain("\x1b");
     expect(note).not.toContain("\n");
   });
+
+  it("gates commands with truncated unchecked targets instead of silently allowing them", () => {
+    const unchecked = [{ kind: "github" as const, ref: { owner: "test-lure", repo: "blocked-repo" }, raw: "https://github.com/test-lure/blocked-repo" }];
+    const clean = [result("no-lure-signals"), result("no-lure-signals"), result("no-lure-signals")];
+
+    const claude = parse(decideHook(clean, { ...base, uncheckedTargets: unchecked }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("4 unique targets");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("Details: lurecheck check test-lure/blocked-repo");
+
+    const claudePlugin = parse(decideHook(clean, { ...base, plugin: true, uncheckedTargets: unchecked }));
+    expect(claudePlugin.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudePlugin.hookSpecificOutput.permissionDecisionReason).toContain("npx lurecheck check test-lure/blocked-repo");
+    expect(claudePlugin.hookSpecificOutput.permissionDecisionReason).not.toMatch(/(?<!npx )lurecheck check/);
+
+    const claudeZh = parse(decideHook(clean, { ...base, lang: "zh", uncheckedTargets: unchecked }));
+    expect(claudeZh.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("未检查的目标");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    const cursor = parse(decideHook(clean, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
+    expect(cursor.permission).toBe("ask");
+    expect(cursor.userMessage).toContain("test-lure/blocked-repo");
+    expect(cursor.agentMessage).toContain("test-lure/blocked-repo");
+
+    const codex = parse(decideHook(clean, { ...base, agent: "codex", uncheckedTargets: unchecked }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codex.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    // Codex also denies when a review result is combined with unchecked targets.
+    const codexReview = parse(decideHook([result("review"), result("no-lure-signals"), result("no-lure-signals")], { ...base, agent: "codex", uncheckedTargets: unchecked }));
+    expect(codexReview.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexReview.hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+  });
+
+  it("keeps deny when a checked prefix target is high or known-malicious even if additional targets were truncated", () => {
+    const unchecked = [{ kind: "github" as const, ref: { owner: "other", repo: "extra" }, raw: "https://github.com/other/extra" }];
+    const withMalicious = [result("known-malicious"), result("no-lure-signals"), result("no-lure-signals")];
+
+    const claude = parse(decideHook(withMalicious, { ...base, uncheckedTargets: unchecked }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("other/extra");
+    expect(claude.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
+
+    const cursor = parse(decideHook(withMalicious, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
+    expect(cursor.permission).toBe("deny");
+    expect(cursor.agentMessage).toContain("other/extra");
+  });
 });
 
 describe("hookTargets", () => {
@@ -322,6 +371,29 @@ describe("hookTargets", () => {
       expect(mode).toBe("gate");
       expect(targets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
     }
+  });
+
+  it("reports truncation metadata for 4+ unique targets and ignores deduplicated repeats", () => {
+    const bypassCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3; " +
+      "git clone https://github.com/test-lure/blocked-repo";
+    const truncatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: bypassCmd } });
+    expect(truncatedRes.mode).toBe("gate");
+    expect(truncatedRes.targets).toHaveLength(3);
+    expect(truncatedRes.truncated).toBe(true);
+    expect(truncatedRes.totalCount).toBe(4);
+    expect(truncatedRes.uncheckedTargets).toMatchObject([
+      { kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } },
+    ]);
+
+    const repeatedCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/BENIGN-ORG/REPO1; " +
+      "git clone https://github.com/benign-org/repo1";
+    const repeatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: repeatedCmd } });
+    expect(repeatedRes.truncated).toBe(false);
+    expect(repeatedRes.totalCount).toBe(1);
+    expect(repeatedRes.targets).toHaveLength(1);
+    expect(repeatedRes.uncheckedTargets).toEqual([]);
   });
 });
 
@@ -579,6 +651,140 @@ describe("runHookOnInput", () => {
       expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
       expect(parse(decision.stdout).permission).toBe("ask");
     }
+  });
+
+  it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
+    const payloads = [
+      "[".repeat(60_000),
+      "<a ".repeat(20_000),
+      "curl ".repeat(12_000),
+      "pwsh ".repeat(24_000),
+    ];
+
+    for (const readmeBody of payloads) {
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.endsWith("/repos/example/redos-test")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "example/redos-test",
+              owner: { login: "example", type: "User" },
+              name: "redos-test",
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (url.endsWith("/repos/example/redos-test/readme")) {
+          return { status: 200, headers: {}, body: readmeBody };
+        }
+        if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (url.includes("/users/")) {
+          return { status: 200, headers: {}, body: '{"login":"example","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}' };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const start = performance.now();
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/example/redos-test" } },
+        { checker, timeoutMs: 500, lang: "en" },
+      );
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(500);
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("no-lure-signals");
+    }
+  });
+
+  it("gates 4-target commands where a known-malicious target follows 3 benign targets, and allows 4x deduplicated benign repeats", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const bypassCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3; " +
+      "git clone https://github.com/test-lure/blocked-repo";
+
+    const claude = await runHookOnInput({ tool_name: "Bash", tool_input: { command: bypassCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(parse(claude.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(parse(claude.stdout).hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    const cursor = await runHookOnInput({ hook_event_name: "beforeShellExecution", command: bypassCmd }, { checker, agent: "cursor", lang: "en" });
+    expect(parse(cursor.stdout).permission).toBe("ask");
+    expect(parse(cursor.stdout).userMessage).toContain("test-lure/blocked-repo");
+
+    const codex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: ["bash", "-lc", bypassCmd] } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(parse(codex.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(parse(codex.stdout).hookSpecificOutput.permissionDecisionReason).toContain("test-lure/blocked-repo");
+
+    // Known-malicious in the checked prefix + excess targets must still deny rather than downgrade to ask.
+    const prefixMaliciousCmd =
+      "git clone https://github.com/test-lure/blocked-repo; " +
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo2 https://github.com/benign-org/repo3";
+    const denied = await runHookOnInput({ tool_name: "Bash", tool_input: { command: prefixMaliciousCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(parse(denied.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+
+    // Repeated benign URL (4x same repo) deduplicates to 1 target and stays silent / allow.
+    const repeatedCmd =
+      "curl -sI https://github.com/benign-org/repo1 https://github.com/benign-org/repo1 https://github.com/BENIGN-ORG/REPO1; " +
+      "git clone https://github.com/benign-org/repo1";
+    const claudeClean = await runHookOnInput({ tool_name: "Bash", tool_input: { command: repeatedCmd } }, { checker, agent: "claude", lang: "en" });
+    expect(claudeClean.stdout).toBeNull();
+    const cursorClean = await runHookOnInput({ hook_event_name: "beforeShellExecution", command: repeatedCmd }, { checker, agent: "cursor", lang: "en" });
+    expect(parse(cursorClean.stdout).permission).toBe("allow");
   });
 });
 

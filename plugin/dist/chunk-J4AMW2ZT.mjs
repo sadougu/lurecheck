@@ -38,6 +38,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsS
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 var RateLimitError = class extends Error {
   constructor(message = "GitHub API rate limit reached") {
     super(message);
@@ -110,14 +111,64 @@ function combinedSignal(timeoutMs, signal) {
   }
   return ac.signal;
 }
-var fetchTransport = async (url, headers, signal) => {
+async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false) {
+  if (maxBytes <= 0) {
+    await res.body?.cancel().catch(() => {
+    });
+    return "";
+  }
+  if (!res.body) {
+    const text = await res.text();
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    if (truncated) {
+      await reader.cancel().catch(() => {
+      });
+    }
+    reader.releaseLock();
+  }
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+var fetchTransport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
   const out = {};
   for (const k of KEPT_HEADERS) {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  return { status: res.status, headers: out, body: await res.text() };
+  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
+  return { status: res.status, headers: out, body };
 };
 function defaultCacheDir(env = process.env) {
   if (env.LURECHECK_CACHE_DIR) return env.LURECHECK_CACHE_DIR;
@@ -176,7 +227,7 @@ var Http = class {
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
     const maxStaleMs = opts?.maxStaleMs ?? this.maxStaleMs;
-    const staleEligible = ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
+    const staleEligible = opts?.staleIfError ? ttlMs > 0 && cached !== null && cached.status === 200 && (opts.maxStaleMs === void 0 || opts.maxStaleMs > 0 && now - cached.fetchedAt <= opts.maxStaleMs) : ttlMs > 0 && cached !== null && maxStaleMs > 0 && now - cached.fetchedAt <= maxStaleMs;
     if (opts?.beforeNetwork) {
       try {
         await opts.beforeNetwork();
@@ -191,7 +242,12 @@ var Http = class {
     if (cached?.headers.etag) reqHeaders["If-None-Match"] = cached.headers.etag;
     let res;
     try {
-      res = await this.transport(url, reqHeaders, signal);
+      res = await this.transport(
+        url,
+        reqHeaders,
+        signal,
+        opts?.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : void 0
+      );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -203,7 +259,7 @@ var Http = class {
       this.writeCache({ ...cached, fetchedAt: refreshedAt }, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
-    if (staleEligible && cached && isStaleFallbackStatus(res)) {
+    if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
@@ -612,7 +668,7 @@ var GitHubClient = class _GitHubClient {
    * GET an api.github.com path. Checks fresh disk cache before quota/budget gates.
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
-  async get(path, accept = "application/vnd.github+json", allowRetry = true) {
+  async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
     const token = this.activeToken();
@@ -622,6 +678,7 @@ var GitHubClient = class _GitHubClient {
       API_TTL_MS,
       this.signal,
       {
+        ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
             const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
@@ -649,7 +706,7 @@ var GitHubClient = class _GitHubClient {
     if (response.status === 401) {
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
-        return this.get(path, accept, false);
+        return this.get(path, accept, false, maxBodyBytes);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
@@ -661,7 +718,7 @@ var GitHubClient = class _GitHubClient {
           if (resetMs > 0 && resetMs < 7e4) {
             await sleep(resetMs + 1500, this.signal);
             this.state.limited.delete(resource);
-            return this.get(path, accept, false);
+            return this.get(path, accept, false, maxBodyBytes);
           }
         }
         throw new RateLimitError();
@@ -684,8 +741,8 @@ var GitHubClient = class _GitHubClient {
     if (!res) return null;
     return JSON.parse(res.body);
   }
-  async text(path, accept) {
-    const res = await this.get(path, accept);
+  async text(path, accept, maxBodyBytes) {
+    const res = await this.get(path, accept, true, maxBodyBytes);
     return res ? res.body : null;
   }
 };
@@ -700,10 +757,13 @@ var IOC_SOURCES = [
   }
 ];
 var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
+var LOCAL_SOURCE = "local";
 var IocStore = class _IocStore {
   entries = /* @__PURE__ */ new Map();
   loaded = [];
+  stale = [];
   failed = [];
+  staleFetchedAt = null;
   /** Builds a store from known `owner/repo` strings (tests, local lists). */
   static fromList(list, sourceId = "local") {
     const store = new _IocStore();
@@ -711,17 +771,30 @@ var IocStore = class _IocStore {
     store.loaded.push(sourceId);
     return store;
   }
-  /** Loads every public source (cached for 24h) plus an optional local file. */
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
     const store = new _IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
     await Promise.all(
       sources.map(async (src) => {
         try {
-          const { response } = await http.get(src.url, { Accept: "text/plain" }, IOC_TTL_MS, opts.signal);
+          const { response, stale, fetchedAt } = await http.get(
+            src.url,
+            { Accept: "text/plain" },
+            IOC_TTL_MS,
+            opts.signal,
+            { staleIfError: true }
+          );
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
-          store.loaded.push(src.id);
+          if (stale) {
+            store.stale.push(src.id);
+            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
+              store.staleFetchedAt = fetchedAt;
+            }
+          } else {
+            store.loaded.push(src.id);
+          }
         } catch {
           store.failed.push(src.id);
         }
@@ -731,9 +804,9 @@ var IocStore = class _IocStore {
     if (local) {
       try {
         store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
-        store.loaded.push("local");
+        store.loaded.push(LOCAL_SOURCE);
       } catch {
-        store.failed.push("local");
+        store.failed.push(LOCAL_SOURCE);
       }
     }
     return store;
@@ -748,6 +821,14 @@ var IocStore = class _IocStore {
       const ref = githubRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
+  }
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic() {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry() {
+    return this.missingPublic || this.stale.length > 0;
   }
   get size() {
     return this.entries.size;
@@ -796,6 +877,8 @@ function coverageOf(data) {
     ...data.resetAt ? { resetAt: data.resetAt } : {},
     ...data.stale ? { stale: true } : {},
     ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
+    ...data.iocStale ? { iocStale: true } : {},
+    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
     ...data.tokenInvalid ? { tokenInvalid: true } : {}
   };
 }
@@ -917,6 +1000,7 @@ async function lookupNpm(http, name, signal, onStale) {
 }
 
 // src/collect.ts
+var MAX_README_BYTES = 512 * 1024;
 function parseMeta(j) {
   return {
     fullName: j.full_name,
@@ -1051,7 +1135,27 @@ async function collectRepo(ref, deps) {
   const failures = [];
   let extraStale = false;
   let extraStaleFetchedAt = null;
+  const iocDisabled = deps.iocDisabled ?? deps.ioc === null;
   const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+  const applyIoc = (store, ...refs) => {
+    data.ioc = null;
+    for (const r of refs) {
+      const hit = store?.lookup(r);
+      if (hit) {
+        data.ioc = hit;
+        break;
+      }
+    }
+    if (iocDisabled) return;
+    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
+      data.missing.push("ioc");
+    } else if (store.stale.length > 0) {
+      data.iocStale = true;
+      if (store.staleFetchedAt) {
+        data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
+      }
+    }
+  };
   const recordExtraStale = (fetchedAt) => {
     extraStale = true;
     if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
@@ -1088,12 +1192,12 @@ async function collectRepo(ref, deps) {
     metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
   } catch (err) {
     note("meta", err);
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   if (!metaJson) {
     data.notFound = true;
-    data.ioc = (await iocPromise)?.lookup(ref) ?? null;
+    applyIoc(await iocPromise, ref);
     return finalize();
   }
   const meta = parseMeta(metaJson);
@@ -1114,10 +1218,11 @@ async function collectRepo(ref, deps) {
   };
   const parallelTasks = [
     iocPromise.then((store) => {
-      data.ioc = store?.lookup(ref) ?? store?.lookup(canonicalRef) ?? null;
+      applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
-      data.readme = await gh.text(`${base}/readme`, "application/vnd.github.raw") ?? "";
+      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
       const list = await gh.json(`${base}/commits?per_page=100`);
@@ -1175,11 +1280,72 @@ var NON_RESOURCE_FILEHOST_PATH = /^\/(index\.html?|home|about|pricing|plans?|pro
 var DRIVE_NON_RESOURCE_PATH = /^\/drive(?:\/u\/\d+)?(?:\/my-drive)?\/?$/i;
 var MEGA_NON_RESOURCE_PATH = /^\/download\/?$/i;
 var URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
-var REL_MD_LINK_RE = /(?<!!)\[(?:[^\[\]\n]|\[[^\]\n]*\])*\]\(\s*([^)\s"']+)(?:\s+["'][^"'\n]*["'])?\s*\)/g;
-var REL_HTML_LINK_RE = /<a\b[^>]*\bhref\s*=\s*["']([^"'\s]+)["']/gi;
 var REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
+function trimTrailing(s, chars) {
+  let end = s.length;
+  while (end > 0 && chars.includes(s[end - 1])) end--;
+  return s.slice(0, end);
+}
+var URL_TRAILING_PUNCTUATION = ".,;:!?*_`";
+function forwardFinder(s, re) {
+  let at = -1;
+  return (from) => {
+    if (at < from) {
+      re.lastIndex = from;
+      at = re.exec(s)?.index ?? s.length;
+    }
+    return at;
+  };
+}
+function markdownLinks(markdown) {
+  const out = [];
+  const hrefStop = forwardFinder(markdown, /[)\s"']/g);
+  const afterLeading = forwardFinder(markdown, /\S/g);
+  const afterHref = forwardFinder(markdown, /\S/g);
+  const titleStop = forwardFinder(markdown, /["'\n]/g);
+  const afterTitle = forwardFinder(markdown, /\S/g);
+  const bracket = /[[\]\n]/g;
+  let open = [];
+  for (let m = bracket.exec(markdown); m; m = bracket.exec(markdown)) {
+    if (m[0] === "\n") open = [];
+    if (m[0] === "[") open.push(m.index);
+    if (m[0] !== "]") continue;
+    const start = open.pop();
+    if (start === void 0 || markdown[start - 1] === "!" || markdown[m.index + 1] !== "(") continue;
+    const hrefStart = afterLeading(m.index + 2);
+    const hrefEnd = hrefStop(hrefStart);
+    if (hrefEnd === hrefStart) continue;
+    let end = afterHref(hrefEnd);
+    if (end > hrefEnd && (markdown[end] === '"' || markdown[end] === "'")) {
+      const quote = titleStop(end + 1);
+      if (quote >= markdown.length || markdown[quote] === "\n") continue;
+      end = afterTitle(quote + 1);
+    }
+    if (markdown[end] !== ")") continue;
+    out.push({ start, end: end + 1, href: markdown.slice(hrefStart, hrefEnd) });
+    bracket.lastIndex = end + 1;
+  }
+  return out;
+}
+function htmlLinks(markdown) {
+  const out = [];
+  const tag = /<a\b/gi;
+  const attr = /\bhref(?=(\s*=\s*["']([^"'\s]+)["']))/gi;
+  let m = attr.exec(markdown);
+  for (let open = tag.exec(markdown); open; open = tag.exec(markdown)) {
+    const gt = markdown.indexOf(">", open.index);
+    const tagEnd = gt === -1 ? markdown.length : gt;
+    let last = null;
+    for (; m && m.index < tagEnd; m = attr.exec(markdown)) {
+      if (m.index > open.index) last = { start: open.index, end: m.index + m[0].length + m[1].length, href: m[2] };
+    }
+    if (last) out.push(last);
+    tag.lastIndex = last ? Math.max(last.end, open.index + 2) : tagEnd;
+  }
+  return out;
+}
 function hasFilehostResource(u, host, path, opts) {
-  const trimmedPath = path.replace(/\/+$/, "");
+  const trimmedPath = trimTrailing(path, "/");
   const hasPath = trimmedPath.length > 0;
   const hasQuery = u.search.length > 1;
   const hasPayloadHash = u.hash.length > 2 && /^#[!F]/i.test(u.hash);
@@ -1271,7 +1437,7 @@ function otherRepoOf(rawUrl, selfKeys) {
   return selfKeys.has(key) ? void 0 : key;
 }
 function resolveRelativeHref(href, ref, requirePathChar = false) {
-  const clean = href.trim().replace(/[.,;:!?*_`]+$/, "");
+  const clean = trimTrailing(href.trim(), URL_TRAILING_PUNCTUATION);
   if (!clean || /^(https?:|mailto:|javascript:|tel:|data:|#)/i.test(clean)) return null;
   if (/[{}$,;<>\\]/.test(clean)) return null;
   if (clean.startsWith("//")) return `https:${clean}`;
@@ -1292,24 +1458,15 @@ function extractLinks(markdown, ref, aliases = []) {
     const cleanUrl = sanitizeInlineText(url, Infinity);
     found.push({ index, link: { url: cleanUrl, context, ...classified, ...otherRepo ? { otherRepo } : {} } });
   };
-  for (const m of markdown.matchAll(URL_RE)) {
-    const url = m[0].replace(/[.,;:!?*_`]+$/, "");
-    push(m.index ?? 0, url);
-  }
-  for (const [re, requirePathChar] of [
-    [REL_MD_LINK_RE, false],
-    [REL_HTML_LINK_RE, false],
-    [REL_REF_DEF_RE, true]
-  ]) {
-    for (const m of markdown.matchAll(re)) {
-      const href = m[1];
-      if (!href) continue;
-      const resolved = resolveRelativeHref(href, ref, requirePathChar);
-      if (!resolved) continue;
-      const start = m.index ?? 0;
-      const ctxEnd = start + m[0].length;
-      push(start, resolved, ctxEnd);
-    }
+  const pushRelative = ({ start, end, href }, requirePathChar = false) => {
+    const resolved = resolveRelativeHref(href, ref, requirePathChar);
+    if (resolved) push(start, resolved, end);
+  };
+  for (const m of markdown.matchAll(URL_RE)) push(m.index, trimTrailing(m[0], URL_TRAILING_PUNCTUATION));
+  for (const link of markdownLinks(markdown)) pushRelative(link);
+  for (const link of htmlLinks(markdown)) pushRelative(link);
+  for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
+    pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1] }, true);
   }
   found.sort((a, b) => a.index - b.index);
   return found.map((f) => f.link);
@@ -1357,26 +1514,39 @@ var RUN_ANYWAY_PATTERNS = [
 function runAnywayHits(markdown) {
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
+function downloadsBase64IntoShell(markdown) {
+  const tokens = /\b(?:curl|wget)\b|\n|\|(?=(\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b)?)/gi;
+  let downloading = false;
+  for (const m of markdown.matchAll(tokens)) {
+    if (m[0] === "|" && m[1] && downloading) return true;
+    downloading = m[0] !== "|" && m[0] !== "\n";
+  }
+  return false;
+}
+function runsEncodedPowershell(markdown) {
+  const tokens = /\b(?:powershell(?:\.exe)?|pwsh)\b|\s(?=(-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20})?)/gi;
+  let powershell = false;
+  for (const m of markdown.matchAll(tokens)) {
+    if (/\S/.test(m[0])) powershell = true;
+    else if (m[1] && powershell) return true;
+    else if (m[0] === "\n") powershell = false;
+  }
+  return false;
+}
 var OBFUSCATED_INSTALL_PATTERNS = [
   {
     id: "base64-pipe-shell",
-    re: /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
+    test: (md) => /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(md)
   },
   {
     id: "base64-herestring-shell",
-    re: /base64\s+(?:-d|-D|--decode)\s*<<<\s*["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*(?:ba|z|da|k|a)?sh\b/i
+    test: (md) => /base64\s+(?:-d|--decode)\s*<<<\s*["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(md)
   },
-  {
-    id: "download-base64-shell",
-    re: /\b(?:curl|wget)\b[^\n|]*\|\s*base64\s+(?:-d|-D|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i
-  },
-  {
-    id: "powershell-encoded",
-    re: /\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20,}["']?/i
-  }
+  { id: "download-base64-shell", test: downloadsBase64IntoShell },
+  { id: "powershell-encoded", test: runsEncodedPowershell }
 ];
 function obfuscatedInstallHits(markdown) {
-  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
+  return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.test(markdown)).map((p) => p.id);
 }
 var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
 function fakeMetricBadges(markdown) {
@@ -2119,35 +2289,66 @@ function checkerOptionsFromEnv(env = process.env) {
 }
 var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
 var IOC_RETRY_MS = 60 * 1e3;
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      resolve(null);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(null);
+      }
+    );
+  });
+}
 var Checker = class {
   gh;
   iocPromise;
   iocLoadedAt = 0;
-  iocFailedOnly = false;
+  iocNeedsRetry = false;
   fixedIoc;
+  iocDisabled;
+  /** Shared loads outlive any single caller; only `dispose` cancels them. */
+  iocAbort = new AbortController();
   opts;
   constructor(opts = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
     this.fixedIoc = opts.ioc !== void 0;
+    this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
+    if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
-    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocFailedOnly && age > IOC_RETRY_MS);
+    const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
       this.iocLoadedAt = Date.now();
-      this.iocFailedOnly = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal }).then((store) => {
-        this.iocFailedOnly = store.loaded.length === 0 && store.failed.length > 0;
+      this.iocNeedsRetry = false;
+      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
         return store;
       }).catch(() => {
-        this.iocFailedOnly = true;
+        this.iocNeedsRetry = true;
+        this.iocLoadedAt = Date.now();
         return null;
       });
     }
-    return this.iocPromise;
+    return raceWithSignal(this.iocPromise, signal);
+  }
+  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  dispose() {
+    this.iocAbort.abort();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
@@ -2225,6 +2426,7 @@ var Checker = class {
     const data = await collectRepo(ref, {
       gh,
       ioc: iocPromise,
+      iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now()
     });

@@ -216,6 +216,44 @@ describe("formatResult diagnostics and bilingual hints", () => {
     expect(oneLine).not.toContain("\n");
     expect(oneLine).not.toContain("\u202e");
   });
+
+  it("renders missing: ioc and stale IOC notices with update-ioc hint in both English and Chinese", () => {
+    const missingIoc: CheckResult = {
+      ...baseResult,
+      verdict: "no-lure-signals",
+      failureReason: undefined,
+      resetAt: undefined,
+      coverage: { complete: false, missing: ["ioc"], reason: "fetch-errors" },
+    };
+    const enMissing = formatResult(missingIoc, "en");
+    expect(enMissing).toContain("missing: ioc");
+    expect(enMissing).toContain("lurecheck update-ioc");
+    const zhMissing = formatResult(missingIoc, "zh");
+    expect(zhMissing).toContain("缺少：ioc");
+    expect(zhMissing).toContain("lurecheck update-ioc");
+
+    const staleIoc: CheckResult = {
+      ...baseResult,
+      verdict: "no-lure-signals",
+      failureReason: undefined,
+      resetAt: undefined,
+      coverage: {
+        complete: true,
+        missing: [],
+        iocStale: true,
+        iocStaleFetchedAt: "2026-12-20T00:00:00.000Z",
+      },
+    };
+    const enStale = formatResult(staleIoc, "en");
+    expect(enStale).toContain("IOC list is stale");
+    expect(enStale).toContain("2026-12-20T00:00:00.000Z");
+    expect(enStale).toContain("lurecheck update-ioc");
+    const zhStale = formatResult(staleIoc, "zh");
+    expect(zhStale).toContain("IOC");
+    expect(zhStale).toContain("已过期");
+    expect(zhStale).toContain("2026-12-20T00:00:00.000Z");
+    expect(zhStale).toContain("lurecheck update-ioc");
+  });
 });
 
 describe("Checker end-to-end cache-first fallback and diagnostics", () => {
