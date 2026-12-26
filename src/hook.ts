@@ -1,7 +1,7 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
-import { VERDICT_RANK } from "./score.js";
+import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
 import { githubWebUrlRef, parseTarget, refKey } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
@@ -342,6 +342,7 @@ export async function runHookOnInput(
       ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
       verdict: "incomplete",
       score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
       evidence: [],
       trust: [],
       coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },

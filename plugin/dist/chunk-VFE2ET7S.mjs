@@ -971,6 +971,176 @@ var GitHubClient = class _GitHubClient {
   }
 };
 
+// src/i18n.ts
+var SUPPORTED_LANGS = ["en", "zh"];
+function parseLang(raw) {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "en" || v.startsWith("en-") || v.startsWith("en_")) return "en";
+  if (v === "zh" || v.startsWith("zh-") || v.startsWith("zh_")) return "zh";
+  return null;
+}
+var COLLECTOR_LABELS = {
+  meta: { en: "repository metadata", zh: "\u4ED3\u5E93\u5143\u6570\u636E" },
+  readme: { en: "README", zh: "README \u6587\u6863" },
+  commits: { en: "commit history", zh: "\u63D0\u4EA4\u5386\u53F2" },
+  tree: { en: "file tree", zh: "\u6587\u4EF6\u76EE\u5F55\u6811" },
+  releases: { en: "releases", zh: "\u53D1\u5E03\u7248\u672C" },
+  starHistory: { en: "star history", zh: "\u661F\u6807\u5386\u53F2" },
+  owner: { en: "owner profile", zh: "\u4F5C\u8005\u8D44\u6599" },
+  impersonation: { en: "impersonation check", zh: "\u4EFF\u5192\u68C0\u6D4B" },
+  mcpRegistry: { en: "MCP Registry", zh: "\u5B98\u65B9 MCP Registry" },
+  npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
+  pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
+  repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
+  timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
+};
+function formatCollectorName(key, lang) {
+  return COLLECTOR_LABELS[key]?.[lang] ?? key;
+}
+var OBFUSCATED_INSTALL_LABELS = {
+  "base64-pipe-shell": {
+    en: "a base64-encoded command piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u901A\u8FC7\u7BA1\u9053\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "base64-herestring-shell": {
+    en: "a base64-encoded here-string piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u7684 here-string \u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "download-base64-shell": {
+    en: "a downloaded base64 payload piped into a shell",
+    zh: "\u4E0B\u8F7D base64 \u7F16\u7801\u5185\u5BB9\u5E76\u89E3\u7801\u540E\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "powershell-encoded": {
+    en: "an encoded PowerShell command",
+    zh: "\u7ECF\u8FC7\u7F16\u7801\u7684 PowerShell \u547D\u4EE4"
+  }
+};
+var RUN_ANYWAY_LABELS = {
+  "run-anyway": {
+    en: 'clicking "More info" / "Run anyway"',
+    zh: '\u70B9\u51FB"\u66F4\u591A\u4FE1\u606F"/"\u4ECD\u8981\u8FD0\u884C"'
+  },
+  smartscreen: {
+    en: "ignoring Windows SmartScreen warnings",
+    zh: "\u5FFD\u7565 Windows SmartScreen \u5B89\u5168\u63D0\u793A"
+  },
+  "disable-av": {
+    en: "disabling antivirus or firewall protection",
+    zh: "\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u9632\u706B\u5899"
+  },
+  "av-exclusion": {
+    en: "adding an antivirus exclusion or allowlist entry",
+    zh: "\u5C06\u6587\u4EF6\u6216\u76EE\u5F55\u52A0\u5165\u6740\u6BD2\u8F6F\u4EF6\u767D\u540D\u5355/\u6392\u9664\u9879"
+  },
+  "no-tech-skill": {
+    en: 'claiming "no technical knowledge needed"',
+    zh: '\u5BA3\u79F0"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"'
+  },
+  "archive-password": {
+    en: "providing a password to unlock a downloaded archive",
+    zh: "\u63D0\u4F9B\u5BC6\u7801\u6765\u89E3\u538B\u4E0B\u8F7D\u7684\u538B\u7F29\u5305"
+  },
+  "double-click-exe": {
+    en: "double-clicking a downloaded executable or script",
+    zh: "\u53CC\u51FB\u8FD0\u884C\u4E0B\u8F7D\u7684\u53EF\u6267\u884C\u6587\u4EF6\u6216\u811A\u672C"
+  }
+};
+function formatPatternList(ids, labels, lang) {
+  const sep = lang === "zh" ? "\u3001" : ", ";
+  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
+}
+function localizedInvalidTargetError(raw) {
+  return {
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+  };
+}
+function localizedLookupError(ecosystem, name, reason, status) {
+  switch (reason) {
+    case "timeout":
+      return {
+        en: `Timed out while looking up ${ecosystem} package "${name}". Check your network connection and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u8D85\u65F6\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002`
+      };
+    case "server-error":
+      return {
+        en: `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\uFF0C${ecosystem} \u670D\u52A1\u5668\u8FD4\u56DE\u4E86 HTTP ${status ?? "5xx"} \u9519\u8BEF\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    case "rate-limit":
+      return {
+        en: `${ecosystem} registry rate-limited the lookup for "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u89E6\u53D1\u4E86\u9650\u6D41\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    default:
+      return {
+        en: `Network error while looking up ${ecosystem} package "${name}". Check your internet connection or proxy settings and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u53D1\u751F\u7F51\u7EDC\u9519\u8BEF\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002`
+      };
+  }
+}
+function localizedPackageNotFound(ecosystem) {
+  return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
+}
+function localizedPackageWithoutRepo(ecosystem) {
+  return {
+    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
+    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
+function localizeCheckError(r, lang) {
+  return r.errorLocalized?.[lang] ?? r.error;
+}
+function cliHelpText(version, lang) {
+  if (lang === "zh") {
+    return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
+
+\u7528\u6CD5
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
+  lurecheck hook                        Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
+  lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
+  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+
+\u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
+GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
+  }
+  return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
+
+Usage
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck hook                        agent hook: reads the hook JSON on stdin
+  lurecheck mcp                         run the MCP server (stdio)
+  lurecheck update-ioc                  refresh the public malicious-repo lists
+
+Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
+GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function cliUnknownOptionsError(command, unknown, lang) {
+  return lang === "zh" ? `lurecheck ${command}: \u672A\u77E5\u9009\u9879\uFF1A${unknown.join(", ")}` : `lurecheck ${command}: unknown option(s): ${unknown.join(", ")}`;
+}
+function cliMissingTargetError(lang) {
+  return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliInvalidScopeError(value, lang) {
+  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliLangError(command, value, lang) {
+  if (value === null) {
+    return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+  }
+  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+
 // src/sources/ioc.ts
 import { readFileSync } from "fs";
 var IOC_SOURCES = [
@@ -1070,6 +1240,33 @@ var IocStore = class _IocStore {
 // src/score.ts
 var HIGH_THRESHOLD = 60;
 var REVIEW_THRESHOLD = 30;
+function emptyScoreBreakdown() {
+  return {
+    riskTotal: 0,
+    trustOffset: 0,
+    appliedTrustOffset: 0,
+    critical: false,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
+function hasUnverifiedPackageLink(evidence) {
+  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+}
+function deriveScoreBreakdown(r) {
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
+  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
+  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
+  const critical = r.evidence.some((e) => e.severity === "critical");
+  return {
+    riskTotal,
+    trustOffset,
+    appliedTrustOffset,
+    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
+    critical,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
 var ESSENTIAL = ["meta", "readme", "commits", "tree"];
 var REASON_PRIORITY = [
   "rate-limit",
@@ -1114,22 +1311,17 @@ function decide(data, evidence) {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
-  const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const unverifiedPackageLink = risk.some(
-    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH"
-  );
-  const trustScore = unverifiedPackageLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
-  const critical = risk.some((e) => e.severity === "critical");
-  const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
   let verdict;
   if (data.ioc) verdict = "known-malicious";
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
   else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
-  return { verdict, score, risk, trust, coverage };
+  return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 var EXIT_CODES = {
   "no-lure-signals": 0,
@@ -1992,8 +2184,8 @@ var obfuscatedInstall = (ctx) => {
       zh: "README \u5F15\u5BFC\u4F60\u6267\u884C\u7ECF\u8FC7\u6DF7\u6DC6\u7684\u547D\u4EE4"
     },
     {
-      en: `Found ${hits.join(", ")} (base64 piped into a shell or encoded PowerShell). Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `\u68C0\u6D4B\u5230 ${hits.join(", ")}\uFF08\u5C06 base64 \u89E3\u7801\u540E\u76F4\u63A5\u7BA1\u9053\u7ED9 shell \u6267\u884C\uFF0C\u6216\u7F16\u7801\u540E\u7684 PowerShell \u547D\u4EE4\uFF09\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
+      zh: `\u68C0\u6D4B\u5230${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
     },
     { hits }
   );
@@ -2085,8 +2277,8 @@ var lureStyleArchiveName = (ctx) => {
     20,
     { en: "Committed archive is named like known malware packages", zh: "\u4ED3\u5E93\u91CC\u7684\u538B\u7F29\u5305\u547D\u540D\u65B9\u5F0F\u548C\u5DF2\u77E5\u6076\u610F\u5305\u4E00\u81F4" },
     {
-      en: `${short(files.map((f) => f.path))}. FakeGit payloads use "<name>_<version>.zip" with a two-part or alpha/beta version.`,
-      zh: `${short(files.map((f) => f.path))}\u3002FakeGit \u7684\u8F7D\u8377\u90FD\u7528"<\u540D\u79F0>_<\u7248\u672C>.zip"\u547D\u540D\uFF0C\u7248\u672C\u53F7\u662F\u4E24\u6BB5\u5F0F\u6216\u5E26 alpha/beta\u3002`
+      en: `${short(files.map((f) => f.path))}. Known lure campaigns commonly package payloads as "<name>_<version>.zip" with a two-part or alpha/beta version.`,
+      zh: `${short(files.map((f) => f.path))}\u3002\u5E38\u89C1\u7684\u6076\u610F\u8BF1\u9975\u4ED3\u5E93\u901A\u5E38\u4F1A\u628A\u8F7D\u8377\u547D\u540D\u4E3A"<\u540D\u79F0>_<\u7248\u672C>.zip"\uFF08\u4F7F\u7528\u4E24\u6BB5\u5F0F\u6216\u5E26 alpha/beta \u7684\u7248\u672C\u53F7\uFF09\u3002`
     },
     { files: files.slice(0, 5).map((f) => f.path) }
   );
@@ -2354,8 +2546,8 @@ var runAnyway = (ctx) => {
     Math.min(25, hits.length * 12),
     { en: "README coaches you past security warnings", zh: "README \u6559\u4F60\u7ED5\u8FC7\u5B89\u5168\u8B66\u544A" },
     {
-      en: `Found: ${hits.join(", ")}. Legitimate projects rarely tell users to ignore SmartScreen, disable antivirus or skip technical checks.`,
-      zh: `\u547D\u4E2D\uFF1A${hits.join(", ")}\u3002\u6B63\u89C4\u9879\u76EE\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565 SmartScreen\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8005"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"\u3002`
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `\u53D1\u73B0\u4EE5\u4E0B\u5F15\u5BFC\uFF1A${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565\u7CFB\u7EDF\u5B89\u5168\u8B66\u544A\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8DF3\u8FC7\u68C0\u67E5\u3002`
     },
     { hits }
   );
@@ -2458,8 +2650,8 @@ var generatedUsername = ({ meta }) => {
     8,
     { en: "Username looks machine-generated", zh: "\u7528\u6237\u540D\u50CF\u662F\u6279\u91CF\u751F\u6210\u7684" },
     {
-      en: `"${ownerDisplay}" follows the words-plus-three-digits pattern seen across thousands of FakeGit accounts.`,
-      zh: `"${ownerDisplay}"\u7B26\u5408"\u62FC\u63A5\u5355\u8BCD + \u4E09\u4F4D\u6570\u5B57"\u7684\u6A21\u5F0F\uFF0CFakeGit \u7684\u6570\u5343\u4E2A\u5047\u8D26\u53F7\u90FD\u662F\u8FD9\u6837\u3002`
+      en: `"${ownerDisplay}" follows the concatenated-words-plus-three-digits pattern commonly seen across bulk-created lure accounts.`,
+      zh: `"${ownerDisplay}"\u7B26\u5408"\u62FC\u63A5\u5355\u8BCD + \u4E09\u4F4D\u6570\u5B57"\u7684\u547D\u540D\u6A21\u5F0F\uFF0C\u5E38\u89C1\u4E8E\u6279\u91CF\u6CE8\u518C\u7684\u4EFF\u5192\u8BF1\u9975\u8D26\u53F7\u3002`
     }
   );
 };
@@ -2596,18 +2788,6 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 }
 
 // src/check.ts
-function formatRegistryError(ecosystem, pkgName, reason, status) {
-  switch (reason) {
-    case "timeout":
-      return `Timed out while looking up ${ecosystem} package "${pkgName}". Check your network connection and retry.`;
-    case "server-error":
-      return `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
-    case "rate-limit":
-      return `${ecosystem} registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
-    default:
-      return `Network error while looking up ${ecosystem} package "${pkgName}". Check your internet connection or proxy settings and retry.`;
-  }
-}
 function checkerOptionsFromEnv(env = process.env) {
   const record = env.LURECHECK_RECORD_DIR || null;
   return {
@@ -2686,9 +2866,10 @@ var Checker = class {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
+    const base = { target: raw, evidence: [], trust: [], score: 0, scoreBreakdown: emptyScoreBreakdown(), apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository, npm package or PyPI package: ${raw}` };
+      const errLoc = localizedInvalidTargetError(raw);
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: errLoc.en, errorLocalized: errLoc };
     }
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
@@ -2703,6 +2884,7 @@ var Checker = class {
         }) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("npm", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -2715,11 +2897,13 @@ var Checker = class {
             reason,
             failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
           },
-          error: formatRegistryError("npm", target.name, reason, status)
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
       if (!npmInfo) {
+        const errLoc = localizedPackageNotFound("npm");
         return {
           ...base,
           repo: null,
@@ -2731,10 +2915,12 @@ var Checker = class {
             missing: [],
             ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
           },
-          error: "npm package not found"
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       if (!npmInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("npm");
         return {
           ...base,
           repo: null,
@@ -2746,7 +2932,8 @@ var Checker = class {
             missing: ["repository"],
             ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
           },
-          error: "The npm package does not name a GitHub repository, so its source cannot be checked."
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       ref = npmInfo.repository;
@@ -2757,6 +2944,7 @@ var Checker = class {
         }) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -2769,11 +2957,13 @@ var Checker = class {
             reason,
             failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
           },
-          error: formatRegistryError("PyPI", target.name, reason, status)
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
       if (!pypiInfo) {
+        const errLoc = localizedPackageNotFound("PyPI");
         return {
           ...base,
           repo: null,
@@ -2785,10 +2975,12 @@ var Checker = class {
             missing: [],
             ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
           },
-          error: "PyPI package not found"
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       if (!pypiInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("PyPI");
         return {
           ...base,
           repo: null,
@@ -2800,7 +2992,8 @@ var Checker = class {
             missing: ["repository"],
             ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
           },
-          error: "The PyPI package does not name a GitHub repository, so its source cannot be checked."
+          error: errLoc.en,
+          errorLocalized: errLoc
         };
       }
       ref = pypiInfo.repository;
@@ -2832,6 +3025,7 @@ var Checker = class {
       ...pypiInfo ? { pypiPackage: pypiInfo.name } : {},
       verdict: d.verdict,
       score: d.score,
+      scoreBreakdown: d.scoreBreakdown,
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
@@ -2863,8 +3057,18 @@ export {
   mapLimited,
   sanitizeInlineText,
   discoverToken,
+  parseLang,
+  formatCollectorName,
+  localizeCheckError,
+  cliHelpText,
+  cliUnknownOptionsError,
+  cliMissingTargetError,
+  cliInvalidScopeError,
+  cliLangError,
   IOC_SOURCES,
   IocStore,
+  emptyScoreBreakdown,
+  deriveScoreBreakdown,
   EXIT_CODES,
   VERDICT_RANK,
   checkerOptionsFromEnv,

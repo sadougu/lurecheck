@@ -513,6 +513,10 @@ describe("hardening rules & evasion fixes", () => {
     expect(res.verdict).toBe("review");
     expect(res.score).toBe(40);
 
+    // The breakdown explains why the good name of the claimed repository did not help.
+    expect(res.trust.length).toBeGreaterThan(0);
+    expect(res.scoreBreakdown).toMatchObject({ riskTotal: 40, appliedTrustOffset: 0, trustIgnoredReason: "unverified-package-repository" });
+
     // Matching repo name (including PEP 503 underscore/hyphen normalization) passes.
     const sameRepoName = data(
       {
@@ -918,5 +922,68 @@ describe("RuleContext memoization", () => {
     };
     expect(archiveCtaRule(freshDecisiveCtx)).toBeNull();
     expect(freshDecisiveCtx._readmeArchiveLure?.ruleId).toBe("README_ARCHIVE_LURE");
+  });
+});
+
+describe("score breakdown and plain-language rule copy", () => {
+  it("computes additive scoreBreakdown in decide(), including trustIgnoredReason on NPM_REPOSITORY_MISMATCH", () => {
+    const owner = { login: "verified-org", type: "Organization", createdAt: "2015-01-01T00:00:00Z", followers: 5000, publicRepos: 80, isVerified: true, blog: "https://acme.com" };
+    const mismatchData = data(
+      {
+        owner,
+        npm: { name: "spoof-pkg", repository: { owner: "verified-org", repo: "tool" }, hasProvenance: false, latest: "1.0.0" },
+        readme: "# tool\nOfficial repo.",
+      },
+      { owner: "verified-org", ownerType: "Organization", fullName: "verified-org/tool" },
+    );
+    const res = decide(mismatchData, runRules(mismatchData, NOW));
+    expect(res.verdict).toBe("review");
+    expect(res.score).toBe(40);
+    expect(res.scoreBreakdown).toEqual({
+      riskTotal: 40,
+      trustOffset: -65,
+      appliedTrustOffset: 0,
+      trustIgnoredReason: "unverified-package-repository",
+      critical: false,
+      thresholds: { review: 30, high: 60 },
+    });
+  });
+
+  it("uses plain-language descriptions instead of raw kebab-case pattern IDs or unexplained FakeGit references while preserving data.hits", () => {
+    const obfuscated = runRules(
+      data({ readme: "Run: `echo aGVsbG8gd29ybGQgMTIzNDU2Nzg5MA== | base64 -d | bash`" }),
+      NOW,
+    ).find((e) => e.ruleId === "OBFUSCATED_INSTALL_COMMAND")!;
+    expect(obfuscated).toBeTruthy();
+    expect(obfuscated.data?.hits).toEqual(["base64-pipe-shell"]);
+    expect(obfuscated.detail.en).not.toContain("base64-pipe-shell");
+    expect(obfuscated.detail.zh).not.toContain("base64-pipe-shell");
+    expect(obfuscated.detail.en).toContain("base64-encoded command piped into a shell");
+
+    const coaching = runRules(
+      data({ readme: "If Windows protected your PC appears, click More info, then Run anyway, or disable antivirus." }),
+      NOW,
+    ).find((e) => e.ruleId === "BYPASS_WARNINGS_COACHING")!;
+    expect(coaching).toBeTruthy();
+    expect(coaching.data?.hits).toEqual(expect.arrayContaining(["run-anyway", "smartscreen", "disable-av"]));
+    for (const rawId of ["run-anyway", "smartscreen", "disable-av"]) {
+      expect(coaching.detail.en).not.toContain(rawId);
+      expect(coaching.detail.zh).not.toContain(rawId);
+    }
+
+    const archiveName = runRules(
+      data({ tree: { truncated: false, files: [{ path: "dist/Software_v1.8.zip", size: 300_000 }] } }),
+      NOW,
+    ).find((e) => e.ruleId === "LURE_STYLE_ARCHIVE_NAME")!;
+    expect(archiveName).toBeTruthy();
+    expect(archiveName.detail.en).not.toContain("FakeGit");
+    expect(archiveName.detail.zh).not.toContain("FakeGit");
+
+    const genUser = runRules(data({}, { owner: "Stravinskyopticalglass907" }), NOW).find(
+      (e) => e.ruleId === "GENERATED_USERNAME",
+    )!;
+    expect(genUser).toBeTruthy();
+    expect(genUser.detail.en).not.toContain("FakeGit");
+    expect(genUser.detail.zh).not.toContain("FakeGit");
   });
 });

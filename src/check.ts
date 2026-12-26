@@ -1,25 +1,18 @@
 import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError } from "./github/http.js";
+import {
+  localizedInvalidTargetError,
+  localizedLookupError,
+  localizedPackageNotFound,
+  localizedPackageWithoutRepo,
+} from "./i18n.js";
 import { IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { runRules } from "./rules.js";
-import { decide } from "./score.js";
+import { decide, emptyScoreBreakdown } from "./score.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, FailureReason, RepoData, Target } from "./types.js";
-
-function formatRegistryError(ecosystem: "npm" | "PyPI", pkgName: string, reason: FailureReason, status?: number): string {
-  switch (reason) {
-    case "timeout":
-      return `Timed out while looking up ${ecosystem} package "${pkgName}". Check your network connection and retry.`;
-    case "server-error":
-      return `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${pkgName}". Wait a moment and retry.`;
-    case "rate-limit":
-      return `${ecosystem} registry rate-limited the lookup for "${pkgName}". Wait a moment and retry.`;
-    default:
-      return `Network error while looking up ${ecosystem} package "${pkgName}". Check your internet connection or proxy settings and retry.`;
-  }
-}
+import type { CheckResult, RepoData, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -118,9 +111,10 @@ export class Checker {
     const target = typeof input === "string" ? parseTarget(input) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
-    const base = { target: raw, evidence: [], trust: [], score: 0, apiCalls: 0, checkedAt };
+    const base = { target: raw, evidence: [], trust: [], score: 0, scoreBreakdown: emptyScoreBreakdown(), apiCalls: 0, checkedAt };
     if (!target) {
-      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: `Not a GitHub repository, npm package or PyPI package: ${raw}` };
+      const errLoc = localizedInvalidTargetError(raw);
+      return { ...base, repo: null, verdict: "error", coverage: { complete: false, missing: [] }, error: errLoc.en, errorLocalized: errLoc };
     }
 
     const iocPromise = this.ioc(opts.signal);
@@ -136,6 +130,7 @@ export class Checker {
         })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("npm", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -148,11 +143,13 @@ export class Checker {
             reason,
             failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
           },
-          error: formatRegistryError("npm", target.name, reason, status),
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
       if (!npmInfo) {
+        const errLoc = localizedPackageNotFound("npm");
         return {
           ...base,
           repo: null,
@@ -164,10 +161,12 @@ export class Checker {
             missing: [],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "npm package not found",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       if (!npmInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("npm");
         return {
           ...base,
           repo: null,
@@ -179,7 +178,8 @@ export class Checker {
             missing: ["repository"],
             ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
           },
-          error: "The npm package does not name a GitHub repository, so its source cannot be checked.",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       ref = npmInfo.repository;
@@ -190,6 +190,7 @@ export class Checker {
         })) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
+        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
         return {
           ...base,
           repo: null,
@@ -202,11 +203,13 @@ export class Checker {
             reason,
             failures: [{ collector: "pypi", reason, ...(status !== undefined ? { status } : {}) }],
           },
-          error: formatRegistryError("PyPI", target.name, reason, status),
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
       if (!pypiInfo) {
+        const errLoc = localizedPackageNotFound("PyPI");
         return {
           ...base,
           repo: null,
@@ -218,10 +221,12 @@ export class Checker {
             missing: [],
             ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
           },
-          error: "PyPI package not found",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       if (!pypiInfo.repository) {
+        const errLoc = localizedPackageWithoutRepo("PyPI");
         return {
           ...base,
           repo: null,
@@ -233,7 +238,8 @@ export class Checker {
             missing: ["repository"],
             ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
           },
-          error: "The PyPI package does not name a GitHub repository, so its source cannot be checked.",
+          error: errLoc.en,
+          errorLocalized: errLoc,
         };
       }
       ref = pypiInfo.repository;
@@ -268,6 +274,7 @@ export class Checker {
       ...(pypiInfo ? { pypiPackage: pypiInfo.name } : {}),
       verdict: d.verdict,
       score: d.score,
+      scoreBreakdown: d.scoreBreakdown,
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,

@@ -1,7 +1,38 @@
-import type { Coverage, Evidence, FailureReason, RepoData, Verdict } from "./types.js";
+import type { CheckResult, Coverage, Evidence, FailureReason, RepoData, ScoreBreakdown, Verdict } from "./types.js";
 
 export const HIGH_THRESHOLD = 60;
 export const REVIEW_THRESHOLD = 30;
+
+export function emptyScoreBreakdown(): ScoreBreakdown {
+  return {
+    riskTotal: 0,
+    trustOffset: 0,
+    appliedTrustOffset: 0,
+    critical: false,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
+  };
+}
+
+/** The package claims a repository that does not know it, so that repository's good name says nothing about the package. */
+function hasUnverifiedPackageLink(evidence: Evidence[]): boolean {
+  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+}
+
+export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">): ScoreBreakdown {
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
+  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
+  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
+  const critical = r.evidence.some((e) => e.severity === "critical");
+  return {
+    riskTotal,
+    trustOffset,
+    appliedTrustOffset,
+    ...(trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" as const } : {}),
+    critical,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
+  };
+}
 
 /** Collectors whose absence means a "no signals" result cannot be trusted. */
 const ESSENTIAL = ["meta", "readme", "commits", "tree"];
@@ -51,31 +82,27 @@ export function coverageOf(data: RepoData): Coverage {
 export function decide(
   data: RepoData,
   evidence: Evidence[],
-): { verdict: Verdict; score: number; risk: Evidence[]; trust: Evidence[]; coverage: Coverage } {
+): { verdict: Verdict; score: number; scoreBreakdown: ScoreBreakdown; risk: Evidence[]; trust: Evidence[]; coverage: Coverage } {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
 
-  const signalScore = risk.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  // If an npm or PyPI package claims an unrelated repo without verification, that repo's trust must not mask the mismatch.
-  const unverifiedPackageLink = risk.some(
-    (e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH",
-  );
-  const trustScore = unverifiedPackageLink ? 0 : trust.reduce((s, e) => s + e.weight, 0);
-  const critical = risk.some((e) => e.severity === "critical");
-  const score = critical ? 100 : Math.max(0, Math.min(99, signalScore + trustScore));
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical
+    ? 100
+    : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
 
   let verdict: Verdict;
   if (data.ioc) verdict = "known-malicious";
   // Expired cache can still prove a risk, but it cannot clear a repository: it may have changed since.
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
   else if (score >= REVIEW_THRESHOLD) verdict = "review";
   else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
-  return { verdict, score, risk, trust, coverage };
+  return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 
 export const EXIT_CODES: Record<Verdict, number> = {

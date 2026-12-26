@@ -1,13 +1,17 @@
 import {
   PYPI_NAME_RE,
+  deriveScoreBreakdown,
+  formatCollectorName,
   githubRefFromString,
   githubShortRefFromString,
+  localizeCheckError,
   normalizePypiName,
+  parseLang,
   parseTarget,
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-T2RFZKFT.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -868,7 +872,9 @@ function extractTargetsFromArgv(argv, opts = {}) {
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
-  const v = (argLang ?? env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
+  const explicit = parseLang(argLang);
+  if (explicit) return explicit;
+  const v = (env.LURECHECK_LANG ?? env.LC_ALL ?? env.LANG ?? "").toLowerCase();
   return v.startsWith("zh") ? "zh" : "en";
 }
 var VERDICT_LABEL = {
@@ -880,21 +886,64 @@ var VERDICT_LABEL = {
   "not-found": { en: "NOT FOUND", zh: "\u627E\u4E0D\u5230\u8BE5\u4ED3\u5E93\u6216\u5305" },
   error: { en: "ERROR", zh: "\u51FA\u9519" }
 };
+var BELOW_THRESHOLD_LABEL = {
+  weak: { en: "BELOW REVIEW THRESHOLD \u2014 weak signals only, listed below", zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u53EA\u6709\u8F83\u5F31\u7684\u4FE1\u53F7\uFF0C\u89C1\u4E0B\u6587" },
+  offset: {
+    en: "BELOW REVIEW THRESHOLD \u2014 risk signals offset by trust signals, both listed below",
+    zh: "\u672A\u8FBE\u5230\u6838\u5B9E\u6807\u51C6 \u2014\u2014 \u6709\u98CE\u9669\u4FE1\u53F7\uFF0C\u4F46\u88AB\u4FE1\u4EFB\u4FE1\u53F7\u62B5\u6D88\uFF0C\u89C1\u4E0B\u6587"
+  }
+};
+function verdictLabel(r, lang) {
+  if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
+  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
+}
 var COLORS = { red: "\x1B[31m", yellow: "\x1B[33m", green: "\x1B[32m", dim: "\x1B[2m", bold: "\x1B[1m", reset: "\x1B[0m" };
 function painter(enabled) {
   return (color, s) => enabled ? `${COLORS[color]}${s}${COLORS.reset}` : s;
 }
-function verdictColor(v) {
+function verdictColor(r) {
+  const v = r.verdict;
   if (v === "known-malicious" || v === "high") return "red";
   if (v === "review" || v === "incomplete" || v === "error") return "yellow";
-  if (v === "no-lure-signals") return "green";
+  if (v === "no-lure-signals") return r.evidence.length > 0 ? "yellow" : "green";
   return "dim";
 }
-function evidenceLine(e, lang, paint) {
-  const mark = e.severity === "critical" ? paint("red", "\u2716") : e.severity === "trust" ? paint("green", "\u2713") : paint("yellow", "!");
+function formatWeightTag(e, lang, ignored = false) {
+  if (e.severity === "critical") {
+    return lang === "zh" ? `[+${e.weight} \u51B3\u5B9A\u6027]` : `[+${e.weight} decisive]`;
+  }
+  if (e.severity === "trust") {
+    if (ignored) {
+      return lang === "zh" ? `[${e.weight} \u5DF2\u5FFD\u7565]` : `[${e.weight} ignored]`;
+    }
+    return `[${e.weight}]`;
+  }
+  return `[+${e.weight}]`;
+}
+function evidenceLine(e, lang, paint, ignored = false) {
+  const weightTag = paint("dim", formatWeightTag(e, lang, ignored));
   const title = sanitizeInlineText(e.title[lang], 240);
   const detail = sanitizeInlineText(e.detail[lang], 600);
-  return [`  ${mark} ${title}`, paint("dim", `    ${detail}`)];
+  if (e.severity === "trust" && ignored) {
+    const mark2 = paint("dim", "\u2013");
+    return [`  ${mark2} ${paint("dim", title)}  ${weightTag}`, paint("dim", `    ${detail}`)];
+  }
+  const mark = e.severity === "critical" ? paint("red", "\u2716") : e.severity === "trust" ? paint("green", "\u2713") : paint("yellow", "!");
+  return [`  ${mark} ${title}  ${weightTag}`, paint("dim", `    ${detail}`)];
+}
+function formatScoreBreakdownLine(b, lang) {
+  const { review, high } = b.thresholds;
+  if (b.critical) {
+    return lang === "zh" ? `\u8BC4\u5206\uFF1A\u547D\u4E2D\u51B3\u5B9A\u6027\u89C4\u5219\uFF08100/100\uFF09\xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}` : `Score: decisive rule triggered (100/100) \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
+  }
+  const capped = b.riskTotal + b.appliedTrustOffset > 99;
+  if (lang === "zh") {
+    const trust2 = b.trustIgnoredReason ? `0\uFF08\u5DF2\u5FFD\u7565 ${b.trustOffset}\uFF09` : `${b.appliedTrustOffset}`;
+    return `\u8BC4\u5206\uFF1A\u98CE\u9669 +${b.riskTotal}\uFF0C\u4FE1\u4EFB ${trust2}${capped ? "\uFF0C\u6700\u9AD8\u8BA1 99" : ""} \xB7 \u9608\u503C\uFF1A\u6838\u5B9E \u2265 ${review}\uFF0C\u9AD8\u98CE\u9669 \u2265 ${high}`;
+  }
+  const trust = b.trustIgnoredReason ? `0 trust (${b.trustOffset} ignored)` : `${b.appliedTrustOffset} trust`;
+  return `Score: +${b.riskTotal} risk, ${trust}${capped ? ", capped at 99" : ""} \xB7 thresholds: review \u2265 ${review}, high \u2265 ${high}`;
 }
 function resultSubject(r) {
   const pkg = r.npmPackage ?? r.pypiPackage;
@@ -930,26 +979,37 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
+  const noRepoLabel = lang === "zh" ? "\u672A\u627E\u5230\u5173\u8054\u4ED3\u5E93" : "no repository found";
   const pkg = r.npmPackage ?? r.pypiPackage;
   const cleanPkg = pkg ? sanitizeInlineText(pkg) : void 0;
   const repo = r.repo ? sanitizeInlineText(r.repo) : null;
-  const subject = cleanPkg ? `${cleanPkg} \u2192 ${repo ?? "?"}` : repo ?? sanitizeInlineText(r.target);
+  const subject = cleanPkg ? `${cleanPkg} \u2192 ${repo ?? noRepoLabel}` : repo ?? sanitizeInlineText(r.target);
   lines.push(`${paint("bold", "lurecheck")} \xB7 ${subject}`);
-  const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+  const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
   const scoreText = lang === "zh" ? `\u98CE\u9669\u5206 ${r.score}/100` : `score ${r.score}/100`;
   const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
+  const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
-  if (r.error) lines.push(paint("dim", `  ${sanitizeInlineText(r.error, 300)}`));
+  if (!hideScore) {
+    lines.push(paint("dim", formatScoreBreakdownLine(breakdown, lang)));
+  }
+  const localizedError = localizeCheckError(r, lang);
+  if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));
   lines.push("");
+  const trustIgnored = breakdown.trustIgnoredReason !== void 0;
   for (const e of r.evidence) lines.push(...evidenceLine(e, lang, paint));
   if (r.trust.length) {
     if (r.evidence.length) lines.push("");
-    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint));
+    for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
+    if (trustIgnored) {
+      const note = lang === "zh" ? "  \u8BF4\u660E\uFF1A\u8BE5\u5305\u58F0\u79F0\u7684\u4ED3\u5E93\u672A\u7ECF\u9A8C\u8BC1\uFF0C\u6240\u4EE5\u4EE5\u4E0A\u4FE1\u4EFB\u4FE1\u53F7\u4E0D\u8BA1\u5165\u8BC4\u5206\u3002" : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
+      lines.push(paint("dim", note));
+    }
   }
   if (r.evidence.length || r.trust.length) lines.push("");
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
-    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missing}` : `missing: ${missing}`;
+    const missingNames = r.coverage.missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
+    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missingNames.join("\u3001")}` : `missing: ${missingNames.join(", ")}`;
     lines.push(
       paint("dim", lang === "zh" ? `\u8986\u76D6\uFF1A${cov} \xB7 \u8C03\u7528 GitHub API ${r.apiCalls} \u6B21` : `Coverage: ${cov} \xB7 ${r.apiCalls} GitHub API calls`)
     );
@@ -1063,7 +1123,7 @@ function formatScanReport(report, lang, color = false) {
     for (const entry of src.entries) {
       const r = entry.result;
       const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
-      const label = paint(verdictColor(r.verdict), paint("bold", VERDICT_LABEL[r.verdict][lang]));
+      const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
       const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
       const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
@@ -1073,7 +1133,8 @@ function formatScanReport(report, lang, color = false) {
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
       if (r.verdict === "incomplete" || r.verdict === "error") {
-        if (r.error) lines.push(paint("dim", `      ${sanitizeInlineText(r.error, 300)}`));
+        const error = localizeCheckError(r, lang);
+        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
       }
     }
     for (const sk of src.skipped) {

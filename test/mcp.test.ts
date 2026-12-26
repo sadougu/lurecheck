@@ -429,6 +429,93 @@ describe("MCP server diagnostics", () => {
     }
   });
 
+  it("includes signal/trust weights and scoreBreakdown in structuredContent and uses plain-language trust titles in rank_candidates", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/trusted-org/server")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "trusted-org/server",
+            owner: { login: "trusted-org", type: "Organization" },
+            name: "server",
+            description: "Official server",
+            fork: false,
+            archived: false,
+            stargazers_count: 500,
+            forks_count: 50,
+            subscribers_count: 20,
+            open_issues_count: 5,
+            has_issues: true,
+            topics: [],
+            created_at: "2020-01-01T00:00:00Z",
+            default_branch: "main",
+          }),
+        };
+      }
+      if (url.endsWith("/orgs/trusted-org")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            login: "trusted-org",
+            type: "Organization",
+            is_verified: true,
+            created_at: "2015-01-01T00:00:00Z",
+            followers: 5000,
+            public_repos: 40,
+            blog: "https://trusted.example",
+          }),
+        };
+      }
+      if (url.includes("/readme")) return { status: 200, headers: {}, body: "# server" };
+      if (url.includes("/commits")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases")) return { status: 200, headers: {}, body: "[]" };
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const server = createServer(checker);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const checkRes = await client.callTool({ name: "check_repo", arguments: { target: "trusted-org/server", lang: "en" } });
+      const checkContent = checkRes.content as Array<{ type: string; text: string }>;
+      expect(checkContent[0]!.text).toContain("[-40]");
+      expect(checkContent[0]!.text).toContain("thresholds: review ≥ 30, high ≥ 60");
+
+      const structured = checkRes.structuredContent as {
+        scoreBreakdown: { riskTotal: number; trustOffset: number; appliedTrustOffset: number; thresholds: { review: number; high: number } };
+        trust: Array<{ ruleId: string; weight: number; title: string }>;
+      };
+      expect(structured.scoreBreakdown).toMatchObject({
+        riskTotal: 0,
+        trustOffset: -65,
+        appliedTrustOffset: -65,
+        thresholds: { review: 30, high: 60 },
+      });
+      expect(structured.trust.every((t) => typeof t.weight === "number" && t.weight < 0)).toBe(true);
+
+      const rankRes = await client.callTool({
+        name: "rank_candidates",
+        arguments: { targets: ["trusted-org/server"], lang: "en" },
+      });
+      const rankContent = rankRes.content as Array<{ type: string; text: string }>;
+      const summary = rankContent[0]!.text;
+      expect(summary).toContain("Published by a GitHub organization with a verified domain");
+      expect(summary).not.toContain("VERIFIED_ORGANIZATION");
+      expect(summary).not.toContain("ESTABLISHED_OWNER");
+      expect(summary).not.toContain("ORGANIC_ENGAGEMENT");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("exposes read-only scan_local_config tool and audits configs using recorded fixtures without leaking secrets", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-scan-"));
     const cfgPath = join(dir, ".mcp.json");

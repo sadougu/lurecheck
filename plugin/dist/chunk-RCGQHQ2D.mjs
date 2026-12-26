@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-TLDNRBAS.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,13 +13,19 @@ import {
   IocStore,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  cliHelpText,
+  cliInvalidScopeError,
+  cliLangError,
+  cliMissingTargetError,
+  cliUnknownOptionsError,
   defaultCacheDir,
   githubRefFromString,
   mapLimited,
+  parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-T2RFZKFT.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -765,22 +771,9 @@ async function scanLocalConfigs(checker, opts = {}) {
 
 // src/cli.ts
 var VERSION = "0.1.4";
-var HELP = `lurecheck ${VERSION} \u2014 is this repo, skill or MCP server what it claims to be?
-
-Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
-  lurecheck hook                        agent hook: reads the hook JSON on stdin
-  lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
-
-Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
-GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
-  const f = { json: false, lang: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
+  const f = { json: false, lang: null, langError: null, noIoc: false, scope: null, help: false, unknown: [], positional: [] };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -795,9 +788,32 @@ function parseFlags(args) {
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
-      f.lang = args[++i] ?? null;
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
+        f.langError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseLang(next);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: next };
+        }
+      }
     } else if (a.startsWith("--lang=")) {
-      f.lang = a.slice(7);
+      const raw = a.slice(7);
+      if (!raw.trim()) {
+        f.langError = { kind: "missing" };
+      } else {
+        const parsed = parseLang(raw);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: raw };
+        }
+      }
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -811,20 +827,24 @@ function parseFlags(args) {
   return f;
 }
 async function cmdCheck(flags) {
+  const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, lang));
     return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
   }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(`lurecheck check: unknown option(s): ${unknown.join(", ")}`);
+    console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
   }
   if (flags.positional.length === 0) {
-    console.error("lurecheck check: give at least one target, e.g. lurecheck check owner/repo");
+    console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const lang = detectLang(flags.lang);
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
@@ -840,23 +860,27 @@ async function cmdCheck(flags) {
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
 async function cmdScan(flags) {
+  const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, lang));
     return 0;
   }
+  if (flags.langError) {
+    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
   if (flags.unknown.length > 0) {
-    console.error(`lurecheck scan: unknown option(s): ${flags.unknown.join(", ")}`);
+    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
   }
   let scope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope)) {
-      console.error(`lurecheck scan: invalid --scope "${flags.scope}" (expected user, project, or all)`);
+      console.error(cliInvalidScopeError(flags.scope, lang));
       return 1;
     }
     scope = flags.scope;
   }
-  const lang = detectLang(flags.lang);
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
   let report;
   try {
@@ -884,7 +908,7 @@ async function cmdScan(flags) {
 }
 function cmdParse(args) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, detectLang(null)));
     return 0;
   }
   const cmdArgs = args[0] === "--" ? args.slice(1) : args;
@@ -895,7 +919,7 @@ function cmdParse(args) {
 }
 async function cmdUpdateIoc(args) {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(HELP);
+    console.log(cliHelpText(VERSION, detectLang(null)));
     return 0;
   }
   const http = new Http({ cacheDir: defaultCacheDir() });
@@ -928,11 +952,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-CJAYPHB6.mjs");
+      const { runHook } = await import("./hook-EOYQ6VJ5.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-FLG2QHWL.mjs");
+      const { runMcpServer } = await import("./mcp-P7MMB3WJ.mjs");
       await runMcpServer();
       return -1;
     }
@@ -945,9 +969,11 @@ async function main(argv) {
     case void 0:
     case "help":
     case "--help":
-    case "-h":
-      console.log(HELP);
+    case "-h": {
+      const helpFlags = parseFlags(rest);
+      console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
+    }
     default:
       return cmdCheck(parseFlags(argv));
   }

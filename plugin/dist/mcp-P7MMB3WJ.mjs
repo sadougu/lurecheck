@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-3W4CHBAD.mjs";
+} from "./chunk-RCGQHQ2D.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-TLDNRBAS.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,9 +17,10 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
+  localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-T2RFZKFT.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36705,6 +36706,17 @@ var evidenceSchema = external_exports.object({
   detail: external_exports.string(),
   data: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
 });
+var scoreBreakdownSchema = external_exports.looseObject({
+  riskTotal: external_exports.number(),
+  trustOffset: external_exports.number(),
+  appliedTrustOffset: external_exports.number(),
+  trustIgnoredReason: external_exports.string().optional(),
+  critical: external_exports.boolean(),
+  thresholds: external_exports.looseObject({
+    review: external_exports.number(),
+    high: external_exports.number()
+  })
+});
 var checkResultShape = {
   target: external_exports.string(),
   repo: external_exports.string().nullable(),
@@ -36712,6 +36724,7 @@ var checkResultShape = {
   pypiPackage: external_exports.string().optional(),
   verdict: verdictSchema,
   score: external_exports.number(),
+  scoreBreakdown: scoreBreakdownSchema.optional(),
   evidence: external_exports.array(evidenceSchema),
   trust: external_exports.array(evidenceSchema),
   coverage: coverageSchema,
@@ -36778,12 +36791,13 @@ function serializeResult(r, lang = "en") {
     ...r.pypiPackage !== void 0 ? { pypiPackage: sanitizeInlineText(r.pypiPackage) } : {},
     verdict: r.verdict,
     score: r.score,
+    ...r.scoreBreakdown !== void 0 ? { scoreBreakdown: r.scoreBreakdown } : {},
     evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
     trust: r.trust.map((e) => serializeEvidence(e, lang)),
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...r.error !== void 0 ? { error: sanitizeInlineText(r.error, 300) } : {},
+    ...r.error !== void 0 ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) } : {},
     ...r.failureReason !== void 0 ? { failureReason: r.failureReason } : {},
     ...r.resetAt !== void 0 ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale !== void 0 ? { stale: r.stale } : {},
@@ -36812,8 +36826,9 @@ function resolveLang(lang) {
 }
 function formatEdgeNote(r, lang) {
   const label = VERDICT_LABEL[r.verdict][lang];
-  if (r.error) {
-    const cleanErr = sanitizeInlineText(r.error, 300);
+  const error62 = localizeCheckError(r, lang);
+  if (error62) {
+    const cleanErr = sanitizeInlineText(error62, 300);
     return lang === "zh" ? `${label}\uFF08${cleanErr}\uFF09` : cleanErr;
   }
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
@@ -36920,7 +36935,8 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "\u4EE4\u724C\u65E0\u6548" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "\uFF1A" : ": ";
-        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]` : "";
+        const trustSep = activeLang === "zh" ? "\uFF1B" : "; ";
+        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]` : "";
         return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
       });
       return {

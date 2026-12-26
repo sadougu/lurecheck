@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
+import { localizeCheckError } from "./i18n.js";
 import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
 import { scanLocalConfigs, ScanPathError } from "./scan.js";
@@ -82,6 +83,18 @@ const evidenceSchema = z.object({
   data: z.record(z.string(), z.unknown()).optional(),
 });
 
+const scoreBreakdownSchema = z.looseObject({
+  riskTotal: z.number(),
+  trustOffset: z.number(),
+  appliedTrustOffset: z.number(),
+  trustIgnoredReason: z.string().optional(),
+  critical: z.boolean(),
+  thresholds: z.looseObject({
+    review: z.number(),
+    high: z.number(),
+  }),
+});
+
 const checkResultShape = {
   target: z.string(),
   repo: z.string().nullable(),
@@ -89,6 +102,7 @@ const checkResultShape = {
   pypiPackage: z.string().optional(),
   verdict: verdictSchema,
   score: z.number(),
+  scoreBreakdown: scoreBreakdownSchema.optional(),
   evidence: z.array(evidenceSchema),
   trust: z.array(evidenceSchema),
   coverage: coverageSchema,
@@ -168,12 +182,13 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     ...(r.pypiPackage !== undefined ? { pypiPackage: sanitizeInlineText(r.pypiPackage) } : {}),
     verdict: r.verdict,
     score: r.score,
+    ...(r.scoreBreakdown !== undefined ? { scoreBreakdown: r.scoreBreakdown } : {}),
     evidence: r.evidence.map((e) => serializeEvidence(e, lang)),
     trust: r.trust.map((e) => serializeEvidence(e, lang)),
     coverage: r.coverage,
     apiCalls: r.apiCalls,
     checkedAt: r.checkedAt,
-    ...(r.error !== undefined ? { error: sanitizeInlineText(r.error, 300) } : {}),
+    ...(r.error !== undefined ? { error: sanitizeInlineText(localizeCheckError(r, lang) ?? "", 300) } : {}),
     ...(r.failureReason !== undefined ? { failureReason: r.failureReason } : {}),
     ...(r.resetAt !== undefined ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {}),
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
@@ -205,8 +220,9 @@ function resolveLang(lang?: Lang): Lang {
 
 function formatEdgeNote(r: CheckResult, lang: Lang): string {
   const label = VERDICT_LABEL[r.verdict][lang];
-  if (r.error) {
-    const cleanErr = sanitizeInlineText(r.error, 300);
+  const error = localizeCheckError(r, lang);
+  if (error) {
+    const cleanErr = sanitizeInlineText(error, 300);
     return lang === "zh" ? `${label}（${cleanErr}）` : cleanErr;
   }
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
@@ -349,12 +365,13 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         if (r.tokenInvalid || r.coverage.tokenInvalid) flags.push(activeLang === "zh" ? "令牌无效" : "invalid token");
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "：" : ": ";
+        const trustSep = activeLang === "zh" ? "；" : "; ";
         const note = r.evidence[0]
           ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}`
           : isEdge
             ? `${sep}${formatEdgeNote(r, activeLang)}`
             : r.trust.length > 0
-              ? ` [${r.trust.map((t) => sanitizeInlineText(t.ruleId, 80)).join(", ")}]`
+              ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]`
               : "";
         return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} — ${r.verdict}${scorePart}${flagPart}${note}`;
       });

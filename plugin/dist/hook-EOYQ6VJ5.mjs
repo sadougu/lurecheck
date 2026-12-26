@@ -4,16 +4,17 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-TLDNRBAS.mjs";
+} from "./chunk-36NVMUPB.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  emptyScoreBreakdown,
   githubWebUrlRef,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-T2RFZKFT.mjs";
+} from "./chunk-VFE2ET7S.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -237,6 +238,7 @@ async function runHookOnInput(input, opts = {}) {
       ...t.kind === "pypi" ? { pypiPackage: t.name } : {},
       verdict: "incomplete",
       score: 0,
+      scoreBreakdown: emptyScoreBreakdown(),
       evidence: [],
       trust: [],
       coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },

@@ -72,6 +72,26 @@ export interface Coverage {
   tokenInvalid?: boolean;
 }
 
+export type TrustIgnoredReason = "unverified-package-repository";
+
+export interface ScoreBreakdown {
+  /** Sum of non-critical risk signal weights. */
+  riskTotal: number;
+  /** Raw sum of trust signal weights (0 or negative). */
+  trustOffset: number;
+  /** Effective trust offset applied to the score (0 when trust is ignored). */
+  appliedTrustOffset: number;
+  /** Reason why trustOffset was ignored, when applicable. */
+  trustIgnoredReason?: TrustIgnoredReason;
+  /** Whether a decisive (critical) rule fired and forced score to 100. */
+  critical: boolean;
+  /** Score thresholds used to classify review and high risk. */
+  thresholds: {
+    review: number;
+    high: number;
+  };
+}
+
 export interface CheckResult {
   target: string;
   repo: string | null;
@@ -79,12 +99,16 @@ export interface CheckResult {
   pypiPackage?: string;
   verdict: Verdict;
   score: number;
+  /** Additive breakdown of how the risk score was computed. */
+  scoreBreakdown?: ScoreBreakdown;
   evidence: Evidence[];
   trust: Evidence[];
   coverage: Coverage;
   apiCalls: number;
   checkedAt: string;
   error?: string;
+  /** Localized error message corresponding to `error`, when available. */
+  errorLocalized?: Localized;
   /** Structured primary failure reason when the check could not complete cleanly. */
   failureReason?: FailureReason;
   /** ISO timestamp when the GitHub core quota resets, if known. */

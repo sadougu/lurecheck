@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult, oneLineReason } from "../src/report.js";
+import { formatResult, oneLineReason, verdictLabel } from "../src/report.js";
 import type { CheckResult, FailureReason } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
@@ -226,10 +226,10 @@ describe("formatResult diagnostics and bilingual hints", () => {
       coverage: { complete: false, missing: ["ioc"], reason: "fetch-errors" },
     };
     const enMissing = formatResult(missingIoc, "en");
-    expect(enMissing).toContain("missing: ioc");
+    expect(enMissing).toContain("missing: known-malicious list");
     expect(enMissing).toContain("lurecheck update-ioc");
     const zhMissing = formatResult(missingIoc, "zh");
-    expect(zhMissing).toContain("缺少：ioc");
+    expect(zhMissing).toContain("缺少：已知恶意仓库列表");
     expect(zhMissing).toContain("lurecheck update-ioc");
 
     const staleIoc: CheckResult = {
@@ -553,7 +553,7 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     const notFound = await checker.check("pypi:missing-py");
     expect(notFound.verdict).toBe("not-found");
     expect(notFound.pypiPackage).toBe("missing-py");
-    expect(formatResult(notFound, "en")).toContain("missing-py → ?");
+    expect(formatResult(notFound, "en")).toContain("missing-py → no repository found");
     expect(formatResult(notFound, "en")).not.toContain("private repositories");
 
     const noRepo = await checker.check("pypi:no-repo-py");
@@ -577,5 +577,243 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     expect(err.failureReason).toBe("network");
     expect(err.error).toContain("PyPI");
     expect(err.error).not.toContain("TypeError");
+  });
+});
+
+describe("score breakdown and localized presentation layer", () => {
+  it("displays a qualified banner, signed weights, and threshold legend when no-lure-signals has active risk signals", () => {
+    const r: CheckResult = {
+      target: "acme/minor",
+      repo: "acme/minor",
+      verdict: "no-lure-signals",
+      score: 18,
+      scoreBreakdown: {
+        riskTotal: 28,
+        trustOffset: -10,
+        appliedTrustOffset: -10,
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [
+        {
+          ruleId: "ARCHIVE_DOWNLOAD_LINK",
+          severity: "signal",
+          weight: 20,
+          title: { en: "README links straight to an archive or executable", zh: "README 直接链接到压缩包或可执行文件" },
+          detail: { en: "Linked file: app.zip.", zh: "链接的文件：app.zip。" },
+        },
+        {
+          ruleId: "ISSUES_DISABLED",
+          severity: "signal",
+          weight: 8,
+          title: { en: "Issues are turned off", zh: "Issues 被关闭了" },
+          detail: { en: "Nobody can report a problem on this repository.", zh: "别人没法在这个仓库里报告问题。" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "ORGANIC_ENGAGEMENT",
+          severity: "trust",
+          weight: -10,
+          title: { en: "People fork, watch and file issues", zh: "有人 fork、关注并提交 issue" },
+          detail: { en: "10 forks, 5 watchers, 2 open issues/PRs.", zh: "10 个 fork、5 个关注者、2 个未关闭的 issue/PR。" },
+        },
+      ],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 6,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).not.toContain("NO LURE SIGNALS FOUND");
+    expect(en).toContain("BELOW REVIEW THRESHOLD — weak signals only");
+    expect(en).toContain("score 18/100");
+    expect(en).toContain("+28 risk, -10 trust");
+    expect(en).toContain("review ≥ 30, high ≥ 60");
+    expect(en).toContain("[+20]");
+    expect(en).toContain("[+8]");
+    expect(en).toContain("[-10]");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).not.toContain("未发现诱饵信号");
+    expect(zh).toContain("未达到核实标准 —— 只有较弱的信号");
+    expect(zh).toContain("风险分 18/100");
+    expect(zh).toContain("风险 +28，信任 -10");
+    expect(zh).toContain("核实 ≥ 30，高风险 ≥ 60");
+    expect(zh).toContain("[+20]");
+    expect(zh).toContain("[-10]");
+  });
+
+  it("never calls a result low risk, and says when trust signals are what keeps it below the threshold", () => {
+    const evidence = (weight: number, severity: "signal" | "trust" = "signal") => ({ ruleId: "R", severity, weight, title: { en: "t", zh: "t" }, detail: { en: "d", zh: "d" } });
+    const banner = (over: Partial<CheckResult>, lang: "en" | "zh" = "en") => {
+      const r: CheckResult = { target: "a/b", repo: "a/b", verdict: "no-lure-signals", score: 0, evidence: [], trust: [], coverage: { complete: true, missing: [] }, apiCalls: 1, checkedAt: "", ...over };
+      expect(oneLineReason(r, lang)).toContain(verdictLabel(r, lang));
+      return formatResult(r, lang).split("\n")[1]!;
+    };
+    const offset = { score: 15, evidence: [evidence(25), evidence(30)], trust: [evidence(-40, "trust")] };
+    expect(banner(offset)).toContain("risk signals offset by trust signals");
+    expect(banner(offset, "zh")).toContain("有风险信号，但被信任信号抵消");
+    expect(banner({ score: 20, evidence: [evidence(20)] })).toContain("weak signals only");
+    expect(banner({})).toContain("NO LURE SIGNALS FOUND");
+    for (const lang of ["en", "zh"] as const) expect(banner(offset, lang) + banner({ evidence: [evidence(5)] }, lang)).not.toMatch(/low risk|safe|低风险|安全/i);
+  });
+
+  it("says when the score is capped", () => {
+    const signal = (weight: number) => ({ ruleId: "R", severity: "signal" as const, weight, title: { en: "t", zh: "t" }, detail: { en: "d", zh: "d" } });
+    const r = (weights: number[]): CheckResult => ({ target: "a/b", repo: "a/b", verdict: "high", score: 99, evidence: weights.map(signal), trust: [], coverage: { complete: true, missing: [] }, apiCalls: 1, checkedAt: "" });
+    expect(formatResult(r([80, 70]), "en")).toContain("+150 risk, 0 trust, capped at 99");
+    expect(formatResult(r([80, 70]), "zh")).toContain("风险 +150，信任 0，最高计 99");
+    expect(formatResult(r([60]), "en")).not.toContain("capped");
+  });
+
+  it("renders ignored trust signals with a muted indicator and explicit explanation on NPM_REPOSITORY_MISMATCH", () => {
+    const r: CheckResult = {
+      target: "npm:spoof-pkg",
+      repo: "verified-org/real-repo",
+      npmPackage: "spoof-pkg",
+      verdict: "review",
+      score: 40,
+      scoreBreakdown: {
+        riskTotal: 40,
+        trustOffset: -40,
+        appliedTrustOffset: 0,
+        trustIgnoredReason: "unverified-package-repository",
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [
+        {
+          ruleId: "NPM_REPOSITORY_MISMATCH",
+          severity: "signal",
+          weight: 40,
+          title: { en: 'npm package "spoof-pkg" has no provenance and verified-org/real-repo does not mention it', zh: 'npm 包 "spoof-pkg" 没有来源证明，且 verified-org/real-repo 未提及该包' },
+          detail: { en: "Unverified link.", zh: "链接未验证。" },
+        },
+      ],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: { en: "Published by a GitHub organization with a verified domain", zh: "由已验证域名的 GitHub 组织发布" },
+          detail: { en: "verified-org.", zh: "verified-org。" },
+        },
+      ],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 7,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).toContain("0 trust (-40 ignored)");
+    expect(en).toContain("– Published by a GitHub organization with a verified domain  [-40 ignored]");
+    expect(en).not.toContain("✓ Published by a GitHub organization");
+    expect(en).toContain("these trust signals do not count");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).toContain("信任 0（已忽略 -40）");
+    expect(zh).toContain("– 由已验证域名的 GitHub 组织发布  [-40 已忽略]");
+    expect(zh).not.toContain("✓ 由已验证域名的 GitHub 组织发布");
+    expect(zh).toContain("以上信任信号不计入评分");
+  });
+
+  it("maps all 12 collector keys to localized human-readable names in en and zh", () => {
+    const allKeys = [
+      "meta",
+      "readme",
+      "commits",
+      "tree",
+      "releases",
+      "starHistory",
+      "owner",
+      "impersonation",
+      "mcpRegistry",
+      "npm",
+      "repository",
+      "timeout",
+    ];
+    const r: CheckResult = {
+      target: "acme/demo",
+      repo: "acme/demo",
+      verdict: "incomplete",
+      score: 0,
+      evidence: [],
+      trust: [],
+      coverage: { complete: false, missing: allKeys, reason: "fetch-errors" },
+      apiCalls: 2,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    };
+
+    const en = formatResult(r, "en");
+    expect(en).toContain("repository metadata");
+    expect(en).toContain("star history");
+    expect(en).toContain("MCP Registry");
+    expect(en).toContain("file tree");
+    expect(en).not.toContain("starHistory");
+    expect(en).not.toContain("mcpRegistry");
+
+    const zh = formatResult(r, "zh");
+    expect(zh).toContain("仓库元数据");
+    expect(zh).toContain("提交历史");
+    expect(zh).toContain("文件目录树");
+    expect(zh).toContain("星标历史");
+    expect(zh).toContain("作者资料");
+    expect(zh).toContain("仿冒检测");
+    expect(zh).toContain("官方 MCP Registry");
+    expect(zh).toContain("npm 仓库");
+    expect(zh).toContain("关联的 GitHub 仓库");
+    expect(zh).toContain("超时未完成的检查");
+    for (const rawKey of ["meta", "commits", "tree", "releases", "starHistory", "owner", "impersonation", "mcpRegistry", "repository", "timeout"]) {
+      expect(zh).not.toContain(rawKey);
+    }
+  });
+
+  it("replaces '?' on unresolved npm targets and localizes CheckResult errors in zh without English leaks", async () => {
+    const noRepoTransport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/no-repo-pkg")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": {} } }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport: noRepoTransport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const noRepo = await checker.check("npm:no-repo-pkg");
+    expect(noRepo.verdict).toBe("incomplete");
+    expect(noRepo.scoreBreakdown).toEqual({
+      riskTotal: 0,
+      trustOffset: 0,
+      appliedTrustOffset: 0,
+      critical: false,
+      thresholds: { review: 30, high: 60 },
+    });
+
+    const noRepoEn = formatResult(noRepo, "en");
+    expect(noRepoEn).toContain("no-repo-pkg → no repository found");
+    expect(noRepoEn).not.toContain("→ ?");
+    expect(noRepoEn).not.toContain("score 0/100");
+
+    const noRepoZh = formatResult(noRepo, "zh");
+    expect(noRepoZh).toContain("no-repo-pkg → 未找到关联仓库");
+    expect(noRepoZh).not.toContain("→ ?");
+    expect(noRepoZh).not.toContain("风险分 0/100");
+    expect(noRepoZh).toContain("没有写明对应的 GitHub 仓库");
+    expect(noRepoZh).toContain("关联的 GitHub 仓库");
+    expect(noRepoZh).not.toContain("does not name a GitHub repository");
+    expect(noRepoZh).not.toContain("repository");
+
+    const notFound = await checker.check("npm:missing-pkg");
+    const notFoundZh = formatResult(notFound, "zh");
+    expect(notFoundZh).toContain("未找到该 npm 包");
+    expect(notFoundZh).not.toContain("npm package not found");
+
+    const invalid = await checker.check("https://example.com/not-a-repo");
+    const invalidZh = formatResult(invalid, "zh");
+    expect(invalidZh).toContain("不是有效的 GitHub 仓库、npm 包或 PyPI 包");
+    expect(invalidZh).not.toContain("Not a GitHub repository");
   });
 });
