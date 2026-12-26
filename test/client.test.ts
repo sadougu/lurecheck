@@ -1605,6 +1605,48 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     expect(byteFetched.filter((u) => u.endsWith("/huge"))).toHaveLength(2);
   });
 
+  it("prefers a newer copy that another process wrote to disk over an expired one in memory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-http-shared-"));
+    let version = 1;
+    let online = true;
+    let calls = 0;
+    const transport: Transport = async () => {
+      calls++;
+      if (!online) throw new TypeError("fetch failed");
+      return { status: 200, headers: {}, body: `v${version}` };
+    };
+    const url = "https://example.com/list";
+    const headers = { Accept: "text/plain" };
+    const ttl = 15 * 60 * 1000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const server = new Http({ transport, cacheDir: dir });
+      const other = new Http({ transport, cacheDir: dir });
+      await server.get(url, headers, ttl);
+
+      vi.setSystemTime(Date.now() + ttl + 1);
+      version = 2;
+      await other.get(url, headers, 0);
+      calls = 0;
+      const fresh = await server.get(url, headers, ttl);
+      expect(fresh.response.body).toBe("v2");
+      expect(calls).toBe(0);
+
+      // Offline, the newest copy is the right fallback too.
+      vi.setSystemTime(Date.now() + ttl + 1);
+      version = 3;
+      await other.get(url, headers, 0);
+      vi.setSystemTime(Date.now() + ttl + 1);
+      online = false;
+      const stale = await server.get(url, headers, ttl);
+      expect(stale.stale).toBe(true);
+      expect(stale.response.body).toBe("v3");
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refreshes memory and async disk cache on 304 ETag revalidation and keeps disk write errors non-fatal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-304-"));
     try {

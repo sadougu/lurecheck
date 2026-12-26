@@ -402,8 +402,10 @@ export class Http {
       }
     }
 
-    const cached = memCached ?? (this.cacheDir ? await this.readCache(cacheKey) : null);
-    if (ttl > 0 && cached && !memCached && Date.now() - cached.fetchedAt < ttl) {
+    // The memory copy is out of date. Another process (a hook, `update-ioc`) may have refreshed the file since.
+    const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
+    const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }

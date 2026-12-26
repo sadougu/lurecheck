@@ -293,8 +293,9 @@ var Http = class {
         return this.awaitInFlight(cacheKey, existing, signal, false);
       }
     }
-    const cached = memCached ?? (this.cacheDir ? await this.readCache(cacheKey) : null);
-    if (ttl > 0 && cached && !memCached && Date.now() - cached.fetchedAt < ttl) {
+    const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
+    const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
+    if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
