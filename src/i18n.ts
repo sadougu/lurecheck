@@ -1,4 +1,5 @@
 import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
+import { sanitizeInlineText } from "./util.js";
 
 export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
 
@@ -142,6 +143,29 @@ export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
   };
 }
 
+export function localizedNpmWithoutRepo(opts: {
+  host?: string;
+  latest: string | null;
+  hasProvenance: boolean;
+}): Localized {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "未知";
+  const provEn = opts.hasProvenance ? "yes" : "no";
+  const provZh = opts.hasProvenance ? "有" : "无";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `该 npm 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+    };
+  }
+  return {
+    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `该 npm 包缺少仓库元数据（最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+  };
+}
+
 /** The error of a result in the reader's language. */
 export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
   return r.errorLocalized?.[lang] ?? r.error;
@@ -159,7 +183,8 @@ export function cliHelpText(version: string, lang: Lang): string {
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
-  lurecheck hook                        Agent 钩子：从标准输入读取 hook JSON
+  lurecheck hook [--agent claude|codex|cursor]
+      Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
   lurecheck update-ioc                  刷新公开的已知恶意仓库列表
 
@@ -174,12 +199,63 @@ Usage
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
-  lurecheck hook                        agent hook: reads the hook JSON on stdin
+  lurecheck hook [--agent claude|codex|cursor]
+      agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc                  refresh the public malicious-repo lists
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
+}
+
+export function hookHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+
+说明
+  从标准输入读取 Agent 的 PreToolUse / beforeShellExecution hook JSON，检查命令或 URL 中的目标来源。
+  检查出错、超时或数据不全时保持 fail-open（不阻塞命令）。
+
+选项
+  --agent <name>   指定 Agent 协议：claude、codex 或 cursor（默认自动识别）
+  --plugin         以 Claude Code 插件模式输出排查建议
+  -h, --help       显示此帮助信息
+
+环境变量
+  GITHUB_TOKEN / GH_TOKEN     提高 GitHub API 额度（60 → 5,000 次/小时）
+  LURECHECK_HOOK_TIMEOUT_MS   钩子超时毫秒数（默认 15000）
+  LURECHECK_HIGH_ACTION       高风险处理方式：deny（默认）或 ask
+  LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式高风险生效）`;
+  }
+  return `Usage
+  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+
+Description
+  Reads agent PreToolUse / beforeShellExecution hook JSON from stdin and checks target provenance.
+  Stays fail-open on runtime errors, timeouts, or incomplete checks.
+
+Options
+  --agent <name>   Agent protocol: claude, codex, or cursor (auto-detected by default)
+  --plugin         Format inspection hints for Claude Code plugin mode
+  -h, --help       Show this help message
+
+Environment
+  GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 → 5,000 requests/hour)
+  LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
+  LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
+  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
+}
+
+export function cliInvalidAgentError(value: string | null, validAgents: readonly string[], lang: Lang): string {
+  if (value === null) {
+    return lang === "zh"
+      ? `lurecheck hook: --agent 需要指定 Agent 名称（可选：${validAgents.join("、")}）。`
+      : `lurecheck hook: --agent requires a value (valid agents: ${validAgents.join(", ")}).`;
+  }
+  return lang === "zh"
+    ? `lurecheck hook: 不支持的 --agent "${value}"（可选：${validAgents.join("、")}）。`
+    : `lurecheck hook: invalid --agent "${value}" (valid agents: ${validAgents.join(", ")}).`;
 }
 
 export function cliUnknownOptionsError(command: string, unknown: string[], lang: Lang): string {
