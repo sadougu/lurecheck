@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { FailureReason } from "../types.js";
 
 export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
@@ -580,8 +580,13 @@ export class Http {
       await this.writeCache(cacheKey, entry);
     }
     if (this.recordDir) {
-      await mkdir(this.recordDir, { recursive: true });
-      await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
+      await mkdir(this.recordDir, { recursive: true, mode: 0o700 });
+      const fixtureFile = join(this.recordDir, fixtureName(url, accept));
+      await writeFile(fixtureFile, JSON.stringify(entry, null, 1), { mode: 0o600 });
+      if (process.platform !== "win32") {
+        await chmod(this.recordDir, 0o700).catch(() => {});
+        await chmod(fixtureFile, 0o600).catch(() => {});
+      }
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
@@ -601,10 +606,17 @@ export class Http {
     let tmp: string | null = null;
     try {
       const dir = join(this.cacheDir, "http");
-      await mkdir(dir, { recursive: true });
+      await mkdir(this.cacheDir, { recursive: true, mode: 0o700 });
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        if (basename(this.cacheDir) === "lurecheck") {
+          await chmod(this.cacheDir, 0o700).catch(() => {});
+        }
+        await chmod(dir, 0o700).catch(() => {});
+      }
       const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await writeFile(tmp, JSON.stringify(entry));
+      await writeFile(tmp, JSON.stringify(entry), { mode: 0o600 });
       await rename(tmp, file);
       tmp = null;
     } catch {
