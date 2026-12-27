@@ -886,7 +886,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.5";
+var VERSION = "0.1.6";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function applyLangValue(f, raw) {
   if (raw === null || !raw.trim()) {
@@ -1073,7 +1073,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-2K6PQKFJ.mjs");
+      const { runMcpServer } = await import("./mcp-HUMZARXA.mjs");
       await runMcpServer();
       return -1;
     }
