@@ -5,7 +5,7 @@ import {
   extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-LF5MIDRD.mjs";
+} from "./chunk-KC54Q46T.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -36,7 +36,7 @@ import {
   refKey,
   sanitizeInlineText,
   worstResult
-} from "./chunk-G3MJNRKA.mjs";
+} from "./chunk-OR3LGLQQ.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1068,7 +1068,7 @@ function formatSarif(results, opts) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.5";
+var VERSION = "0.1.6";
 var VALID_FORMATS = /* @__PURE__ */ new Set(["text", "json", "sarif"]);
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseTargetLines(content) {
@@ -1445,11 +1445,11 @@ async function main(argv, io) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-AYHKT3Y4.mjs");
+      const { runHook } = await import("./hook-CVT25IRJ.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-46ZDJ7PI.mjs");
+      const { runMcpServer } = await import("./mcp-5BVZWK57.mjs");
       await runMcpServer();
       return -1;
     }
