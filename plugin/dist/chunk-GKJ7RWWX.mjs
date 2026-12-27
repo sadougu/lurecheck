@@ -1,11 +1,8 @@
 import {
   detectLang,
-  extractTargets,
-  extractTargetsDetailed,
-  extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-CP5ZPHWU.mjs";
+} from "./chunk-H7EBB47E.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -20,13 +17,16 @@ import {
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
+  extractTargets,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   githubRefFromString,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-WWGODZHU.mjs";
+} from "./chunk-SMV4KSL5.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -886,7 +886,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.6";
+var VERSION = "0.1.8";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = {
@@ -1077,11 +1077,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-25KPWWEG.mjs");
+      const { runHook } = await import("./hook-X63DIJT3.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-CVYFWPKY.mjs");
+      const { runMcpServer } = await import("./mcp-VPOEOBKB.mjs");
       await runMcpServer();
       return -1;
     }
