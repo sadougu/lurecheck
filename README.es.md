@@ -232,7 +232,7 @@ Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archiv
 | Categoría | Reglas que suman puntos |
 |---|---|
 | **Comprimidos y enlaces** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, acortadores de enlaces), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido) |
+| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona o, en npm, cuyo paquete tiene otro nombre), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido) |
 | **Historial e identidad** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **Popularidad y persuasión** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## Limitaciones
 
 - lurecheck reconoce engaños del tipo FakeGit. Un repositorio con *código fuente* malicioso, como una falsa prueba técnica, requiere un escáner de código.
-- Un paquete de npm recibe `review` cuando nada en el repositorio que indica permite identificarlo. Así se detectan suplantaciones, pero todavía puede marcarse algún paquete auténtico. En una comprobación de 218 paquetes reales de npm sin atestación de procedencia, el 27 de diciembre de 2026, 7 recibieron `review` y algunos de ellos son auténticos. Con los paquetes de PyPI la comprobación es más sencilla: solo se comparan el nombre, el README y las rutas de archivos del repositorio. La evaluación anterior cubre repositorios, no paquetes.
+- Un paquete de npm recibe `review` cuando nada en el repositorio que indica permite identificarlo, o cuando ese repositorio lo publica con otro nombre, como `@x/foo` en lugar de `foo`. Así se detectan suplantaciones, pero todavía puede marcarse algún paquete auténtico. En una comprobación de 218 paquetes reales de npm sin atestación de procedencia, el 27 de diciembre de 2026, 7 recibieron `review` y algunos de ellos son auténticos. Con los paquetes de PyPI la comprobación es más sencilla: solo se comparan el nombre, el README y las rutas de archivos del repositorio. La evaluación anterior cubre repositorios, no paquetes.
 - Las reglas son públicas, así que un atacante puede esquivar algunas. Las organizaciones verificadas, las entradas en registros oficiales y la procedencia de compilación son mucho más difíciles de falsificar.
 - Si el enlace de descarga solo aparece en un sitio web externo y no en el README, puede pasar inadvertido.
 - El hook lee los comandos, no los ejecuta. No reconoce un comando que se construye en tiempo de ejecución, por ejemplo al decodificar base64.
