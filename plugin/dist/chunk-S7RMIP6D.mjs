@@ -34,9 +34,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
 var DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
 var DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
@@ -449,10 +449,19 @@ var Http = class {
     let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
-      await mkdir(dir, { recursive: true });
+      await mkdir(this.cacheDir, { recursive: true, mode: 448 });
+      await mkdir(dir, { recursive: true, mode: 448 });
+      if (process.platform !== "win32") {
+        if (basename(this.cacheDir) === "lurecheck") {
+          await chmod(this.cacheDir, 448).catch(() => {
+          });
+        }
+        await chmod(dir, 448).catch(() => {
+        });
+      }
       const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await writeFile(tmp, JSON.stringify(entry));
+      await writeFile(tmp, JSON.stringify(entry), { mode: 384 });
       await rename(tmp, file);
       tmp = null;
     } catch {
