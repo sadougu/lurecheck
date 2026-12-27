@@ -666,6 +666,31 @@ describe("hookTargets", () => {
     expect(repeatedRes.targets).toHaveLength(1);
     expect(repeatedRes.uncheckedTargets).toEqual([]);
   });
+
+  it("extracts targets from scaffolding, flag-prefixed skills add, python -m pip, and gh ext install commands", () => {
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create evil" } }).targets).toMatchObject([
+      { kind: "npm", name: "create-evil" },
+    ]);
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create vite" } }).targets).toEqual([]);
+    expect(
+      hookTargets({ tool_name: "Bash", tool_input: { command: "npx skills add --skill my-skill owner/repo" } }).targets,
+    ).toMatchObject([{ kind: "github", ref: { owner: "owner", repo: "repo" } }]);
+
+    const chained =
+      "python3 -m pip install git+https://github.com/org/one && " +
+      "gh ext install org/two && " +
+      "npm create evil-three && " +
+      "npx skills add --skill my-skill org/four";
+    const res = hookTargets({ tool_name: "Bash", tool_input: { command: chained } });
+    expect(res.truncated).toBe(true);
+    expect(res.totalCount).toBe(4);
+    expect(res.targets).toMatchObject([
+      { kind: "github", ref: { owner: "org", repo: "one" } },
+      { kind: "github", ref: { owner: "org", repo: "two" } },
+      { kind: "npm", name: "create-evil-three" },
+    ]);
+    expect(res.uncheckedTargets).toMatchObject([{ kind: "github", ref: { owner: "org", repo: "four" } }]);
+  });
 });
 
 describe("runHookOnInput", () => {
