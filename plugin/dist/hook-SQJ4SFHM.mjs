@@ -1,23 +1,23 @@
 import {
   VERDICT_LABEL,
   detectLang,
-  extractTargetsDetailed,
-  extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-CTDZIYNW.mjs";
+} from "./chunk-BXQRHXC2.mjs";
 import {
   Checker,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliInvalidAgentError,
   emptyScoreBreakdown,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   formatCollectorName,
   githubWebUrlRef,
   hookHelpText,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-453KWVVL.mjs";
+} from "./chunk-4WCUKSB7.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
