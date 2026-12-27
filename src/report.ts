@@ -421,6 +421,14 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
   const warnings: string[] = [];
 
+  if (report.truncated && report.uncheckedTargets.length > 0) {
+    const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
+    warnings.push(
+      lang === "zh"
+        ? `警告：部分配置或技能的目标数超过单次提取上限，以下 ${unchecked.length} 个目标未检查：${unchecked.join("、")}。请使用 \`lurecheck check\` 单独检查。`
+        : `WARNING: Some configs or skills exceeded the per-entry target extraction limit; ${unchecked.length} target(s) were NOT checked: ${unchecked.join(", ")}. Check them individually with \`lurecheck check\`.`,
+    );
+  }
   if (tokenInvalid) {
     warnings.push(
       lang === "zh"
