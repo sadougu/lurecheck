@@ -106,6 +106,10 @@ const CASES: [string, string[]][] = [
   ["pnpm init", []],
   ["yarn init -y", []],
   ["bun init -y", []],
+  // Only npm runs `create-<name>` for `init <name>`; elsewhere the argument is a folder.
+  ["bun init my-app", []],
+  ["yarn init my-app", []],
+  ["npm init --init-author-name Bob --init-license MIT", []],
   ["bun create ./local-template my-app", []],
   ["npm i -g @scope/agent-cli", ["npm:@scope/agent-cli"]],
   ["npm install -g typescript@npm:test-lure-pkg", ["npm:test-lure-pkg"]],

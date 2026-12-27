@@ -228,7 +228,12 @@ var RUNNER_TOOL_DESCRIPTORS = {
   giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
-var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_VALUE_FLAGS, "--scope"]);
+var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...RUNNER_VALUE_FLAGS,
+  ...words(
+    "--scope --init-author-name --init-author-email --init-author-url --init-license --init-module --init-type --init-version"
+  )
+]);
 var PACKAGE_MANAGER_DESCRIPTORS = {
   npm: {
     runnerSubcommands: words("exec x"),
@@ -239,19 +244,19 @@ var PACKAGE_MANAGER_DESCRIPTORS = {
   pnpm: {
     runnerSubcommands: words("dlx"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   yarn: {
     runnerSubcommands: words("dlx"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   bun: {
     runnerSubcommands: words("x"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   }
 };

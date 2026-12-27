@@ -260,9 +260,18 @@ interface PackageManagerDescriptor {
 }
 
 const PM_INSTALL_SUBS = words("install i add a isntall global");
-const NPM_CREATE_VALUE_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "--scope"]);
+const NPM_CREATE_VALUE_FLAGS = new Set([
+  ...RUNNER_VALUE_FLAGS,
+  ...words(
+    "--scope --init-author-name --init-author-email --init-author-url --init-license --init-module --init-type " +
+      "--init-version",
+  ),
+]);
 
-/** Declarative subcommand descriptors for JavaScript package managers. */
+/**
+ * Declarative subcommand descriptors for JavaScript package managers. Only npm treats `init <name>` as `create <name>`:
+ * the argument of `bun init` or `yarn init` is a folder.
+ */
 const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   npm: {
     runnerSubcommands: words("exec x"),
@@ -273,19 +282,19 @@ const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   pnpm: {
     runnerSubcommands: words("dlx"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   yarn: {
     runnerSubcommands: words("dlx"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   bun: {
     runnerSubcommands: words("x"),
     installSubcommands: PM_INSTALL_SUBS,
-    createSubcommands: words("create init"),
+    createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
 };
