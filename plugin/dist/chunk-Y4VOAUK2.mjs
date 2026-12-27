@@ -109,17 +109,7 @@ var KEPT_HEADERS = [
 ];
 function combinedSignal(timeoutMs, signal) {
   const timeout = AbortSignal.timeout(timeoutMs);
-  if (!signal) return timeout;
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([timeout, signal]);
-  const ac = new AbortController();
-  const onAbort = () => ac.abort();
-  if (signal.aborted || timeout.aborted) {
-    ac.abort();
-  } else {
-    signal.addEventListener("abort", onAbort, { once: true });
-    timeout.addEventListener("abort", onAbort, { once: true });
-  }
-  return ac.signal;
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false) {
   if (maxBytes <= 0) {

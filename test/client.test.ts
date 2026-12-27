@@ -22,6 +22,7 @@ import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../
 import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
 import {
   BudgetError,
+  fetchTransport,
   Http,
   type HttpResponse,
   HttpStatusError,
@@ -1968,5 +1969,77 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("fetchTransport signal propagation", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("passes AbortSignal.timeout directly without AbortSignal.any when caller omits signal", async () => {
+    const timeoutSignal = AbortSignal.timeout(10_000);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeoutSignal);
+    const anySpy = vi.spyOn(AbortSignal, "any");
+
+    let receivedSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      receivedSignal = init?.signal;
+      return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await fetchTransport("https://api.github.com/repos/a/b", { Accept: "application/json" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toBe('{"ok":true}');
+    expect(timeoutSpy).toHaveBeenCalledWith(10_000);
+    expect(anySpy).not.toHaveBeenCalled();
+    expect(receivedSignal).toBe(timeoutSignal);
+    expect(receivedSignal?.aborted).toBe(false);
+  });
+
+  it("propagates active caller aborts with the original abort reason", async () => {
+    let receivedSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn((_input: unknown, init?: RequestInit) => {
+      receivedSignal = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ac = new AbortController();
+    const pending = fetchTransport("https://api.github.com/repos/a/b", {}, ac.signal);
+
+    expect(receivedSignal).toBeInstanceOf(AbortSignal);
+    expect(receivedSignal?.aborted).toBe(false);
+
+    const reason = new Error("caller aborted");
+    ac.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(receivedSignal?.reason).toBe(reason);
+  });
+
+  it("passes an immediately aborted signal preserving the original reason when caller signal is already aborted", async () => {
+    let receivedSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      receivedSignal = init?.signal;
+      if (init?.signal?.aborted) throw init.signal.reason;
+      return new Response("ok", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const ac = new AbortController();
+    const reason = new Error("already aborted");
+    ac.abort(reason);
+
+    await expect(fetchTransport("https://api.github.com/repos/a/b", {}, ac.signal)).rejects.toBe(reason);
+    expect(receivedSignal).toBeInstanceOf(AbortSignal);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(receivedSignal?.reason).toBe(reason);
   });
 });

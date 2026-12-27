@@ -117,17 +117,7 @@ const KEPT_HEADERS = [
 
 function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
-  if (!signal) return timeout;
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([timeout, signal]);
-  const ac = new AbortController();
-  const onAbort = () => ac.abort();
-  if (signal.aborted || timeout.aborted) {
-    ac.abort();
-  } else {
-    signal.addEventListener("abort", onAbort, { once: true });
-    timeout.addEventListener("abort", onAbort, { once: true });
-  }
-  return ac.signal;
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
 /**
