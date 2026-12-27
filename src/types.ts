@@ -312,6 +312,8 @@ export interface RepoData {
   impersonation?: ImpersonationInfo | null;
   mcpRegistry?: McpRegistryInfo;
   npm?: NpmInfo;
+  /** Files read from the claimed repository because its README and paths do not mention the npm package. */
+  npmLinkFiles?: { path: string; text: string }[];
   pypi?: PypiInfo;
   ioc?: { source: string } | null;
   /** Collectors that could not run. */

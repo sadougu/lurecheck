@@ -1,5 +1,6 @@
 import type { GitHubClient } from "./github/client.js";
 import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
+import { npmLinkFiles } from "./rules.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import type {
@@ -7,6 +8,7 @@ import type {
   DailyStars,
   FailureDetail,
   ImpersonationInfo,
+  NpmInfo,
   OwnerInfo,
   ReleaseInfo,
   RepoData,
@@ -200,13 +202,21 @@ export interface CollectDeps {
   iocDisabled?: boolean;
   /** Skip the MCP Registry lookup (tests, offline). */
   skipRegistry?: boolean;
+  /** The npm package that claims this repository. */
+  npm?: NpmInfo;
   now?: Date;
 }
 
 /** Gathers everything the rules need. Each collector may fail on its own; failures are recorded in `missing`. */
 export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<RepoData> {
   const { gh } = deps;
-  const data: RepoData = { ref, missing: [], rateLimited: false, notFound: false };
+  const data: RepoData = {
+    ref,
+    ...(deps.npm ? { npm: deps.npm } : {}),
+    missing: [],
+    rateLimited: false,
+    notFound: false,
+  };
   const failures: FailureDetail[] = [];
   let extraStale = false;
   let extraStaleFetchedAt: number | null = null;
@@ -365,5 +375,21 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   ];
 
   await Promise.all(parallelTasks);
+  const linkFiles = npmLinkFiles(data);
+  if (linkFiles.length > 0) {
+    await runTask("npmLinkFiles", async () => {
+      const reads = await Promise.allSettled(
+        linkFiles.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        }),
+      );
+      data.npmLinkFiles = reads.flatMap((read, i) =>
+        read.status === "fulfilled" && read.value ? [{ path: linkFiles[i]!, text: read.value }] : [],
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+    });
+  }
   return finalize();
 }
