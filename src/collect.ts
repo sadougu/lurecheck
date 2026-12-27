@@ -79,7 +79,9 @@ export function parseCommits(list: Json[]): CommitInfo[] {
 
 export function parseReleases(list: Json[]): ReleaseInfo[] {
   return list.map((r) => ({
+    tagName: typeof r.tag_name === "string" ? r.tag_name : "",
     draft: Boolean(r.draft),
+    prerelease: Boolean(r.prerelease),
     assets: (r.assets ?? []).map((a: Json) => ({
       name: a.name,
       uploader: a.uploader?.login ?? null,
