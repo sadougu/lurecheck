@@ -1252,6 +1252,28 @@ describe("runHookOnInput", () => {
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
   });
+
+  it("denies npm-aliased GitHub specs matching the IOC list in hook mode", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "npm install typescript@github:example-owner/example-lure",
+      "npm install -g typescript@github:example-owner/example-lure",
+      "npx -y typescript@github:example-owner/example-lure",
+      "npm install typescript@example-owner/example-lure",
+      "npm install -g @scope/alias@github:example-owner/example-lure",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+      expect(out?.hookSpecificOutput?.permissionDecisionReason, command).toContain("example-owner/example-lure");
+    }
+  });
 });
 
 describe("targets and IOC lists", () => {

@@ -7,7 +7,7 @@ import {
   refFromMatch,
   refKey,
 } from "./target.js";
-import type { Target } from "./types.js";
+import type { RepoRef, Target } from "./types.js";
 
 /**
  * Packages so widely used that checking them on every `npx` would only add latency.
@@ -411,24 +411,33 @@ function stripVersion(spec: string): string {
   return at === -1 ? effective : effective.slice(0, at);
 }
 
+function unwrapAliasTarget(spec: string): string | null {
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  if (at <= 0 || at === spec.length - 1) return null;
+  return spec.slice(at + 1);
+}
+
+function githubRefFromPackageSpec(spec: string): RepoRef | null {
+  const direct = githubShortRefFromString(spec) ?? githubRefFromString(spec);
+  if (direct) return direct;
+  const aliasTarget = unwrapAliasTarget(spec);
+  if (!aliasTarget) return null;
+  return githubShortRefFromString(aliasTarget) ?? githubRefFromString(aliasTarget);
+}
+
 function isLocalPath(s: string): boolean {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
 }
 
 function isExplicitGithubSpec(spec: string): boolean {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return githubShortRefFromString(spec) !== null;
+  return githubRefFromPackageSpec(spec) !== null;
 }
 
 /** Turns a package spec (npx / npm install argument) into a target. */
 function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
-  const shortRef = githubShortRefFromString(spec);
-  if (shortRef) {
-    out.push({ kind: "github", ref: shortRef, raw: spec });
-    return;
-  }
-  const ref = githubRefFromString(spec);
+  const ref = githubRefFromPackageSpec(spec);
   if (ref) {
     out.push({ kind: "github", ref, raw: spec });
     return;
