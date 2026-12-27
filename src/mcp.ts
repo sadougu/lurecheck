@@ -136,6 +136,8 @@ const scanReportOutputShape = {
     sources: z.number(),
     targets: z.number(),
     skipped: z.number(),
+    truncated: z.boolean(),
+    uncheckedTargets: z.number().int().nonnegative(),
     worstVerdict: verdictSchema.nullable(),
   }),
   results: z.array(
@@ -145,6 +147,8 @@ const scanReportOutputShape = {
     z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() }),
   ),
   unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
+  truncated: z.boolean(),
+  uncheckedTargets: z.array(z.string()),
 };
 
 const MAX_COMMAND_TARGETS = 5;
@@ -220,6 +224,8 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
     unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t)),
   };
 }
 

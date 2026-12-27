@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-GA4X374E.mjs";
+} from "./chunk-O6P7BNBD.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-O6FVNQKS.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -36754,6 +36754,8 @@ var scanReportOutputShape = {
     sources: external_exports.number(),
     targets: external_exports.number(),
     skipped: external_exports.number(),
+    truncated: external_exports.boolean(),
+    uncheckedTargets: external_exports.number().int().nonnegative(),
     worstVerdict: verdictSchema.nullable()
   }),
   results: external_exports.array(
@@ -36762,7 +36764,9 @@ var scanReportOutputShape = {
   skipped: external_exports.array(
     external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })
   ),
-  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
+  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() })),
+  truncated: external_exports.boolean(),
+  uncheckedTargets: external_exports.array(external_exports.string())
 };
 var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
@@ -36827,7 +36831,9 @@ function serializeScanReport(report, lang) {
       ...serializeResult(entry.result, lang)
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) }))
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t))
   };
 }
 function resolveLang(lang) {

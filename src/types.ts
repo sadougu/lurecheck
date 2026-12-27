@@ -174,6 +174,8 @@ export interface ScanSummary {
   targets: number;
   uniqueTargets: number;
   skipped: number;
+  truncated: boolean;
+  uncheckedTargets: number;
   verdicts: Partial<Record<Verdict, number>>;
   worstVerdict: Verdict | null;
 }
@@ -186,6 +188,8 @@ export interface ScanReport {
   results: ScannedEntry[];
   skipped: SkippedEntry[];
   unreadable: UnreadableSource[];
+  truncated: boolean;
+  uncheckedTargets: string[];
 }
 
 // ---- collected data -------------------------------------------------------
