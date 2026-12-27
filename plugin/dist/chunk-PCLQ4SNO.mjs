@@ -3640,7 +3640,8 @@ function npmLinkFiles(data) {
   const files = [...root ? [root] : [], ...nested.map((f) => f.path)];
   if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
   const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
-  return own ? [own] : files.slice(0, 2);
+  if (!own) return files.slice(0, 2);
+  return root ? [own, root] : [own];
 }
 var NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
 var NPM_NAME2 = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
@@ -4339,6 +4340,7 @@ async function collectRepo(ref, deps) {
       );
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
     });
   }
   return finalize();

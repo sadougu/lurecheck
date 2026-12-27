@@ -10,6 +10,8 @@ interface Claim {
   files: Record<string, string>;
   /** Paths whose content GitHub refuses to serve. */
   failing?: string[];
+  /** Paths that are deleted after the file list was read. */
+  gone?: string[];
 }
 
 const manifest = (name: string, more: Record<string, unknown> = {}) => JSON.stringify({ name, ...more });
@@ -62,6 +64,7 @@ async function check(claim: Claim) {
       const path = decodeURIComponent(url.slice(`${base}/contents/`.length));
       reads.push(path);
       if (claim.failing?.includes(path)) return { status: 502, headers: {}, body: "" };
+      if (claim.gone?.includes(path)) return { status: 404, headers: {}, body: "{}" };
       return { status: 200, headers: {}, body: claim.files[path]! };
     }
     if (url.startsWith(`${base}/`)) return json([]);
@@ -362,7 +365,7 @@ describe("unscoped npm packages whose name the repository uses as a word", () =>
           "packages/widget/package.json": manifest("widget"),
         },
       },
-      ["packages/widget/package.json"],
+      ["packages/widget/package.json", "package.json"],
     ],
     [
       // Real: packages/babel-helpers is now published as @babel/helpers, next to more than a hundred other packages.
@@ -377,7 +380,7 @@ describe("unscoped npm packages whose name the repository uses as a word", () =>
           "packages/babel-helpers/package.json": manifest("@babel/helpers"),
         },
       },
-      ["packages/babel-helpers/package.json"],
+      ["packages/babel-helpers/package.json", "package.json"],
     ],
     [
       // Real: the root is a private workspace, and the package is built from a directory with another name.
@@ -456,6 +459,28 @@ describe("unscoped npm packages whose name the repository uses as a word", () =>
     expect(result.verdict).toBe("no-lure-signals");
     expect(result.coverage.complete).toBe(false);
     expect(result.coverage.missing).toContain("npmLinkFiles");
+  });
+
+  it("reports partial coverage when package.json is gone by the time it is read", async () => {
+    const { result, mismatch } = await foo({ "package.json": manifest("@acme/widget") }, { gone: ["package.json"] });
+    expect(mismatch).toBe(false);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.missing).toEqual(["npmLinkFiles"]);
+    // Not a server or network problem, so no such advice either.
+    expect(result.failureReason).toBeUndefined();
+  });
+
+  it("looks at the root package.json too when the directory with the name is private", async () => {
+    const root = manifest("@acme/widget");
+    const { mismatch, reads } = await foo({
+      "package.json": root,
+      "packages/widget/package.json": manifest("widget", { private: true }),
+    });
+    expect(reads).toEqual(["packages/widget/package.json", "package.json"]);
+    expect(mismatch).toBe(true);
+    // The directory settles it when it is published under exactly this name.
+    const published = { "package.json": root, "packages/widget/package.json": manifest("widget") };
+    expect((await foo(published)).mismatch).toBe(false);
   });
 
   it("does not use a package.json that is only published elsewhere", async () => {
