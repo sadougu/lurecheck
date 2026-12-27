@@ -624,6 +624,8 @@ describe("hookTargets", () => {
       "npm install -g typescript@npm:test-lure-pkg",
       "npm i -fg test-lure-pkg",
       "npx -ptest-lure-pkg tsc",
+      "npx --loglevel silent test-lure-pkg",
+      "npm --loglevel silent install -g test-lure-pkg",
     ];
     for (const command of npmCases) {
       const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
@@ -636,6 +638,8 @@ describe("hookTargets", () => {
       'bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"',
       'eval "git clone https://github.com/test-lure/blocked-repo"',
       'bash <<< "git clone https://github.com/test-lure/blocked-repo"',
+      "npx skills add -a claude-code test-lure/blocked-repo",
+      "gh repo clone -u upstream test-lure/blocked-repo",
     ];
     for (const command of ghCases) {
       const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
@@ -1251,6 +1255,29 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
+
+  it("denies IOC-listed repositories even when option-value flags precede the target", async () => {
+    const transport: Transport = async () => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const commands = [
+      "npx --loglevel silent example-owner/example-lure",
+      "npm --loglevel silent install -g example-owner/example-lure",
+      "npx skills add -a claude-code example-owner/example-lure",
+      "gh repo clone -u upstream example-owner/example-lure",
+    ];
+    for (const command of commands) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(decision.results[0]?.verdict, command).toBe("known-malicious");
+      const out = parse(decision.stdout);
+      expect(out.hookSpecificOutput.permissionDecision, command).toBe("deny");
+      expect(out.hookSpecificOutput.permissionDecisionReason, command).toContain("example-owner/example-lure");
+    }
   });
 });
 
