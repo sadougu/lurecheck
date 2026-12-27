@@ -430,15 +430,8 @@ var Http = class {
       await this.writeCache(cacheKey, entry);
     }
     if (this.recordDir) {
-      await mkdir(this.recordDir, { recursive: true, mode: 448 });
-      const fixtureFile = join(this.recordDir, fixtureName(url, accept));
-      await writeFile(fixtureFile, JSON.stringify(entry, null, 1), { mode: 384 });
-      if (process.platform !== "win32") {
-        await chmod(this.recordDir, 448).catch(() => {
-        });
-        await chmod(fixtureFile, 384).catch(() => {
-        });
-      }
+      await mkdir(this.recordDir, { recursive: true });
+      await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }

@@ -803,7 +803,7 @@ describe("Http disk cache", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "restricts cache directories, cache files, and recorded fixtures to owner-only permissions",
+    "restricts cache directories and cache files to owner-only permissions",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "lurecheck-perms-"));
       const prevUmask = process.umask(0o022);
@@ -850,19 +850,6 @@ describe("Http disk cache", () => {
         );
         expect(statSync(existingCacheDir).mode & 0o777).toBe(0o700);
         expect(statSync(existingHttpDir).mode & 0o777).toBe(0o700);
-
-        // Optional fixture recording also uses owner-only permissions.
-        const recordDir = join(root, "fixtures");
-        const httpRecord = new Http({ transport, cacheDir: null, recordDir });
-        await httpRecord.get(
-          "https://api.github.com/repos/org/priv-fixture",
-          { Accept: "application/json", Authorization: "Bearer tok" },
-          60_000,
-        );
-        expect(statSync(recordDir).mode & 0o777).toBe(0o700);
-        const recordedFiles = readdirSync(recordDir);
-        expect(recordedFiles).toHaveLength(1);
-        expect(statSync(join(recordDir, recordedFiles[0]!)).mode & 0o777).toBe(0o600);
       } finally {
         process.umask(prevUmask);
         rmSync(root, { recursive: true, force: true });
