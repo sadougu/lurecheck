@@ -1199,7 +1199,10 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     const pending = checker.check("npm:github-mcp-server", { signal: ac.signal });
     setTimeout(() => ac.abort(), 15);
     const res = await pending;
-    expect(res.verdict).toBe("error");
+    expect(res.verdict).toBe("incomplete");
+    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.missing).toEqual(["npm"]);
+    expect(res.coverage.reason).toBe("fetch-errors");
     expect(abortedUrls).toHaveLength(1);
     expect(abortedUrls[0]).toContain("registry.npmjs.org");
   });
