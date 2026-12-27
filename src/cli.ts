@@ -16,7 +16,7 @@ import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
-const VERSION = "0.1.5";
+const VERSION = "0.1.6";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
 
