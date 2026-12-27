@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## Limitaciones
 
 - lurecheck reconoce engaños del tipo FakeGit. Un repositorio con *código fuente* malicioso, como una falsa prueba técnica, requiere un escáner de código.
-- Un paquete de npm o PyPI recibe `review` cuando el repositorio que indica nunca lo menciona. Así se detectan suplantaciones, pero también se marcan algunos paquetes auténticos, sobre todo de monorepos grandes. La evaluación anterior cubre repositorios, no paquetes.
+- Un paquete de npm recibe `review` cuando nada en el repositorio que indica permite identificarlo. Así se detectan suplantaciones, pero todavía puede marcarse algún paquete auténtico. En una comprobación de 218 paquetes reales de npm sin atestación de procedencia, el 27 de diciembre de 2026, 7 recibieron `review` y algunos de ellos son auténticos. Con los paquetes de PyPI la comprobación es más sencilla: solo se comparan el nombre, el README y las rutas de archivos del repositorio. La evaluación anterior cubre repositorios, no paquetes.
 - Las reglas son públicas, así que un atacante puede esquivar algunas. Las organizaciones verificadas, las entradas en registros oficiales y la procedencia de compilación son mucho más difíciles de falsificar.
 - Si el enlace de descarga solo aparece en un sitio web externo y no en el README, puede pasar inadvertido.
 - El hook lee los comandos, no los ejecuta. No reconoce un comando que se construye en tiempo de ejecución, por ejemplo al decodificar base64.
