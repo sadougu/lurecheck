@@ -216,6 +216,69 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
 ]);
 var words = (s) => new Set(s.trim().split(/\s+/));
 var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
+var SKILLS_VALUE_FLAGS = words(
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config"
+);
+var DEGIT_VALUE_FLAGS = words("-m --mode");
+var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var RUNNER_TOOL_DESCRIPTORS = {
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+};
+var PM_INSTALL_SUBS = words("install i add a isntall global");
+var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...RUNNER_VALUE_FLAGS,
+  ...words(
+    "--scope --init-author-name --init-author-email --init-author-url --init-license --init-module --init-type --init-version"
+  )
+]);
+var PACKAGE_MANAGER_DESCRIPTORS = {
+  npm: {
+    runnerSubcommands: words("exec x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create init innit"),
+    createValueFlags: NPM_CREATE_VALUE_FLAGS
+  },
+  pnpm: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  yarn: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  bun: {
+    runnerSubcommands: words("x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  }
+};
+var GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+var GH_SUBCOMMAND_RULES = [
+  {
+    match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => /^ext(ensions?)?$/.test(sub0 ?? "") && sub1 === "install",
+    valueFlags: GH_EXT_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => sub0 === "release" && sub1 === "download" || sub0 === "run" && sub1 === "download" || sub0 === "pr" && sub1 === "checkout",
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "repo-flag"
+  }
+];
 var NPM_NON_FETCH = words(
   "test t tst run run-script start stop restart publish unpublish info view show list ls ll la why explain outdated version whoami login logout config search docs repo bugs help"
 );
@@ -246,7 +309,7 @@ var NON_FETCH_SUBCOMMANDS = {
 };
 var GLOBAL_VALUE_FLAGS = {
   git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
-  gh: words("-R --repo"),
+  gh: GH_GLOBAL_VALUE_FLAGS,
   go: words("-C"),
   cargo: words("-C --config --color --manifest-path")
 };
@@ -513,14 +576,39 @@ function stripVersion(spec) {
   const at = effective.indexOf("@");
   return at === -1 ? effective : effective.slice(0, at);
 }
+function unwrapAliasTarget(spec) {
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  if (at <= 0 || at === spec.length - 1) return null;
+  return spec.slice(at + 1);
+}
+function githubRefFromPackageSpec(spec) {
+  const direct = githubShortRefFromString(spec) ?? githubRefFromString(spec);
+  if (direct) return direct;
+  const aliasTarget = unwrapAliasTarget(spec);
+  if (!aliasTarget) return null;
+  return githubShortRefFromString(aliasTarget) ?? githubRefFromString(aliasTarget);
+}
 function isLocalPath(s) {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
 }
 function isExplicitGithubSpec(spec) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return githubShortRefFromString(spec) !== null;
+  return githubRefFromPackageSpec(spec) !== null;
 }
 function packageTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromPackageSpec(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = stripVersion(spec).toLowerCase();
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+    return;
+  out.push({ kind: "npm", name, raw: spec });
+}
+function createPackageTarget(spec, out, opts) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const shortRef = githubShortRefFromString(spec);
   if (shortRef) {
@@ -532,18 +620,52 @@ function packageTarget(spec, out, opts) {
     out.push({ kind: "github", ref, raw: spec });
     return;
   }
-  const name = stripVersion(spec).toLowerCase();
-  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+  const stripped = stripVersion(spec).toLowerCase();
+  let normalized;
+  if (stripped.startsWith("@")) {
+    const slash = stripped.indexOf("/");
+    if (slash === -1) {
+      normalized = `${stripped}/create`;
+    } else {
+      const scope = stripped.slice(0, slash);
+      const pkg = stripped.slice(slash + 1);
+      if (!pkg) return;
+      normalized = pkg === "create" || pkg.startsWith("create-") ? `${scope}/${pkg}` : `${scope}/create-${pkg}`;
+    }
+  } else {
+    normalized = stripped.startsWith("create-") ? stripped : `create-${stripped}`;
+  }
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(normalized)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(normalized) || normalized.startsWith("@modelcontextprotocol/server-") || normalized.startsWith("@types/"))) {
     return;
-  out.push({ kind: "npm", name, raw: spec });
+  }
+  out.push({ kind: "npm", name: normalized, raw: spec });
+}
+function extractRunnerToolTarget(toolName, args, out) {
+  const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
+  if (!desc) return;
+  const pos = positionalArgs(args, desc.valueFlags);
+  if (desc.subcommands) {
+    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
+    const spec2 = pos[1 + desc.targetIndex];
+    if (spec2) packageTarget(spec2, out, { skipCommon: false });
+    return;
+  }
+  const spec = pos[desc.targetIndex];
+  if (spec) packageTarget(spec, out, { skipCommon: false });
 }
 var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
 );
 var UV_TOOL_VALUE_FLAGS = words(
-  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable --with-executables-from -C --config-setting --env-file --bin-dir --tool-dir"
 );
+var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...UV_TOOL_VALUE_FLAGS,
+  ...words(
+    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package --refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color --allow-insecure-host"
+  )
+]);
 var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 function parsePypiSpec(spec) {
   const trimmed = spec.trim();
@@ -569,6 +691,27 @@ function pypiTarget(spec, out, opts) {
 function splitWithSpecs(val) {
   return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
 }
+function consumeUvWith(args, i, out, opts) {
+  const a = args[i];
+  let spec = null;
+  let next = i;
+  if (a === "--with" || a === "-w") {
+    if (args[i + 1]) spec = args[++next];
+    else return i;
+  } else if (a.startsWith("--with=")) {
+    spec = a.slice(7);
+  } else if (a.startsWith("-w=")) {
+    spec = a.slice(3);
+  } else if (a.startsWith("-w") && a.length > 2) {
+    spec = a.slice(2);
+  } else {
+    return null;
+  }
+  if (spec) {
+    for (const s of splitWithSpecs(spec)) pypiTarget(s, out, opts);
+  }
+  return next;
+}
 function extractUvTool(args, out, opts) {
   let hasFrom = false;
   let i = 0;
@@ -580,22 +723,34 @@ function extractUvTool(args, out, opts) {
     } else if (a.startsWith("--from=")) {
       hasFrom = true;
       pypiTarget(a.slice(7), out, opts);
-    } else if (a === "--with") {
-      if (args[i + 1]) {
-        for (const s of splitWithSpecs(args[++i])) pypiTarget(s, out, opts);
+    } else {
+      const consumed = consumeUvWith(args, i, out, opts);
+      if (consumed !== null) {
+        i = consumed;
+      } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a === "--") {
+        i++;
+        break;
+      } else if (!a.startsWith("-")) {
+        break;
       }
-    } else if (a.startsWith("--with=")) {
-      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
-    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
-      i++;
-    } else if (a === "--") {
-      i++;
-      break;
-    } else if (!a.startsWith("-")) {
-      break;
     }
   }
   if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+}
+function extractUvRun(args, out, opts) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const consumed = consumeUvWith(args, i, out, opts);
+    if (consumed !== null) {
+      i = consumed;
+    } else if (a === "<<<" || UV_RUN_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--" || !a.startsWith("-")) {
+      break;
+    }
+  }
 }
 function extractPipInstall(args, out, opts) {
   let afterDoubleDash = false;
@@ -855,15 +1010,19 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   pushGithubUrls(verb, args, out);
   const sub = positionalArgs(args);
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GLOBAL_VALUE_FLAGS.gh);
+    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
     const specs = [];
-    if (ghSub[0] === "repo" && (ghSub[1] === "clone" || ghSub[1] === "fork")) specs.push(ghSub[2]);
-    if (/^ext(ensions?)?$/.test(ghSub[0] ?? "") && ghSub[1] === "install") specs.push(ghSub[2]);
-    if (["release download", "run download", "pr checkout"].includes(`${ghSub[0]} ${ghSub[1]}`)) {
-      args.forEach((a, i) => {
-        if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
-        else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
-      });
+    for (const rule of GH_SUBCOMMAND_RULES) {
+      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (rule.extract === "positional") {
+        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
+        specs.push(rulePos[2]);
+      } else {
+        args.forEach((a, i) => {
+          if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
+          else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
+        });
+      }
     }
     for (const spec of specs) {
       const tg = spec ? parseTarget(spec) : null;
@@ -881,7 +1040,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0], out, { skipCommon: false });
+    extractRunnerToolTarget(verb, args, out);
   }
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
@@ -900,6 +1059,10 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       if (second?.value === "run" || second?.value === "install") {
         extractUvTool(rest.slice(second.index + 1), out, opts);
       }
+      return;
+    }
+    if (first?.value === "run") {
+      extractUvRun(args.slice(first.index + 1), out, opts);
       return;
     }
     if (first?.value === "pip") {
@@ -926,24 +1089,24 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   const firstPos = findFirstPositional(args);
-  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx" ? args.slice(firstPos.index + 1) : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x") || verb === "bun" && firstPos?.value === "x" ? args.slice(firstPos.index + 1) : null;
+  const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : pm && firstPos && pm.runnerSubcommands.has(firstPos.value) ? args.slice(firstPos.index + 1) : null;
   if (runner) {
     const { pkg, rest, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
-      const restPos = rest.filter((a) => !a.startsWith("-"));
-      if ((name === "skills" || name === "add-skill") && restPos[0] === "add" && restPos[1]) {
-        packageTarget(restPos[1], out, { skipCommon: false });
-      } else if ((name === "degit" || name === "giget") && restPos[0]) {
-        packageTarget(restPos[0], out, { skipCommon: false });
-      }
+      extractRunnerToolTarget(name, rest, out);
       if (!explicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
-  const installSubs = /* @__PURE__ */ new Set(["install", "i", "add", "a", "isntall", "global"]);
-  if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
+  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
+    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+    if (createTarget) createPackageTarget(createTarget.value, out, opts);
+    return;
+  }
+  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
     const locIdx = flagArgs.indexOf("--location");
