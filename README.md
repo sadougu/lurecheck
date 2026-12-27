@@ -263,7 +263,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## Development
 
 ```bash
-npm ci
+npm ci            # installs dependencies and enables .githooks/pre-commit (staged Biome + typecheck)
 npm run typecheck
 npm test          # offline: recorded API fixtures + rule, parser, CLI, MCP, and hook tests
 npm run build     # bundles dist/ and syncs plugin/dist/

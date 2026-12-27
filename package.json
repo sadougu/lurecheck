@@ -15,6 +15,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "prepare": "node -e \"const { execFileSync } = require('node:child_process'); let inWorkTree = false; try { inWorkTree = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'true'; } catch {} if (inWorkTree) execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { stdio: 'inherit' });\"",
     "build": "tsup && node scripts/copy-plugin-dist.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

@@ -23,6 +23,15 @@ node plugin/dist/cli.mjs --version
 
 `git status --porcelain plugin/dist` must produce no output and `git diff --exit-code -- plugin/dist` must exit `0`.
 
+## Pre-Commit Hook
+
+Running `npm install` or `npm ci` inside a git checkout automatically configures `git config core.hooksPath .githooks` via the `prepare` script in `package.json`. On every `git commit`, `.githooks/pre-commit` runs:
+
+1. `npx --no-install biome check --staged --no-errors-on-unmatched --error-on-warnings` (checks formatting, import order, and lint rules on staged files without modifying the working tree)
+2. `npm run typecheck`
+
+This catches lint, formatting, and TypeScript errors before commits leave a local clone, and complements—rather than replaces—the full Local CI Verification steps above (`npm test`, `npm run build`, and `plugin/dist` drift checks).
+
 ## Formatting and Linting
 
 [Biome](https://biomejs.dev) formats and lints the code; `biome.json` holds the settings. `npm run format` formats files and sorts imports. `npm run lint` checks formatting, import order and lint rules, and treats warnings as errors; CI runs the same command.
