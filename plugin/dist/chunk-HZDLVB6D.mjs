@@ -3558,6 +3558,8 @@ function readmeHasScopedVariant(readmeL, unscoped) {
   );
 }
 var SAMPLE_DIRS = /(^|\/)(templates?|demos?|playgrounds?|sandbox(es)?|e2e|bench(marks?)?|__mocks__|[\w-]+-tests)\//i;
+var isSamplePath = (path) => IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path);
+var isManifestPath = (path) => /(^|\/)package\.json$/i.test(path);
 var MAX_NPM_LINK_FILES = 3;
 function splitNpmName(name) {
   const pkg = name.toLowerCase();
@@ -3565,18 +3567,27 @@ function splitNpmName(name) {
   const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
   return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
 }
-function readmeUsesOwnerScope(readme, owner) {
-  if (/npm\.pkg\.github\.com/i.test(readme)) return false;
-  const inScope = `@${owner.toLowerCase()}/`;
-  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(inScope)}`, "i");
+function readmeInstallsNpm(readme, wanted) {
+  const isScope = wanted.endsWith("/");
+  const end = isScope ? "" : "(?![a-z0-9_-]|\\.(?!svg|png)[a-z0-9_-])";
+  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(wanted)}${end}`, "i");
   return readme.split("\n").some((line) => {
-    if (!line.toLowerCase().includes(inScope)) return false;
+    if (!line.toLowerCase().includes(wanted)) return false;
     if (link.test(line)) return true;
     const command = line.replace(/^\s*[$>]\s+/, "");
-    return extractTargets(command, { skipCommon: false }).some(
-      (t) => t.kind === "npm" && t.name.toLowerCase().startsWith(inScope)
-    );
+    return extractTargets(command, { skipCommon: false }).some((t) => {
+      const name = t.kind === "npm" ? t.name.toLowerCase() : "";
+      return isScope ? name.startsWith(wanted) : name === wanted;
+    });
   });
+}
+function readmeUsesOwnerScope(readme, owner) {
+  return !/npm\.pkg\.github\.com/i.test(readme) && readmeInstallsNpm(readme, `@${owner.toLowerCase()}/`);
+}
+function readmeImports(readme, name) {
+  const quoted = escapeRegExp(name);
+  const example = `(\\brequire\\(\\s*|\\bfrom\\s+|\\bimport\\s+)["']${quoted}["'/]|"${quoted}"\\s*:\\s*"[\\^~]?[\\dx*]`;
+  return new RegExp(example, "i").test(readme);
 }
 function readmeOrPathsNameNpm(npm, meta, readme, tree) {
   const { pkg, scope, unscoped } = splitNpmName(npm.name);
@@ -3595,13 +3606,18 @@ function readmeOrPathsNameNpm(npm, meta, readme, tree) {
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && parts[1] === unscoped;
     return false;
   });
-  return matchesName || matchesReadme || matchesTree || scope === owner && readmeUsesOwnerScope(readme, owner);
+  if (matchesName || matchesReadme || matchesTree) {
+    const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
+    return named ? "named" : "word";
+  }
+  return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
 }
 var wordsOf = (value) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 function npmLinkFiles(data) {
   const { npm, meta, readme, tree } = data;
   if (!npm || npm.hasProvenance || !meta || readme === void 0 || !tree) return [];
-  if (readmeOrPathsNameNpm(npm, meta, readme, tree)) return [];
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  if (mention === "named") return [];
   const { scope, unscoped } = splitNpmName(npm.name);
   const nameWords = /* @__PURE__ */ new Set([...wordsOf(scope ?? ""), ...wordsOf(unscoped)]);
   const lastWord = wordsOf(unscoped).at(-1);
@@ -3621,40 +3637,78 @@ function npmLinkFiles(data) {
       if (isManifest) root = path;
       continue;
     }
-    if (IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path)) continue;
+    if (isSamplePath(path)) continue;
     const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
     if (score <= 0) continue;
     const dir = parts.slice(0, -1).join("/");
     if (isManifest || !byDir.has(dir)) byDir.set(dir, { path, score });
   }
   const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
-  return [...root ? [root] : [], ...nested.map((f) => f.path)].slice(0, MAX_NPM_LINK_FILES);
+  const files = [...root ? [root] : [], ...nested.map((f) => f.path)];
+  if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
+  const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
+  return own ? [own] : files.slice(0, 2);
 }
 var NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
-function fileVouchesForNpm(npm, owner, file) {
-  const { pkg, scope } = splitNpmName(npm.name);
-  if (!/(^|\/)package\.json$/i.test(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
+var NPM_NAME2 = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+function publishedName(manifestText) {
   let manifest;
   try {
-    manifest = JSON.parse(file.text);
+    manifest = JSON.parse(manifestText);
   } catch {
-    return false;
+    return null;
   }
-  if (typeof manifest?.name !== "string") return false;
+  if (typeof manifest?.name !== "string") return null;
   const registry = manifest.publishConfig?.registry;
-  if (manifest.private === true || typeof registry === "string" && !NPM_REGISTRY.test(registry)) return false;
-  const name = manifest.name.toLowerCase();
-  return name === pkg || scope === owner && name.startsWith(`@${owner}/`);
+  if (manifest.private === true || typeof registry === "string" && !NPM_REGISTRY.test(registry)) return null;
+  return manifest.name.toLowerCase();
+}
+function fileVouchesForNpm(npm, owner, file) {
+  const { pkg, scope } = splitNpmName(npm.name);
+  if (!isManifestPath(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
+  const name = publishedName(file.text);
+  return name !== null && (name === pkg || scope === owner && name.startsWith(`@${owner}/`));
+}
+function otherNameInRepo(foo, tree, files) {
+  const packages = tree.files.filter((f) => isManifestPath(f.path) && !isSamplePath(f.path));
+  const isOnlyPackage = packages.length === 1 && !tree.truncated;
+  for (const file of files) {
+    const name = isManifestPath(file.path) ? publishedName(file.text) : null;
+    if (!name || !NPM_NAME2.test(name)) continue;
+    if (name.endsWith(`/${foo}`) || isOnlyPackage && packages[0].path === file.path) return name;
+  }
+  return null;
 }
 var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
   if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
-  if (readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
+  if (mention === "named") return null;
   const owner = ctx.meta.owner.toLowerCase();
-  if ((ctx.data.npmLinkFiles ?? []).some((f) => fileVouchesForNpm(npm, owner, f))) return null;
+  const files = ctx.data.npmLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForNpm(npm, owner, f))) return null;
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  if (mention === "word") {
+    const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
+    if (!otherName) return null;
+    const otherDisplay = sanitizeInlineText(otherName);
+    return ev(
+      "NPM_REPOSITORY_MISMATCH",
+      "signal",
+      40,
+      {
+        en: `npm package "${pkgDisplay}" has no provenance, and ${fullNameDisplay} names its package "${otherDisplay}"`,
+        zh: `npm \u5305 "${pkgDisplay}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u800C ${fullNameDisplay} \u91CC\u7684\u5305\u540D\u662F "${otherDisplay}"`
+      },
+      {
+        en: `"${pkgDisplay}" may be an older name of the same package, or somebody else may have taken the name, so that repository's reputation does not verify it. If you want the package that ${fullNameDisplay} publishes now, check "${otherDisplay}" instead.`,
+        zh: `"${pkgDisplay}" \u53EF\u80FD\u662F\u540C\u4E00\u4E2A\u5305\u7684\u65E7\u540D\u5B57\uFF0C\u4E5F\u53EF\u80FD\u662F\u522B\u4EBA\u62A2\u5148\u5360\u7528\u7684\u540D\u5B57\uFF0C\u56E0\u6B64\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002\u5982\u679C\u60F3\u8981\u7684\u662F ${fullNameDisplay} \u73B0\u5728\u53D1\u5E03\u7684\u5305\uFF0C\u8BF7\u6539\u4E3A\u68C0\u67E5 "${otherDisplay}"\u3002`
+      },
+      { npmPackage: npm.name, claimedRepo: ctx.meta.fullName, repositoryPackage: otherName }
+    );
+  }
   return ev(
     "NPM_REPOSITORY_MISMATCH",
     "signal",
