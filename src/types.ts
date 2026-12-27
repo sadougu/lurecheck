@@ -260,6 +260,7 @@ export interface TreeEntry {
 }
 
 export interface TreeInfo {
+  truncated: boolean;
   files: TreeEntry[];
 }
 

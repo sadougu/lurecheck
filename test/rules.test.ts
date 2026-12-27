@@ -45,7 +45,7 @@ function data(over: Partial<RepoData> = {}, m: Partial<RepoMeta> = {}): RepoData
     readme: "# tool\n\nRun `npm i -g tool`.",
     commits: [],
     releases: [],
-    tree: { files: [{ path: "package.json", size: 300 }] },
+    tree: { truncated: false, files: [{ path: "package.json", size: 300 }] },
     impersonation: null,
     missing: [],
     rateLimited: false,
@@ -107,6 +107,7 @@ describe("README archive lure", () => {
     const d = data({
       readme,
       tree: {
+        truncated: false,
         files: [
           { path: "manifest.json", size: 500 },
           { path: "figures/Software_3.2.zip", size: 900_000 },
@@ -202,7 +203,7 @@ describe("metadata signals", () => {
     const d = data(
       {
         readme: "Download https://github.com/someone/walmart-mcp/raw/main/mcp-walmart-2.2.zip",
-        tree: { files: [{ path: "mcp-walmart-2.2.zip", size: 400_000 }] },
+        tree: { truncated: false, files: [{ path: "mcp-walmart-2.2.zip", size: 400_000 }] },
       },
       { name: "walmart-mcp", description: "Walmart MCP server" },
     );
@@ -297,7 +298,7 @@ describe("rules added after the first evaluation", () => {
   });
 
   it("recognises FakeGit-style archive names and leaves ordinary ones alone", () => {
-    const tree = (paths: string[]) => ({ files: paths.map((path) => ({ path, size: 300_000 })) });
+    const tree = (paths: string[]) => ({ truncated: false, files: paths.map((path) => ({ path, size: 300_000 })) });
     const lure = data({ tree: tree(["pluricipital/Software_v1.8.zip", "watchman/v3.1-alpha.1.zip"]) });
     expect(rulesOf(lure)).toContain("LURE_STYLE_ARCHIVE_NAME");
     const legit = data({
@@ -458,7 +459,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: verifiedOrgOwner,
         readme: "# GitHub MCP Server\nOfficial server.",
-        tree: { files: [{ path: "go.mod", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "go.mod", size: 200 }] },
         npm: {
           name: "free-walmart-mcp",
           repository: { owner: "github", repo: "github-mcp-server" },
@@ -516,7 +517,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: verifiedOrgOwner,
         readme: "# demo-lib\nOfficial library from Verified Org.",
-        tree: { files: [{ path: "src/index.ts", size: 200 }] },
+        tree: { truncated: true, files: [{ path: "src/index.ts", size: 200 }] },
         npm: {
           name: "unrelated-truncated-pkg",
           repository: { owner: "verified-org", repo: "demo-lib" },
@@ -545,7 +546,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: verifiedOrgOwner,
         readme: "# demo-lib\nOfficial library from Verified Org.",
-        tree: { files: [{ path: "src/index.ts", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "src/index.ts", size: 200 }] },
         npm: {
           name: "@untrusted-scope/demo-lib",
           repository: { owner: "verified-org", repo: "demo-lib" },
@@ -574,6 +575,7 @@ describe("hardening rules & evasion fixes", () => {
         owner: verifiedOrgOwner,
         readme: "# demo-lib\nOfficial library from Verified Org.",
         tree: {
+          truncated: false,
           files: [
             { path: "src/index.ts", size: 200 },
             { path: "docs/guide.md", size: 100 },
@@ -597,6 +599,7 @@ describe("hardening rules & evasion fixes", () => {
     const unscopedGeneric = {
       ...scopedSrcCollision,
       tree: {
+        truncated: false,
         files: [
           { path: "src/package.json", size: 200 },
           { path: "lib/index.ts", size: 100 },
@@ -612,6 +615,7 @@ describe("hardening rules & evasion fixes", () => {
         owner: verifiedOrgOwner,
         readme: "# Verified Monorepo\nCollection of packages.",
         tree: {
+          truncated: false,
           files: [
             { path: "packages/widget/package.json", size: 300 },
             { path: "packages/widget/index.ts", size: 100 },
@@ -652,7 +656,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: verifiedOrgOwner,
         readme: "# GitHub MCP Server\nOfficial server.",
-        tree: { files: [{ path: "go.mod", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "go.mod", size: 200 }] },
         pypi: { name: "free-walmart-mcp", repository: { owner: "github", repo: "github-mcp-server" } },
       },
       {
@@ -683,7 +687,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: verifiedOrgOwner,
         readme: "# Fetch server\nRuns over stdio.",
-        tree: { files: [{ path: "pyproject.toml", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "pyproject.toml", size: 200 }] },
         pypi: { name: "mcp-server-fetch", repository: { owner: "github", repo: "mcp_server_fetch" } },
       },
       {
@@ -707,13 +711,13 @@ describe("hardening rules & evasion fixes", () => {
     // Monorepo tree with matching pyproject.toml or __init__.py passes.
     const treePyproject = {
       ...spoofed,
-      tree: { files: [{ path: "packages/free-walmart-mcp/pyproject.toml", size: 300 }] },
+      tree: { truncated: false, files: [{ path: "packages/free-walmart-mcp/pyproject.toml", size: 300 }] },
     };
     expect(rulesOf(treePyproject)).not.toContain("PYPI_REPOSITORY_MISMATCH");
 
     const treeInitPy = {
       ...spoofed,
-      tree: { files: [{ path: "src/free_walmart_mcp/__init__.py", size: 100 }] },
+      tree: { truncated: false, files: [{ path: "src/free_walmart_mcp/__init__.py", size: 100 }] },
     };
     expect(rulesOf(treeInitPy)).not.toContain("PYPI_REPOSITORY_MISMATCH");
 
@@ -726,7 +730,7 @@ describe("hardening rules & evasion fixes", () => {
 
     // Monorepo packages, with or without the repository or owner as a prefix, at any depth.
     const inMonorepo = (name: string, path: string) =>
-      rulesOf({ ...spoofed, pypi: { ...spoofed.pypi!, name }, tree: { files: [{ path, size: 1 }] } });
+      rulesOf({ ...spoofed, pypi: { ...spoofed.pypi!, name }, tree: { truncated: false, files: [{ path, size: 1 }] } });
     expect(inMonorepo("github-mcp-server-cli", "libs/cli/pyproject.toml")).not.toContain("PYPI_REPOSITORY_MISMATCH");
     expect(inMonorepo("github-docs-server", "src/docs-server/setup.py")).not.toContain("PYPI_REPOSITORY_MISMATCH");
     expect(inMonorepo("azure-identity", "sdk/identity/azure-identity/setup.py")).not.toContain(
@@ -739,7 +743,7 @@ describe("hardening rules & evasion fixes", () => {
     // Generic directory name ("src") does not bypass the mismatch check.
     const genericDir = {
       ...spoofed,
-      tree: { files: [{ path: "src/__init__.py", size: 100 }] },
+      tree: { truncated: false, files: [{ path: "src/__init__.py", size: 100 }] },
       pypi: { ...spoofed.pypi!, name: "src" },
     };
     expect(rulesOf(genericDir)).toContain("PYPI_REPOSITORY_MISMATCH");
@@ -783,7 +787,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: acmeOwner,
         readme: "# Acme Agent Toolkit\n\nOfficial CLI is published as `@acme/claude-code`.\n",
-        tree: { files: [{ path: "package.json", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
         npm: {
           name: "claude-code",
           repository: { owner: "acme", repo: "agent-toolkit" },
@@ -803,7 +807,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: acmeOwner,
         readme: "# Acme Scoped Package\n\nInstall the official package with `npm i @acme/widget`.\n",
-        tree: { files: [{ path: "package.json", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
         npm: {
           name: "widget",
           repository: { owner: "acme", repo: "widget" },
@@ -823,7 +827,7 @@ describe("hardening rules & evasion fixes", () => {
       {
         owner: acmeOwner,
         readme: "# Acme Monorepo\n\nInstall `@acme/widget`.\n",
-        tree: { files: [{ path: "packages/widget/package.json", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "packages/widget/package.json", size: 200 }] },
         npm: {
           name: "widget",
           repository: { owner: "acme", repo: "monorepo" },
@@ -880,7 +884,7 @@ describe("hardening rules & evasion fixes", () => {
         owner: acmeOwner,
         readme:
           "# Acme Agent Toolkit\n\nOfficial CLI is published as `@acme/claude-code`.\nSee https://github.com/acme/agent-toolkit.\n",
-        tree: { files: [{ path: "package.json", size: 200 }] },
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
         pypi: {
           name: "tool",
           repository: { owner: "acme", repo: "agent-toolkit" },
@@ -937,6 +941,7 @@ describe("hardening rules & evasion fixes", () => {
         owner: established,
         readme,
         tree: {
+          truncated: false,
           files: [
             { path: "Makefile", size: 1000 },
             { path: "kcpp_src/bin/tool.exe", size: 500_000 },
@@ -1396,7 +1401,7 @@ describe("score breakdown and plain-language rule copy", () => {
     }
 
     const archiveName = runRules(
-      data({ tree: { files: [{ path: "dist/Software_v1.8.zip", size: 300_000 }] } }),
+      data({ tree: { truncated: false, files: [{ path: "dist/Software_v1.8.zip", size: 300_000 }] } }),
       NOW,
     ).find((e) => e.ruleId === "LURE_STYLE_ARCHIVE_NAME")!;
     expect(archiveName).toBeTruthy();

@@ -91,6 +91,7 @@ export function parseReleases(list: Json[]): ReleaseInfo[] {
 
 export function parseTree(j: Json): TreeInfo {
   return {
+    truncated: Boolean(j.truncated),
     files: (j.tree ?? [])
       .filter((t: Json) => t.type === "blob")
       .map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
@@ -341,7 +342,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json<Json>(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { files: [] };
+      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
     }),
     runTask("releases", async () => {
       const list = await gh.json<Json[]>(`${base}/releases?per_page=5`);
@@ -386,6 +387,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       );
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
+      // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
     });
   }
   return finalize();
