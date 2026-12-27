@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-GA4X374E.mjs";
+} from "./chunk-ECWOMYXN.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-4Q3B6URN.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-XZHNKCXW.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36692,6 +36692,7 @@ var coverageSchema = external_exports.looseObject({
   reason: coverageReasonSchema.optional(),
   failures: external_exports.array(failureDetailSchema).optional(),
   resetAt: external_exports.string().optional(),
+  rateLimitResetAt: external_exports.number().optional(),
   stale: external_exports.boolean().optional(),
   staleFetchedAt: external_exports.string().optional(),
   iocStale: external_exports.boolean().optional(),

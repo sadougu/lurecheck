@@ -131,15 +131,60 @@ export function oneLineReason(r: CheckResult, lang: Lang): string {
   return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
 }
 
+/** Formats a human-readable countdown until `resetMs`, or null if `resetMs` is not in the future. */
+export function formatResetCountdown(resetMs: number, nowMs: number, lang: Lang): string | null {
+  const diffMs = resetMs - nowMs;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return null;
+  if (diffMs < 60_000) {
+    const secs = Math.max(1, Math.ceil(diffMs / 1000));
+    return lang === "zh" ? `${secs} 秒` : `${secs}s`;
+  }
+  if (diffMs < 3_600_000) {
+    const mins = Math.ceil(diffMs / 60_000);
+    return lang === "zh" ? `${mins} 分钟` : `${mins}m`;
+  }
+  let hours = Math.floor(diffMs / 3_600_000);
+  let mins = Math.ceil((diffMs % 3_600_000) / 60_000);
+  if (mins === 60) {
+    hours += 1;
+    mins = 0;
+  }
+  if (lang === "zh") {
+    return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
+  }
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
 function failureHint(
   reason: FailureReason,
   lang: Lang,
   resetAt?: string,
   tokenInvalidAlreadyShown = false,
+  rateLimitResetAt?: number,
+  nowMs = Date.now(),
 ): string | null {
   switch (reason) {
-    case "rate-limit":
+    case "rate-limit": {
+      if (rateLimitResetAt !== undefined) {
+        const countdown = formatResetCountdown(rateLimitResetAt, nowMs, lang);
+        if (countdown) {
+          const resetIso = resetAt ?? new Date(rateLimitResetAt).toISOString();
+          return lang === "zh"
+            ? `GitHub API 额度不够（将于 ${countdown} 后重置，时间 ${resetIso}）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
+            : `Ran out of GitHub API quota (resets in ${countdown}, at ${resetIso}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+        }
+        return lang === "zh"
+          ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
+          : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+      }
       if (resetAt) {
+        const parsedMs = Date.parse(resetAt);
+        const countdown = Number.isFinite(parsedMs) ? formatResetCountdown(parsedMs, nowMs, lang) : null;
+        if (countdown) {
+          return lang === "zh"
+            ? `GitHub API 额度不够（将于 ${countdown} 后重置，时间 ${resetAt}）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
+            : `Ran out of GitHub API quota (resets in ${countdown}, at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+        }
         return lang === "zh"
           ? `GitHub API 额度不够（将于 ${resetAt} 重置）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
           : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
@@ -147,6 +192,7 @@ function failureHint(
       return lang === "zh"
         ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
         : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+    }
     case "budget":
       return lang === "zh"
         ? "本次检查的 GitHub API 调用预算已用完，部分数据未采集完成。请稍后重试或单独检查该仓库。"
@@ -179,7 +225,7 @@ function failureHint(
   }
 }
 
-export function formatResult(r: CheckResult, lang: Lang, color = false): string {
+export function formatResult(r: CheckResult, lang: Lang, color = false, nowMs = Date.now()): string {
   const paint = painter(color);
   const lines: string[] = [];
   const noRepoLabel = lang === "zh" ? "未找到关联仓库" : "no repository found";
@@ -288,7 +334,7 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   const rawResetAt = r.resetAt ?? r.coverage.resetAt;
   const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
   if (reason) {
-    const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
+    const hint = failureHint(reason, lang, resetAt, isTokenInvalid, r.coverage.rateLimitResetAt, nowMs);
     if (hint) lines.push(paint("yellow", hint));
   }
 
@@ -431,7 +477,13 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   if (rateLimitedEntry) {
     const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
     const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
-    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+    const hint = failureHint(
+      "rate-limit",
+      lang,
+      resetAt,
+      tokenInvalid,
+      rateLimitedEntry.result.coverage.rateLimitResetAt,
+    );
     if (hint) warnings.push(hint);
   }
 

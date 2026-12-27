@@ -19,14 +19,23 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 import { Checker } from "../src/check.js";
 import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../src/collect.js";
-import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
+import {
+  discoverToken,
+  discoverTokenWithSource,
+  discoverTokenWithSourceAsync,
+  GitHubClient,
+  resourceFor,
+} from "../src/github/client.js";
 import {
   BudgetError,
+  clearCache,
   Http,
   type HttpResponse,
   HttpStatusError,
+  inspectCache,
   RateLimitError,
   readResponseBody,
+  redactSecrets,
   type Transport,
 } from "../src/github/http.js";
 import { IocStore } from "../src/sources/ioc.js";
@@ -1968,5 +1977,167 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("diagnostics, warnings, redaction, and cache helpers", () => {
+  it("discoverTokenWithSource reports env var name, gh-cli, or none", async () => {
+    expect(discoverTokenWithSource({ LURECHECK_GITHUB_TOKEN: "tok1", GITHUB_TOKEN: "tok2" })).toEqual({
+      token: "tok1",
+      source: "LURECHECK_GITHUB_TOKEN",
+    });
+    expect(discoverTokenWithSource({ GITHUB_TOKEN: "tok2" })).toEqual({
+      token: "tok2",
+      source: "GITHUB_TOKEN",
+    });
+    expect(discoverTokenWithSource({ GH_TOKEN: "tok3" })).toEqual({
+      token: "tok3",
+      source: "GH_TOKEN",
+    });
+    expect(discoverTokenWithSource({ LURECHECK_NO_GH: "1" })).toEqual({
+      token: null,
+      source: "none",
+    });
+
+    childProcessMock.execFileSync.mockReturnValueOnce(Buffer.from("gho_sync_token\n"));
+    expect(discoverTokenWithSource({})).toEqual({
+      token: "gho_sync_token",
+      source: "gh-cli",
+    });
+
+    childProcessMock.execFile.mockImplementationOnce(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, "gho_async_token\n", "");
+        return {} as never;
+      },
+    );
+    expect(await discoverTokenWithSourceAsync({})).toEqual({
+      token: "gho_async_token",
+      source: "gh-cli",
+    });
+  });
+
+  it("emits exactly one HTTP 401 fallback warning per PoolState across concurrent forCheck views", async () => {
+    const warnings: string[] = [];
+    const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+      if (headers.Authorization) {
+        await new Promise((r) => setTimeout(r, 15));
+        return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+      }
+      return { status: 200, headers: {}, body: '{"ok":true}' };
+    };
+
+    const root = new GitHubClient({
+      transport,
+      cacheDir: null,
+      token: "ghp_revokedToken1234567890",
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    const a = root.forCheck();
+    const b = root.forCheck();
+    const [resA, resB] = await Promise.all([a.json("/repos/acme/one"), b.json("/repos/acme/two")]);
+    expect(resA).toEqual({ ok: true });
+    expect(resB).toEqual({ ok: true });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("401");
+    expect(warnings[0]).not.toContain("ghp_revokedToken1234567890");
+
+    // Subsequent call after fallback does not emit another warning.
+    expect(await root.forCheck().json("/repos/acme/three")).toEqual({ ok: true });
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("logs cache status, HTTP status, and duration in Http debug callback with Authorization redacted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-http-debug-"));
+    try {
+      const logs: string[] = [];
+      const secret = "ghp_superSecretToken1234567890";
+      const transport: Transport = async (): Promise<HttpResponse> => ({
+        status: 200,
+        headers: { etag: '"e1"' },
+        body: '{"ok":true}',
+      });
+
+      const http = new Http({ transport, cacheDir: dir, debug: (m) => logs.push(m) });
+      const url = "https://api.github.com/repos/acme/debug";
+      const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${secret}` };
+
+      await http.get(url, headers, 60_000);
+      await http.get(url, headers, 60_000);
+
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toContain("[cache-miss]");
+      expect(logs[0]).toContain("status=200");
+      expect(logs[0]).toMatch(/\d+ms/);
+      expect(logs[0]).toContain("[REDACTED]");
+      expect(logs[1]).toContain("[cache-hit:memory]");
+      for (const line of logs) {
+        expect(line).not.toContain(secret);
+      }
+
+      expect(redactSecrets(`Authorization: Bearer ${secret}`)).toBe("Authorization: [REDACTED]");
+      expect(redactSecrets(`token ${secret}`)).toBe("token [REDACTED]");
+      expect(redactSecrets(`github_pat_1234567890abcdef`)).toBe("[REDACTED]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("inspectCache and clearCache measure and delete files without throwing on missing dirs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cache-helper-"));
+    try {
+      const missing = join(dir, "nope");
+      expect(await inspectCache(missing)).toMatchObject({ path: missing, exists: false, files: 0, bytes: 0 });
+      expect(await clearCache(missing)).toEqual({ path: missing, removedFiles: 0, freedBytes: 0, errors: 0 });
+
+      const http = new Http({
+        cacheDir: dir,
+        transport: async () => ({ status: 200, headers: {}, body: '{"hello":"world"}' }),
+      });
+      await http.get("https://example.com/a", {}, 60_000);
+      await http.get("https://example.com/b", {}, 60_000);
+
+      const stats = await inspectCache(dir);
+      expect(stats.exists).toBe(true);
+      expect(stats.files).toBe(2);
+      expect(stats.bytes).toBeGreaterThan(0);
+      expect(stats.writable).toBe(true);
+
+      const cleared = await clearCache(dir);
+      expect(cleared.removedFiles).toBe(2);
+      expect(cleared.freedBytes).toBe(stats.bytes);
+      expect(cleared.errors).toBe(0);
+
+      const after = await inspectCache(dir);
+      expect(after.files).toBe(0);
+      expect(after.bytes).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("populates coverage.rateLimitResetAt from gh.coreResetAt on rate-limited checks", async () => {
+    const resetSec = Math.floor(Date.now() / 1000) + 1200;
+    const transport: Transport = async (): Promise<HttpResponse> => ({
+      status: 403,
+      headers: {
+        "x-ratelimit-resource": "core",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(resetSec),
+      },
+      body: '{"message":"API rate limit exceeded"}',
+    });
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const res = await checker.check("acme/limited");
+    expect(res.verdict).toBe("incomplete");
+    expect(res.coverage.reason).toBe("rate-limit");
+    expect(res.coverage.rateLimitResetAt).toBe(resetSec * 1000);
+    expect(res.coverage.resetAt).toBe(new Date(resetSec * 1000).toISOString());
   });
 });

@@ -53,6 +53,8 @@ export interface Coverage {
   failures?: FailureDetail[];
   /** ISO timestamp when the GitHub core quota resets, if known. */
   resetAt?: string;
+  /** Epoch timestamp (ms) when the GitHub core quota resets, if known. */
+  rateLimitResetAt?: number;
   /** True when at least one response was served from stale disk cache. */
   stale?: boolean;
   /** ISO timestamp of the oldest stale cached response used. */
@@ -302,6 +304,7 @@ export interface RepoData {
   rateLimited: boolean;
   notFound: boolean;
   resetAt?: string;
+  rateLimitResetAt?: number;
   stale?: boolean;
   staleFetchedAt?: string;
   iocStale?: boolean;

@@ -71,6 +71,7 @@ export function coverageOf(data: RepoData): Coverage {
     ...(reason ? { reason } : {}),
     ...(data.failures && data.failures.length > 0 ? { failures: data.failures } : {}),
     ...(data.resetAt ? { resetAt: data.resetAt } : {}),
+    ...(data.rateLimitResetAt !== undefined ? { rateLimitResetAt: data.rateLimitResetAt } : {}),
     ...(data.stale ? { stale: true } : {}),
     ...(data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {}),
     ...(data.iocStale ? { iocStale: true } : {}),

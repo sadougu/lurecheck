@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FailureReason } from "../types.js";
@@ -203,6 +204,176 @@ export function defaultCacheDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(base, "lurecheck");
 }
 
+/** Redacts Authorization headers and GitHub token patterns before writing logs to stderr. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\b(authorization\s*[:=]\s*)(?:bearer\s+|token\s+)?[^\s,;'"}\]]+/gi, "$1[REDACTED]")
+    .replace(/\b(Bearer|token)\s+[A-Za-z0-9_.-]{8,}\b/g, "$1 [REDACTED]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/g, "[REDACTED]");
+}
+
+export interface CacheStats {
+  path: string;
+  exists: boolean;
+  files: number;
+  bytes: number;
+  writable: boolean;
+  error?: string;
+}
+
+export interface ClearCacheResult {
+  path: string;
+  removedFiles: number;
+  freedBytes: number;
+  errors: number;
+}
+
+export interface CachedUrlInfo {
+  cached: boolean;
+  fetchedAt: number | null;
+  status: number | null;
+}
+
+async function isDirWritable(dir: string): Promise<boolean> {
+  try {
+    await access(dir, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Measures cached files and total size under `cacheDir` without throwing on missing or unreadable directories. */
+export async function inspectCache(cacheDir: string = defaultCacheDir()): Promise<CacheStats> {
+  let exists = false;
+  try {
+    const s = await stat(cacheDir);
+    exists = s.isDirectory();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { path: cacheDir, exists: false, files: 0, bytes: 0, writable: false };
+    }
+    return {
+      path: cacheDir,
+      exists: false,
+      files: 0,
+      bytes: 0,
+      writable: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  if (!exists) {
+    return { path: cacheDir, exists: false, files: 0, bytes: 0, writable: false };
+  }
+
+  let files = 0;
+  let bytes = 0;
+  let firstError: string | undefined;
+
+  const walk = async (dir: string): Promise<void> => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        try {
+          const s = await stat(full);
+          files++;
+          bytes += s.size;
+        } catch (err) {
+          if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+  };
+
+  await walk(cacheDir);
+  const writable = await isDirWritable(cacheDir);
+  return {
+    path: cacheDir,
+    exists: true,
+    files,
+    bytes,
+    writable,
+    ...(firstError ? { error: firstError } : {}),
+  };
+}
+
+/** Deletes cached files under `cacheDir` without throwing on missing or read-only directories. */
+export async function clearCache(cacheDir: string = defaultCacheDir()): Promise<ClearCacheResult> {
+  let removedFiles = 0;
+  let freedBytes = 0;
+  let errors = 0;
+
+  try {
+    const s = await stat(cacheDir);
+    if (!s.isDirectory()) return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 0 };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 0 };
+    }
+    return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 1 };
+  }
+
+  const sweep = async (dir: string): Promise<void> => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      errors++;
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await sweep(full);
+      } else if (entry.isFile()) {
+        let size = 0;
+        try {
+          size = (await stat(full)).size;
+        } catch {
+          /* ignore stat error before unlink */
+        }
+        try {
+          await unlink(full);
+          removedFiles++;
+          freedBytes += size;
+        } catch {
+          errors++;
+        }
+      }
+    }
+  };
+
+  await sweep(cacheDir);
+  return { path: cacheDir, removedFiles, freedBytes, errors };
+}
+
+/** Inspects on-disk cache metadata for a specific URL and Accept header without making network calls. */
+export async function inspectCachedUrl(
+  url: string,
+  accept: string,
+  cacheDir: string = defaultCacheDir(),
+): Promise<CachedUrlInfo> {
+  const key = cacheKeyFor(url, accept, false);
+  const file = join(cacheDir, "http", `${key}.json`);
+  try {
+    const entry = JSON.parse(await readFile(file, "utf8")) as Partial<CacheEntry>;
+    const fetchedAt = typeof entry.fetchedAt === "number" && Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : null;
+    const status = typeof entry.status === "number" ? entry.status : null;
+    return { cached: true, fetchedAt, status };
+  } catch {
+    return { cached: false, fetchedAt: null, status: null };
+  }
+}
+
 function keyFor(url: string, accept: string): string {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
 }
@@ -309,6 +480,8 @@ export interface HttpOptions {
   memoryCacheMaxEntries?: number;
   /** Maximum total approximate payload bytes in the in-memory LRU cache. Default: 16 MiB. Set to 0 to disable. */
   memoryCacheMaxBytes?: number;
+  /** Optional debug logger receiving sanitized HTTP request diagnostics (cache status, HTTP status, duration). */
+  debug?: (message: string) => void;
 }
 
 export interface HttpGetOptions {
@@ -343,6 +516,7 @@ export class Http {
   readonly recordDir: string | null;
   readonly userAgent: string;
   readonly maxStaleMs: number;
+  private readonly debug?: (message: string) => void;
   private readonly memoryCache: MemoryLruCache;
   private readonly inFlight = new Map<string, InFlightEntry>();
 
@@ -352,6 +526,7 @@ export class Http {
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
+    this.debug = opts.debug;
     const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs =
       opts.maxStaleMs !== undefined
@@ -362,6 +537,13 @@ export class Http {
     const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
     const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
     this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
+  }
+
+  private logDebug(url: string, cacheStatus: string, status: number | string, startMs: number, authed: boolean): void {
+    if (!this.debug) return;
+    const durationMs = Math.max(0, Date.now() - startMs);
+    const authTag = authed ? " auth=Bearer [REDACTED]" : "";
+    this.debug(redactSecrets(`GET ${url} [${cacheStatus}] status=${status} ${durationMs}ms${authTag}`));
   }
 
   /**
@@ -378,6 +560,7 @@ export class Http {
     signal?: AbortSignal,
     opts?: HttpGetOptions,
   ): Promise<HttpGetResult> {
+    const startMs = Date.now();
     const accept = headers.Accept ?? headers.accept ?? "";
     const authed = Boolean(headers.Authorization ?? headers.authorization);
 
@@ -385,9 +568,11 @@ export class Http {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       try {
         const entry = JSON.parse(await readFile(file, "utf8")) as CacheEntry;
+        this.logDebug(url, "fixture", entry.status, startMs, authed);
         return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+          this.logDebug(url, "fixture-miss", 599, startMs, authed);
           return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
         }
         throw err;
@@ -403,6 +588,7 @@ export class Http {
 
     const memCached = this.memoryCache.get(cacheKey);
     if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      this.logDebug(url, "cache-hit:memory", memCached.status, startMs, authed);
       return { response: memCached, fromNetwork: false, stale: false, fetchedAt: memCached.fetchedAt };
     }
 
@@ -410,7 +596,9 @@ export class Http {
     if (ttlMs > 0) {
       const existing = this.inFlight.get(cacheKey);
       if (existing) {
-        return this.awaitInFlight(cacheKey, existing, signal, false);
+        const res = await this.awaitInFlight(cacheKey, existing, signal, false);
+        this.logDebug(url, "coalesced", res.response.status, startMs, authed);
+        return res;
       }
     }
 
@@ -419,6 +607,7 @@ export class Http {
     const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
     if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
+      this.logDebug(url, "cache-hit:disk", cached.status, startMs, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
 
@@ -436,8 +625,10 @@ export class Http {
         await opts.beforeNetwork();
       } catch (err) {
         if (staleEligible && cached) {
+          this.logDebug(url, "stale-cache", cached.status, startMs, authed);
           return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
         }
+        this.logDebug(url, "blocked", err instanceof Error ? err.name : "error", startMs, authed);
         throw err;
       }
     }
@@ -449,7 +640,9 @@ export class Http {
       // Re-check in-flight map after async disk read / beforeNetwork so same-tick racers coalesce.
       const existing = this.inFlight.get(cacheKey);
       if (existing) {
-        return this.awaitInFlight(cacheKey, existing, signal, false);
+        const res = await this.awaitInFlight(cacheKey, existing, signal, false);
+        this.logDebug(url, "coalesced", res.response.status, startMs, authed);
+        return res;
       }
 
       const controller = new AbortController();
@@ -471,6 +664,8 @@ export class Http {
         staleEligible,
         controller.signal,
         opts,
+        startMs,
+        authed,
       ).finally(() => {
         entry.settled = true;
         if (this.inFlight.get(cacheKey) === entry) {
@@ -486,7 +681,7 @@ export class Http {
       return this.awaitInFlight(cacheKey, entry, signal, true);
     }
 
-    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts);
+    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts, startMs, authed);
   }
 
   private awaitInFlight(
@@ -544,6 +739,8 @@ export class Http {
     staleEligible: boolean,
     signal: AbortSignal | undefined,
     opts: HttpGetOptions | undefined,
+    startMs: number,
+    authed: boolean,
   ): Promise<HttpGetResult> {
     let res: HttpResponse;
     try {
@@ -555,8 +752,10 @@ export class Http {
       );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
+        this.logDebug(url, "stale-cache", cached.status, startMs, authed);
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
       }
+      this.logDebug(url, "network-error", err instanceof Error ? err.message : String(err), startMs, authed);
       throw err;
     }
 
@@ -565,11 +764,13 @@ export class Http {
       const refreshed: CacheEntry = { ...cached, fetchedAt: refreshedAt };
       this.memoryCache.set(cacheKey, refreshed);
       await this.writeCache(cacheKey, refreshed);
+      this.logDebug(url, "revalidated", 304, startMs, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
 
     if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
+      this.logDebug(url, "stale-cache", `${cached.status} (live ${res.status})`, startMs, authed);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
 
@@ -583,6 +784,7 @@ export class Http {
       await mkdir(this.recordDir, { recursive: true });
       await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
+    this.logDebug(url, this.cacheDir ? "cache-miss" : "no-cache", res.status, startMs, authed);
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
 

@@ -14,18 +14,29 @@ const API_TTL_MS = 15 * 60 * 1000;
 const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
 const GH_TOKEN_TIMEOUT_MS = 1500;
 
-function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
-  for (const key of TOKEN_ENV_KEYS) {
-    const v = env[key]?.trim();
-    if (v) return { token: v, skipGh: true };
-  }
-  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+export type TokenSource = (typeof TOKEN_ENV_KEYS)[number] | "gh-cli" | "none";
+
+export interface DiscoveredToken {
+  token: string | null;
+  source: TokenSource;
 }
 
-/** Finds a GitHub token without ever asking for one: env vars first, then the gh CLI. */
-export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | null {
-  const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return token;
+function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): {
+  token: string | null;
+  source: TokenSource;
+  skipGh: boolean;
+} {
+  for (const key of TOKEN_ENV_KEYS) {
+    const v = env[key]?.trim();
+    if (v) return { token: v, source: key, skipGh: true };
+  }
+  return { token: null, source: "none", skipGh: env.LURECHECK_NO_GH === "1" };
+}
+
+/** Finds a GitHub token and its source without ever asking for one: env vars first, then the gh CLI. */
+export function discoverTokenWithSource(env: NodeJS.ProcessEnv = process.env): DiscoveredToken {
+  const { token, source, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return { token, source };
   try {
     const out = execFileSync("gh", ["auth", "token"], {
       timeout: GH_TOKEN_TIMEOUT_MS,
@@ -33,16 +44,16 @@ export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | nu
     })
       .toString()
       .trim();
-    return out || null;
+    return out ? { token: out, source: "gh-cli" } : { token: null, source: "none" };
   } catch {
-    return null;
+    return { token: null, source: "none" };
   }
 }
 
-/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
+/** Async version of discoverTokenWithSource that avoids blocking startup with a synchronous gh subprocess. */
+export function discoverTokenWithSourceAsync(env: NodeJS.ProcessEnv = process.env): Promise<DiscoveredToken> {
+  const { token, source, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve({ token, source });
   return new Promise((resolve) => {
     try {
       execFile(
@@ -51,17 +62,27 @@ export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promis
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
           if (err) {
-            resolve(null);
+            resolve({ token: null, source: "none" });
             return;
           }
           const trimmed = String(stdout ?? "").trim();
-          resolve(trimmed || null);
+          resolve(trimmed ? { token: trimmed, source: "gh-cli" } : { token: null, source: "none" });
         },
       );
     } catch {
-      resolve(null);
+      resolve({ token: null, source: "none" });
     }
   });
+}
+
+/** Finds a GitHub token without ever asking for one: env vars first, then the gh CLI. */
+export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  return discoverTokenWithSource(env).token;
+}
+
+/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
+export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return discoverTokenWithSourceAsync(env).then((r) => r.token);
 }
 
 export interface GitHubClientOptions extends HttpOptions {
@@ -70,6 +91,8 @@ export interface GitHubClientOptions extends HttpOptions {
   budget?: number;
   /** When the per-minute search quota runs out, wait for it to reset (batch runs) instead of skipping the search. */
   waitOnSearchLimit?: boolean;
+  /** Optional callback invoked for non-fatal warnings (e.g., HTTP 401 token fallback). */
+  onWarning?: (message: string) => void;
 }
 
 /** GitHub counts quota per pool: search has its own 30/minute (10 unauthenticated) budget. */
@@ -102,6 +125,7 @@ interface PoolState {
   tokenResolved: boolean;
   tokenPromise: Promise<string | null> | null;
   tokenInvalid: boolean;
+  tokenInvalidWarned: boolean;
 }
 
 export class GitHubClient {
@@ -112,12 +136,14 @@ export class GitHubClient {
   staleFetchedAt: number | null = null;
   readonly signal?: AbortSignal;
   private readonly waitOnSearchLimit: boolean;
+  private readonly onWarning?: (message: string) => void;
   private readonly state: PoolState;
 
   constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; state: PoolState; signal?: AbortSignal }) {
     this.http = shared?.http ?? new Http(opts);
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
+    this.onWarning = opts.onWarning;
     if (shared) {
       this.state = shared.state;
     } else {
@@ -139,6 +165,7 @@ export class GitHubClient {
         tokenResolved,
         tokenPromise: null,
         tokenInvalid: false,
+        tokenInvalidWarned: false,
       };
     }
     this.signal = shared?.signal;
@@ -147,7 +174,7 @@ export class GitHubClient {
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal?: AbortSignal): GitHubClient {
     return new GitHubClient(
-      { budget, waitOnSearchLimit: this.waitOnSearchLimit },
+      { budget, waitOnSearchLimit: this.waitOnSearchLimit, onWarning: this.onWarning },
       { http: this.http, state: this.state, signal: signal ?? this.signal },
     );
   }
@@ -307,6 +334,12 @@ export class GitHubClient {
       // A stale or revoked token must not make every repository look "not-found".
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
+        if (!this.state.tokenInvalidWarned) {
+          this.state.tokenInvalidWarned = true;
+          this.onWarning?.(
+            "GitHub token was rejected (HTTP 401); falling back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
+          );
+        }
         return this.get(path, accept, false, maxBodyBytes);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);

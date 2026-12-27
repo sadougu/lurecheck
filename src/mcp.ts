@@ -67,6 +67,7 @@ const coverageSchema = z.looseObject({
   reason: coverageReasonSchema.optional(),
   failures: z.array(failureDetailSchema).optional(),
   resetAt: z.string().optional(),
+  rateLimitResetAt: z.number().optional(),
   stale: z.boolean().optional(),
   staleFetchedAt: z.string().optional(),
   iocStale: z.boolean().optional(),

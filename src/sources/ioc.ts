@@ -21,7 +21,7 @@ export const IOC_SOURCES: IocSource[] = [
   },
 ];
 
-const IOC_TTL_MS = 24 * 60 * 60 * 1000;
+export const IOC_TTL_MS = 24 * 60 * 60 * 1000;
 const LOCAL_SOURCE = "local";
 
 export class IocStore {

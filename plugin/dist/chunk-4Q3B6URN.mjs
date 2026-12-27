@@ -11,7 +11,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-XZHNKCXW.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -978,13 +978,49 @@ function resultSubject(r) {
   if (cleanPkg) return repo ? `${cleanPkg} \u2192 ${repo}` : cleanPkg;
   return repo ?? sanitizeInlineText(r.target);
 }
-function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
+function formatResetCountdown(resetMs, nowMs, lang) {
+  const diffMs = resetMs - nowMs;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return null;
+  if (diffMs < 6e4) {
+    const secs = Math.max(1, Math.ceil(diffMs / 1e3));
+    return lang === "zh" ? `${secs} \u79D2` : `${secs}s`;
+  }
+  if (diffMs < 36e5) {
+    const mins2 = Math.ceil(diffMs / 6e4);
+    return lang === "zh" ? `${mins2} \u5206\u949F` : `${mins2}m`;
+  }
+  let hours = Math.floor(diffMs / 36e5);
+  let mins = Math.ceil(diffMs % 36e5 / 6e4);
+  if (mins === 60) {
+    hours += 1;
+    mins = 0;
+  }
+  if (lang === "zh") {
+    return mins > 0 ? `${hours} \u5C0F\u65F6 ${mins} \u5206\u949F` : `${hours} \u5C0F\u65F6`;
+  }
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false, rateLimitResetAt, nowMs = Date.now()) {
   switch (reason) {
-    case "rate-limit":
+    case "rate-limit": {
+      if (rateLimitResetAt !== void 0) {
+        const countdown = formatResetCountdown(rateLimitResetAt, nowMs, lang);
+        if (countdown) {
+          const resetIso = resetAt ?? new Date(rateLimitResetAt).toISOString();
+          return lang === "zh" ? `GitHub API \u989D\u5EA6\u4E0D\u591F\uFF08\u5C06\u4E8E ${countdown} \u540E\u91CD\u7F6E\uFF0C\u65F6\u95F4 ${resetIso}\uFF09\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002` : `Ran out of GitHub API quota (resets in ${countdown}, at ${resetIso}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+        }
+        return lang === "zh" ? "GitHub API \u989D\u5EA6\u4E0D\u591F\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002" : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+      }
       if (resetAt) {
+        const parsedMs = Date.parse(resetAt);
+        const countdown = Number.isFinite(parsedMs) ? formatResetCountdown(parsedMs, nowMs, lang) : null;
+        if (countdown) {
+          return lang === "zh" ? `GitHub API \u989D\u5EA6\u4E0D\u591F\uFF08\u5C06\u4E8E ${countdown} \u540E\u91CD\u7F6E\uFF0C\u65F6\u95F4 ${resetAt}\uFF09\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002` : `Ran out of GitHub API quota (resets in ${countdown}, at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+        }
         return lang === "zh" ? `GitHub API \u989D\u5EA6\u4E0D\u591F\uFF08\u5C06\u4E8E ${resetAt} \u91CD\u7F6E\uFF09\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002` : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
       }
       return lang === "zh" ? "GitHub API \u989D\u5EA6\u4E0D\u591F\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002" : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+    }
     case "budget":
       return lang === "zh" ? "\u672C\u6B21\u68C0\u67E5\u7684 GitHub API \u8C03\u7528\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u90E8\u5206\u6570\u636E\u672A\u91C7\u96C6\u5B8C\u6210\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u5355\u72EC\u68C0\u67E5\u8BE5\u4ED3\u5E93\u3002" : "Reached the per-check GitHub API call budget before all collectors finished. Retry later or check a single repository.";
     case "token-invalid":
@@ -1002,7 +1038,7 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
       return lang === "zh" ? "\u56E0\u7F51\u7EDC\u9519\u8BEF\u65E0\u6CD5\u8FDE\u63A5\u8FDC\u7A0B\u670D\u52A1\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002" : "Could not reach the remote service due to a network error. Check your internet connection or proxy settings and retry.";
   }
 }
-function formatResult(r, lang, color = false) {
+function formatResult(r, lang, color = false, nowMs = Date.now()) {
   const paint = painter(color);
   const lines = [];
   const noRepoLabel = lang === "zh" ? "\u672A\u627E\u5230\u5173\u8054\u4ED3\u5E93" : "no repository found";
@@ -1076,7 +1112,7 @@ function formatResult(r, lang, color = false) {
   const rawResetAt = r.resetAt ?? r.coverage.resetAt;
   const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
   if (reason) {
-    const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
+    const hint = failureHint(reason, lang, resetAt, isTokenInvalid, r.coverage.rateLimitResetAt, nowMs);
     if (hint) lines.push(paint("yellow", hint));
   }
   if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
@@ -1186,7 +1222,13 @@ function formatScanReport(report, lang, color = false) {
   if (rateLimitedEntry) {
     const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
     const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
-    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+    const hint = failureHint(
+      "rate-limit",
+      lang,
+      resetAt,
+      tokenInvalid,
+      rateLimitedEntry.result.coverage.rateLimitResetAt
+    );
     if (hint) warnings.push(hint);
   }
   if (warnings.length > 0) {
@@ -1213,6 +1255,7 @@ export {
   detectLang,
   VERDICT_LABEL,
   resultSubject,
+  formatResetCountdown,
   formatResult,
   formatScanReport
 };

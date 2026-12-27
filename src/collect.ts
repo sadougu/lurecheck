@@ -244,6 +244,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     if (gh.tokenInvalid) data.tokenInvalid = true;
     if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
       data.resetAt = new Date(gh.coreResetAt).toISOString();
+      data.rateLimitResetAt = gh.coreResetAt;
     }
     const stale = gh.stale || extraStale;
     if (stale) {

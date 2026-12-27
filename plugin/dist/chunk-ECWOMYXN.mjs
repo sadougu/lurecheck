@@ -2,30 +2,38 @@ import {
   detectLang,
   extractTargets,
   extractTargetsFromArgv,
+  formatResetCountdown,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-4Q3B6URN.mjs";
 import {
+  API,
   Checker,
   EXIT_CODES,
   Http,
   IOC_SOURCES,
+  IOC_TTL_MS,
   IocStore,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  clearCache,
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
+  discoverTokenWithSourceAsync,
   githubRefFromString,
+  inspectCache,
+  inspectCachedUrl,
   mapLimited,
   parseLang,
   parseTarget,
+  redactSecrets,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-XZHNKCXW.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -792,6 +800,8 @@ function parseFlags(args) {
     lang: null,
     langError: null,
     noIoc: false,
+    noCache: false,
+    verbose: false,
     scope: null,
     help: false,
     unknown: [],
@@ -808,6 +818,10 @@ function parseFlags(args) {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (a === "--no-cache") {
+      f.noCache = true;
+    } else if (a === "--verbose") {
+      f.verbose = true;
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -849,6 +863,14 @@ function parseFlags(args) {
   }
   return f;
 }
+function writeDebug(msg) {
+  process.stderr.write(`[lurecheck] ${redactSecrets(msg)}
+`);
+}
+function writeWarning(msg) {
+  process.stderr.write(`[lurecheck] warning: ${redactSecrets(msg)}
+`);
+}
 async function cmdCheck(flags) {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
@@ -868,7 +890,13 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.noCache ? { cacheDir: null } : {},
+    ...flags.verbose ? { debug: writeDebug } : {},
+    onWarning: writeWarning
+  });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
@@ -904,7 +932,13 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.noCache ? { cacheDir: null } : {},
+    ...flags.verbose ? { debug: writeDebug } : {},
+    onWarning: writeWarning
+  });
   let report;
   try {
     report = await scanLocalConfigs(checker, {
@@ -965,6 +999,221 @@ async function cmdUpdateIoc(args) {
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+function parseRateLimitPool(raw, nowMs, lang) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  if (typeof r.limit !== "number" || typeof r.remaining !== "number") return null;
+  const used = typeof r.used === "number" ? r.used : Math.max(0, r.limit - r.remaining);
+  const resetMs = typeof r.reset === "number" && r.reset > 0 ? r.reset * 1e3 : null;
+  return {
+    limit: r.limit,
+    remaining: r.remaining,
+    used,
+    resetAt: resetMs ? new Date(resetMs).toISOString() : null,
+    resetsIn: resetMs ? formatResetCountdown(resetMs, nowMs, lang) : null
+  };
+}
+function formatDoctorReport(report, lang) {
+  const lines = [];
+  lines.push(`lurecheck doctor (${report.version})`);
+  lines.push("");
+  const nodeStatus = report.node.supported ? "ok" : lang === "zh" ? "\u9700\u8981 >= 20" : "requires >= 20";
+  lines.push(
+    lang === "zh" ? `Node.js: ${report.node.version} (${nodeStatus})` : `Node.js: ${report.node.version} (${nodeStatus})`
+  );
+  let tokenSummary;
+  if (!report.token.configured) {
+    tokenSummary = lang === "zh" ? "\u672A\u914D\u7F6E\uFF08\u533F\u540D\uFF0C\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09" : "none (unauthenticated, 60 req/hr)";
+  } else if (report.token.valid === true) {
+    tokenSummary = lang === "zh" ? `${report.token.source}\uFF08\u6709\u6548\uFF09` : `${report.token.source} (valid)`;
+  } else if (report.token.valid === false) {
+    tokenSummary = lang === "zh" ? `${report.token.source}\uFF08\u65E0\u6548\uFF0CHTTP 401\uFF09` : `${report.token.source} (invalid, HTTP 401)`;
+  } else {
+    tokenSummary = lang === "zh" ? `${report.token.source}\uFF08\u672A\u9A8C\u8BC1\uFF09` : `${report.token.source} (unverified)`;
+  }
+  lines.push(lang === "zh" ? `GitHub Token: ${tokenSummary}` : `GitHub token: ${tokenSummary}`);
+  if (report.rateLimit.core) {
+    const c = report.rateLimit.core;
+    const resetPart = c.resetAt ? c.resetsIn ? lang === "zh" ? `\uFF0C\u5C06\u4E8E ${c.resetsIn} \u540E\u91CD\u7F6E\uFF08${c.resetAt}\uFF09` : `, resets in ${c.resetsIn} (${c.resetAt})` : lang === "zh" ? `\uFF0C\u91CD\u7F6E\u65F6\u95F4 ${c.resetAt}` : `, resets at ${c.resetAt}` : "";
+    lines.push(
+      lang === "zh" ? `API \u989D\u5EA6\uFF08core\uFF09: \u5269\u4F59 ${c.remaining}/${c.limit}${resetPart}` : `Rate limit (core): ${c.remaining}/${c.limit} remaining${resetPart}`
+    );
+  } else if (report.rateLimit.error) {
+    lines.push(
+      lang === "zh" ? `API \u989D\u5EA6: \u65E0\u6CD5\u67E5\u8BE2\uFF08${report.rateLimit.error}\uFF09` : `Rate limit: unavailable (${report.rateLimit.error})`
+    );
+  }
+  const cacheStatus = report.cache.exists ? lang === "zh" ? `${report.cache.path}\uFF08${report.cache.files} \u4E2A\u6587\u4EF6\uFF0C${formatBytes(report.cache.bytes)}\uFF0C${report.cache.writable ? "\u53EF\u5199" : "\u53EA\u8BFB"}\uFF09` : `${report.cache.path} (${report.cache.files} files, ${formatBytes(report.cache.bytes)}, ${report.cache.writable ? "writable" : "read-only"})` : lang === "zh" ? `${report.cache.path}\uFF08\u5C1A\u672A\u521B\u5EFA\uFF09` : `${report.cache.path} (not created yet)`;
+  lines.push(lang === "zh" ? `\u7F13\u5B58\u76EE\u5F55: ${cacheStatus}` : `Cache: ${cacheStatus}`);
+  for (const src of report.ioc) {
+    let freshness;
+    if (!src.cached || !src.fetchedAt) {
+      freshness = lang === "zh" ? "\u672A\u7F13\u5B58" : "not cached";
+    } else if (src.fresh) {
+      freshness = lang === "zh" ? `\u65B0\u9C9C\uFF08\u7F13\u5B58\u4E8E ${src.fetchedAt}\uFF09` : `fresh (cached ${src.fetchedAt})`;
+    } else {
+      freshness = lang === "zh" ? `\u5DF2\u8FC7\u671F\uFF08\u7F13\u5B58\u4E8E ${src.fetchedAt}\uFF09` : `stale (cached ${src.fetchedAt})`;
+    }
+    lines.push(`IOC (${src.id}): ${freshness}`);
+  }
+  return lines.join("\n");
+}
+async function cmdDoctor(flags) {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("doctor", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const extraUnknown = [
+    ...flags.unknown,
+    ...flags.scope !== null ? ["--scope"] : [],
+    ...flags.noIoc ? ["--no-ioc"] : [],
+    ...flags.noCache ? ["--no-cache"] : []
+  ];
+  if (extraUnknown.length > 0) {
+    console.error(cliUnknownOptionsError("doctor", extraUnknown, lang));
+    return 1;
+  }
+  const nowMs = Date.now();
+  const major = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+  const discovered = await discoverTokenWithSourceAsync();
+  const cacheDir = defaultCacheDir();
+  const [cache, ioc] = await Promise.all([
+    inspectCache(cacheDir),
+    Promise.all(
+      IOC_SOURCES.map(async (src) => {
+        const info = await inspectCachedUrl(src.url, "text/plain", cacheDir);
+        const ageMs = info.fetchedAt !== null ? Math.max(0, nowMs - info.fetchedAt) : null;
+        const fresh = info.cached && info.status === 200 && ageMs !== null && ageMs < IOC_TTL_MS;
+        return {
+          id: src.id,
+          cached: info.cached,
+          fetchedAt: info.fetchedAt !== null ? new Date(info.fetchedAt).toISOString() : null,
+          ageMs,
+          fresh,
+          ttlMs: IOC_TTL_MS
+        };
+      })
+    )
+  ]);
+  let tokenValid = null;
+  let core = null;
+  let search = null;
+  let rateLimitError;
+  const http = new Http({
+    cacheDir: null,
+    ...flags.verbose ? { debug: writeDebug } : {}
+  });
+  const baseHeaders = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  const fetchRateLimit = async (token) => {
+    const headers = token ? { ...baseHeaders, Authorization: `Bearer ${token}` } : baseHeaders;
+    const { response } = await http.get(`${API}/rate_limit`, headers, 0);
+    return response;
+  };
+  try {
+    let res = await fetchRateLimit(discovered.token);
+    if (res.status === 401 && discovered.token) {
+      tokenValid = false;
+      res = await fetchRateLimit(null);
+    } else if (res.status === 200 && discovered.token) {
+      tokenValid = true;
+    }
+    if (res.status === 200) {
+      const parsed = JSON.parse(res.body);
+      core = parseRateLimitPool(parsed.resources?.core, nowMs, lang);
+      search = parseRateLimitPool(parsed.resources?.search, nowMs, lang);
+    } else {
+      rateLimitError = `HTTP ${res.status}`;
+    }
+  } catch (err) {
+    rateLimitError = err instanceof Error ? err.message : String(err);
+  }
+  const report = {
+    version: VERSION,
+    node: {
+      version: process.version,
+      major,
+      supported: major >= 20
+    },
+    token: {
+      source: discovered.source,
+      configured: discovered.token !== null,
+      valid: tokenValid
+    },
+    rateLimit: {
+      core,
+      search,
+      ...rateLimitError ? { error: rateLimitError } : {}
+    },
+    cache,
+    ioc
+  };
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}
+`);
+  } else {
+    process.stdout.write(`${formatDoctorReport(report, lang)}
+`);
+  }
+  return 0;
+}
+async function cmdCache(args) {
+  const flags = parseFlags(args);
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("cache", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const extraUnknown = [
+    ...flags.unknown,
+    ...flags.scope !== null ? ["--scope"] : [],
+    ...flags.noIoc ? ["--no-ioc"] : [],
+    ...flags.noCache ? ["--no-cache"] : [],
+    ...flags.verbose ? ["--verbose"] : []
+  ];
+  if (extraUnknown.length > 0) {
+    console.error(cliUnknownOptionsError("cache", extraUnknown, lang));
+    return 1;
+  }
+  const [action, ...extra] = flags.positional;
+  if (action !== "clear" || extra.length > 0) {
+    const shown = flags.positional.join(" ") || "(none)";
+    console.error(
+      lang === "zh" ? `lurecheck cache: \u672A\u77E5\u5B50\u547D\u4EE4 "${shown}"\uFF08\u652F\u6301\uFF1Aclear\uFF09` : `lurecheck cache: unknown action "${shown}" (expected: clear)`
+    );
+    return 1;
+  }
+  const result = await clearCache(defaultCacheDir());
+  if (flags.json || !process.stdout.isTTY) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}
+`);
+  } else if (result.errors > 0) {
+    console.log(
+      lang === "zh" ? `\u5DF2\u4ECE ${result.path} \u6E05\u7406 ${result.removedFiles} \u4E2A\u7F13\u5B58\u6587\u4EF6\uFF08\u91CA\u653E ${formatBytes(result.freedBytes)}\uFF09\uFF0C\u53E6\u6709 ${result.errors} \u9879\u56E0\u6743\u9650\u4E0D\u8DB3\u672A\u80FD\u5220\u9664\u3002` : `Cleared ${result.removedFiles} cached file(s) (${formatBytes(result.freedBytes)}) from ${result.path}, with ${result.errors} error(s) (check permissions).`
+    );
+  } else {
+    console.log(
+      lang === "zh" ? `\u5DF2\u4ECE ${result.path} \u6E05\u7406 ${result.removedFiles} \u4E2A\u7F13\u5B58\u6587\u4EF6\uFF08\u91CA\u653E ${formatBytes(result.freedBytes)}\uFF09\u3002` : `Cleared ${result.removedFiles} cached file(s) (${formatBytes(result.freedBytes)}) from ${result.path}.`
+    );
+  }
+  return result.errors > 0 ? 1 : 0;
+}
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -975,16 +1224,20 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-QQQRAJH4.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-BJRBNSST.mjs");
       await runMcpServer();
       return -1;
     }
     case "update-ioc":
       return cmdUpdateIoc(rest);
+    case "doctor":
+      return cmdDoctor(parseFlags(rest));
+    case "cache":
+      return cmdCache(rest);
     case "--version":
     case "-v":
       console.log(VERSION);

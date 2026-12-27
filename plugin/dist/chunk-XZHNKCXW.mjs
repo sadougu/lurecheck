@@ -34,7 +34,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
+import { constants as fsConstants } from "fs";
+import { access, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
@@ -185,6 +186,131 @@ function defaultCacheDir(env = process.env) {
   const base = env.XDG_CACHE_HOME || join(homedir(), ".cache");
   return join(base, "lurecheck");
 }
+function redactSecrets(text) {
+  return text.replace(/\b(authorization\s*[:=]\s*)(?:bearer\s+|token\s+)?[^\s,;'"}\]]+/gi, "$1[REDACTED]").replace(/\b(Bearer|token)\s+[A-Za-z0-9_.-]{8,}\b/g, "$1 [REDACTED]").replace(/\b(?:gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/g, "[REDACTED]");
+}
+async function isDirWritable(dir) {
+  try {
+    await access(dir, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function inspectCache(cacheDir = defaultCacheDir()) {
+  let exists = false;
+  try {
+    const s = await stat(cacheDir);
+    exists = s.isDirectory();
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { path: cacheDir, exists: false, files: 0, bytes: 0, writable: false };
+    }
+    return {
+      path: cacheDir,
+      exists: false,
+      files: 0,
+      bytes: 0,
+      writable: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+  if (!exists) {
+    return { path: cacheDir, exists: false, files: 0, bytes: 0, writable: false };
+  }
+  let files = 0;
+  let bytes = 0;
+  let firstError;
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        try {
+          const s = await stat(full);
+          files++;
+          bytes += s.size;
+        } catch (err) {
+          if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+  };
+  await walk(cacheDir);
+  const writable = await isDirWritable(cacheDir);
+  return {
+    path: cacheDir,
+    exists: true,
+    files,
+    bytes,
+    writable,
+    ...firstError ? { error: firstError } : {}
+  };
+}
+async function clearCache(cacheDir = defaultCacheDir()) {
+  let removedFiles = 0;
+  let freedBytes = 0;
+  let errors = 0;
+  try {
+    const s = await stat(cacheDir);
+    if (!s.isDirectory()) return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 0 };
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 0 };
+    }
+    return { path: cacheDir, removedFiles: 0, freedBytes: 0, errors: 1 };
+  }
+  const sweep = async (dir) => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      errors++;
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await sweep(full);
+      } else if (entry.isFile()) {
+        let size = 0;
+        try {
+          size = (await stat(full)).size;
+        } catch {
+        }
+        try {
+          await unlink(full);
+          removedFiles++;
+          freedBytes += size;
+        } catch {
+          errors++;
+        }
+      }
+    }
+  };
+  await sweep(cacheDir);
+  return { path: cacheDir, removedFiles, freedBytes, errors };
+}
+async function inspectCachedUrl(url, accept, cacheDir = defaultCacheDir()) {
+  const key = cacheKeyFor(url, accept, false);
+  const file = join(cacheDir, "http", `${key}.json`);
+  try {
+    const entry = JSON.parse(await readFile(file, "utf8"));
+    const fetchedAt = typeof entry.fetchedAt === "number" && Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : null;
+    const status = typeof entry.status === "number" ? entry.status : null;
+    return { cached: true, fetchedAt, status };
+  } catch {
+    return { cached: false, fetchedAt: null, status: null };
+  }
+}
 function keyFor(url, accept) {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
 }
@@ -251,6 +377,7 @@ var Http = class {
   recordDir;
   userAgent;
   maxStaleMs;
+  debug;
   memoryCache;
   inFlight = /* @__PURE__ */ new Map();
   constructor(opts = {}) {
@@ -259,11 +386,18 @@ var Http = class {
     this.fixtureDir = opts.fixtureDir ?? null;
     this.recordDir = opts.recordDir ?? null;
     this.userAgent = opts.userAgent ?? "lurecheck";
+    this.debug = opts.debug;
     const envMaxStale = process.env.LURECHECK_MAX_STALE_MS ? Number(process.env.LURECHECK_MAX_STALE_MS) : Number.NaN;
     this.maxStaleMs = opts.maxStaleMs !== void 0 ? opts.maxStaleMs : Number.isFinite(envMaxStale) && envMaxStale >= 0 ? envMaxStale : DEFAULT_MAX_STALE_MS;
     const maxEntries = opts.memoryCacheMaxEntries ?? DEFAULT_MEMORY_CACHE_MAX_ENTRIES;
     const maxBytes = opts.memoryCacheMaxBytes ?? DEFAULT_MEMORY_CACHE_MAX_BYTES;
     this.memoryCache = new MemoryLruCache(maxEntries, maxBytes);
+  }
+  logDebug(url, cacheStatus, status, startMs, authed) {
+    if (!this.debug) return;
+    const durationMs = Math.max(0, Date.now() - startMs);
+    const authTag = authed ? " auth=Bearer [REDACTED]" : "";
+    this.debug(redactSecrets(`GET ${url} [${cacheStatus}] status=${status} ${durationMs}ms${authTag}`));
   }
   /**
    * GET a URL. `ttlMs` is how long a cached copy is used without asking the server again.
@@ -273,15 +407,18 @@ var Http = class {
    * or the server responds with 403 rate-limit, 429, or 5xx. When `ttlMs === 0`, strict network revalidation is enforced.
    */
   async get(url, headers, ttlMs, signal, opts) {
+    const startMs = Date.now();
     const accept = headers.Accept ?? headers.accept ?? "";
     const authed = Boolean(headers.Authorization ?? headers.authorization);
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       try {
         const entry = JSON.parse(await readFile(file, "utf8"));
+        this.logDebug(url, "fixture", entry.status, startMs, authed);
         return { response: { status: entry.status, headers: entry.headers, body: entry.body }, fromNetwork: false };
       } catch (err) {
         if (err?.code === "ENOENT") {
+          this.logDebug(url, "fixture-miss", 599, startMs, authed);
           return { response: { status: 599, headers: {}, body: `no fixture for ${url}` }, fromNetwork: false };
         }
         throw err;
@@ -293,18 +430,22 @@ var Http = class {
     const now = Date.now();
     const memCached = this.memoryCache.get(cacheKey);
     if (ttl > 0 && memCached && now - memCached.fetchedAt < ttl) {
+      this.logDebug(url, "cache-hit:memory", memCached.status, startMs, authed);
       return { response: memCached, fromNetwork: false, stale: false, fetchedAt: memCached.fetchedAt };
     }
     if (ttlMs > 0) {
       const existing = this.inFlight.get(cacheKey);
       if (existing) {
-        return this.awaitInFlight(cacheKey, existing, signal, false);
+        const res = await this.awaitInFlight(cacheKey, existing, signal, false);
+        this.logDebug(url, "coalesced", res.response.status, startMs, authed);
+        return res;
       }
     }
     const onDisk = this.cacheDir ? await this.readCache(cacheKey) : null;
     const cached = onDisk && (!memCached || onDisk.fetchedAt > memCached.fetchedAt) ? onDisk : memCached;
     if (ttl > 0 && cached && Date.now() - cached.fetchedAt < ttl) {
       this.memoryCache.set(cacheKey, cached);
+      this.logDebug(url, "cache-hit:disk", cached.status, startMs, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: cached.fetchedAt };
     }
     const checkNow = Date.now();
@@ -315,8 +456,10 @@ var Http = class {
         await opts.beforeNetwork();
       } catch (err) {
         if (staleEligible && cached) {
+          this.logDebug(url, "stale-cache", cached.status, startMs, authed);
           return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
         }
+        this.logDebug(url, "blocked", err instanceof Error ? err.name : "error", startMs, authed);
         throw err;
       }
     }
@@ -325,7 +468,9 @@ var Http = class {
     if (ttlMs > 0) {
       const existing = this.inFlight.get(cacheKey);
       if (existing) {
-        return this.awaitInFlight(cacheKey, existing, signal, false);
+        const res = await this.awaitInFlight(cacheKey, existing, signal, false);
+        this.logDebug(url, "coalesced", res.response.status, startMs, authed);
+        return res;
       }
       const controller = new AbortController();
       if (signal?.aborted) {
@@ -345,7 +490,9 @@ var Http = class {
         cached,
         staleEligible,
         controller.signal,
-        opts
+        opts,
+        startMs,
+        authed
       ).finally(() => {
         entry.settled = true;
         if (this.inFlight.get(cacheKey) === entry) {
@@ -359,7 +506,7 @@ var Http = class {
       }
       return this.awaitInFlight(cacheKey, entry, signal, true);
     }
-    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts);
+    return this.fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts, startMs, authed);
   }
   awaitInFlight(cacheKey, entry, signal, isLeader) {
     if (signal?.aborted) {
@@ -397,7 +544,7 @@ var Http = class {
       );
     });
   }
-  async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
+  async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts, startMs, authed) {
     let res;
     try {
       res = await this.transport(
@@ -408,8 +555,10 @@ var Http = class {
       );
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
+        this.logDebug(url, "stale-cache", cached.status, startMs, authed);
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
       }
+      this.logDebug(url, "network-error", err instanceof Error ? err.message : String(err), startMs, authed);
       throw err;
     }
     if (res.status === 304 && cached) {
@@ -417,10 +566,12 @@ var Http = class {
       const refreshed = { ...cached, fetchedAt: refreshedAt };
       this.memoryCache.set(cacheKey, refreshed);
       await this.writeCache(cacheKey, refreshed);
+      this.logDebug(url, "revalidated", 304, startMs, authed);
       return { response: cached, fromNetwork: false, stale: false, fetchedAt: refreshedAt };
     }
     if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
+      this.logDebug(url, "stale-cache", `${cached.status} (live ${res.status})`, startMs, authed);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
     const fetchedAt = Date.now();
@@ -433,6 +584,7 @@ var Http = class {
       await mkdir(this.recordDir, { recursive: true });
       await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
+    this.logDebug(url, this.cacheDir ? "cache-miss" : "no-cache", res.status, startMs, authed);
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
   async readCache(cacheKey) {
@@ -709,26 +861,26 @@ var GH_TOKEN_TIMEOUT_MS = 1500;
 function discoverEnvToken(env = process.env) {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
-    if (v) return { token: v, skipGh: true };
+    if (v) return { token: v, source: key, skipGh: true };
   }
-  return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
+  return { token: null, source: "none", skipGh: env.LURECHECK_NO_GH === "1" };
 }
-function discoverToken(env = process.env) {
-  const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return token;
+function discoverTokenWithSource(env = process.env) {
+  const { token, source, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return { token, source };
   try {
     const out = execFileSync("gh", ["auth", "token"], {
       timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"]
     }).toString().trim();
-    return out || null;
+    return out ? { token: out, source: "gh-cli" } : { token: null, source: "none" };
   } catch {
-    return null;
+    return { token: null, source: "none" };
   }
 }
-function discoverTokenAsync(env = process.env) {
-  const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
+function discoverTokenWithSourceAsync(env = process.env) {
+  const { token, source, skipGh } = discoverEnvToken(env);
+  if (token || skipGh) return Promise.resolve({ token, source });
   return new Promise((resolve) => {
     try {
       execFile(
@@ -737,17 +889,23 @@ function discoverTokenAsync(env = process.env) {
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
           if (err) {
-            resolve(null);
+            resolve({ token: null, source: "none" });
             return;
           }
           const trimmed = String(stdout ?? "").trim();
-          resolve(trimmed || null);
+          resolve(trimmed ? { token: trimmed, source: "gh-cli" } : { token: null, source: "none" });
         }
       );
     } catch {
-      resolve(null);
+      resolve({ token: null, source: "none" });
     }
   });
+}
+function discoverToken(env = process.env) {
+  return discoverTokenWithSource(env).token;
+}
+function discoverTokenAsync(env = process.env) {
+  return discoverTokenWithSourceAsync(env).then((r) => r.token);
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -775,11 +933,13 @@ var GitHubClient = class _GitHubClient {
   staleFetchedAt = null;
   signal;
   waitOnSearchLimit;
+  onWarning;
   state;
   constructor(opts = {}, shared) {
     this.http = shared?.http ?? new Http(opts);
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
+    this.onWarning = opts.onWarning;
     if (shared) {
       this.state = shared.state;
     } else {
@@ -800,7 +960,8 @@ var GitHubClient = class _GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
-        tokenInvalid: false
+        tokenInvalid: false,
+        tokenInvalidWarned: false
       };
     }
     this.signal = shared?.signal;
@@ -808,7 +969,7 @@ var GitHubClient = class _GitHubClient {
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal) {
     return new _GitHubClient(
-      { budget, waitOnSearchLimit: this.waitOnSearchLimit },
+      { budget, waitOnSearchLimit: this.waitOnSearchLimit, onWarning: this.onWarning },
       { http: this.http, state: this.state, signal: signal ?? this.signal }
     );
   }
@@ -941,6 +1102,12 @@ var GitHubClient = class _GitHubClient {
     if (response.status === 401) {
       if (token && allowRetry) {
         this.state.tokenInvalid = true;
+        if (!this.state.tokenInvalidWarned) {
+          this.state.tokenInvalidWarned = true;
+          this.onWarning?.(
+            "GitHub token was rejected (HTTP 401); falling back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
+          );
+        }
         return this.get(path, accept, false, maxBodyBytes);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
@@ -1109,14 +1276,18 @@ function cliHelpText(version, lang) {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
 
 \u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--no-cache] [--verbose]
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--no-cache] [--verbose]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook                        Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
   lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck doctor [--json] [--lang en|zh]
+      \u68C0\u67E5 Node \u7248\u672C\u3001GitHub Token \u72B6\u6001\u3001API \u989D\u5EA6\u3001\u7F13\u5B58\u4E0E IOC \u65B0\u9C9C\u5EA6
+  lurecheck cache clear [--json] [--lang en|zh]
+      \u6E05\u7406\u672C\u5730 HTTP \u4E0E IOC \u78C1\u76D8\u7F13\u5B58
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -1124,14 +1295,18 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
   return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--no-cache] [--verbose]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--no-cache] [--verbose]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook                        agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck doctor [--json] [--lang en|zh]
+      check Node version, GitHub token, API rate limit, cache size, and IOC freshness
+  lurecheck cache clear [--json] [--lang en|zh]
+      clear cached HTTP and IOC files from disk
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -1215,6 +1390,7 @@ function coverageOf(data) {
     ...reason ? { reason } : {},
     ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
     ...data.resetAt ? { resetAt: data.resetAt } : {},
+    ...data.rateLimitResetAt !== void 0 ? { rateLimitResetAt: data.rateLimitResetAt } : {},
     ...data.stale ? { stale: true } : {},
     ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
     ...data.iocStale ? { iocStale: true } : {},
@@ -1657,6 +1833,7 @@ async function collectRepo(ref, deps) {
     if (gh.tokenInvalid) data.tokenInvalid = true;
     if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
       data.resetAt = new Date(gh.coreResetAt).toISOString();
+      data.rateLimitResetAt = gh.coreResetAt;
     }
     const stale = gh.stale || extraStale;
     if (stale) {
@@ -3126,6 +3303,10 @@ var Checker = class {
     }
     const evidence = runRules(data, this.now());
     const d = decide(data, evidence);
+    if (d.coverage.reason === "rate-limit" && d.coverage.rateLimitResetAt === void 0 && gh.coreResetAt !== null) {
+      d.coverage.rateLimitResetAt = gh.coreResetAt;
+      if (!d.coverage.resetAt) d.coverage.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
     const primaryFailureReason = d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : void 0;
     return {
       target: raw,
@@ -3154,6 +3335,10 @@ export {
   __export,
   __toESM,
   defaultCacheDir,
+  redactSecrets,
+  inspectCache,
+  clearCache,
+  inspectCachedUrl,
   Http,
   refFromMatch,
   githubWebUrlRef,
@@ -3165,6 +3350,8 @@ export {
   refKey,
   mapLimited,
   sanitizeInlineText,
+  API,
+  discoverTokenWithSourceAsync,
   discoverToken,
   parseLang,
   formatCollectorName,
@@ -3179,6 +3366,7 @@ export {
   EXIT_CODES,
   VERDICT_RANK,
   IOC_SOURCES,
+  IOC_TTL_MS,
   IocStore,
   checkerOptionsFromEnv,
   Checker

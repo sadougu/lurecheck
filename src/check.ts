@@ -282,6 +282,10 @@ export class Checker {
 
     const evidence = runRules(data, this.now());
     const d = decide(data, evidence);
+    if (d.coverage.reason === "rate-limit" && d.coverage.rateLimitResetAt === undefined && gh.coreResetAt !== null) {
+      d.coverage.rateLimitResetAt = gh.coreResetAt;
+      if (!d.coverage.resetAt) d.coverage.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
     const primaryFailureReason =
       d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : undefined;
     return {
