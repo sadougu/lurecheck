@@ -4,7 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-6XSG2EEV.mjs";
+} from "./chunk-OC2DUNCB.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,7 +17,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-IADXGB2A.mjs";
+} from "./chunk-QTDX23C3.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
