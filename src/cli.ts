@@ -16,7 +16,7 @@ import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
-const VERSION = "0.1.5";
+const VERSION = "0.1.6";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
 
@@ -177,7 +177,7 @@ async function cmdScan(flags: Flags): Promise<number> {
     process.stdout.write(`${formatScanReport(report, lang, color)}\n`);
   }
   const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
-  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
+  return code === 0 && (report.unreadable.length > 0 || report.truncated) ? EXIT_CODES.incomplete : code;
 }
 
 function cmdParse(args: string[]): number {

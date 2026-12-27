@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-GA4X374E.mjs";
+} from "./chunk-DX7SSV6V.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-OC2DUNCB.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-QTDX23C3.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36735,7 +36735,11 @@ var checkResultShape = {
   resetAt: external_exports.string().optional(),
   stale: external_exports.boolean().optional(),
   tokenInvalid: external_exports.boolean().optional(),
-  unauthenticated: external_exports.boolean().optional()
+  unauthenticated: external_exports.boolean().optional(),
+  repositoryHost: external_exports.string().optional(),
+  repositoryUrl: external_exports.string().optional(),
+  latestVersion: external_exports.string().nullable().optional(),
+  hasProvenance: external_exports.boolean().optional()
 };
 var checkResultSchema = external_exports.object(checkResultShape);
 var checkInstallCommandOutputShape = {
@@ -36754,6 +36758,8 @@ var scanReportOutputShape = {
     sources: external_exports.number(),
     targets: external_exports.number(),
     skipped: external_exports.number(),
+    truncated: external_exports.boolean(),
+    uncheckedTargets: external_exports.number().int().nonnegative(),
     worstVerdict: verdictSchema.nullable()
   }),
   results: external_exports.array(
@@ -36762,7 +36768,9 @@ var scanReportOutputShape = {
   skipped: external_exports.array(
     external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })
   ),
-  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() }))
+  unreadable: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), error: external_exports.string() })),
+  truncated: external_exports.boolean(),
+  uncheckedTargets: external_exports.array(external_exports.string())
 };
 var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
@@ -36811,7 +36819,11 @@ function serializeResult(r, lang = "en") {
     ...r.resetAt !== void 0 ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale !== void 0 ? { stale: r.stale } : {},
     ...r.tokenInvalid !== void 0 ? { tokenInvalid: r.tokenInvalid } : {},
-    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {}
+    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {},
+    ...r.repositoryHost !== void 0 ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {},
+    ...r.repositoryUrl !== void 0 ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {},
+    ...r.latestVersion !== void 0 ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null } : {},
+    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {}
   };
 }
 function serializeScanReport(report, lang) {
@@ -36827,7 +36839,9 @@ function serializeScanReport(report, lang) {
       ...serializeResult(entry.result, lang)
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) }))
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t))
   };
 }
 function resolveLang(lang) {
