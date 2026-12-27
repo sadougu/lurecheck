@@ -1479,8 +1479,7 @@ async function lookupPypi(http, name, signal, onStale) {
   const data = JSON.parse(response.body);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
-    latest: data.info?.version ?? null
+    repository: extractPypiRepo(data.info)
   };
 }
 
@@ -1547,7 +1546,6 @@ function parseReleases(list) {
 }
 function parseTree(j) {
   return {
-    truncated: Boolean(j.truncated),
     files: (j.tree ?? []).filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size ?? 0 }))
   };
 }
@@ -1729,7 +1727,7 @@ async function collectRepo(ref, deps) {
     runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+      data.tree = t ? parseTree(t) : { files: [] };
     }),
     runTask("releases", async () => {
       const list = await gh.json(`${base}/releases?per_page=5`);

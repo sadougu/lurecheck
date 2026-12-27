@@ -141,8 +141,6 @@ const PYPI_URL_PRIORITY = [
 
 interface PypiJsonResponse {
   info?: {
-    name?: string;
-    version?: string | null;
     home_page?: string | null;
     project_urls?: Record<string, string | null> | null;
   };
@@ -192,6 +190,5 @@ export async function lookupPypi(
   return {
     name: normalized,
     repository: extractPypiRepo(data.info),
-    latest: data.info?.version ?? null,
   };
 }

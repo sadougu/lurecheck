@@ -248,7 +248,6 @@ export interface TreeEntry {
 }
 
 export interface TreeInfo {
-  truncated: boolean;
   files: TreeEntry[];
 }
 
@@ -277,7 +276,6 @@ export interface NpmInfo {
 export interface PypiInfo {
   name: string;
   repository: RepoRef | null;
-  latest: string | null;
 }
 
 export interface RepoData {

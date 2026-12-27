@@ -89,7 +89,6 @@ export function parseReleases(list: Json[]): ReleaseInfo[] {
 
 export function parseTree(j: Json): TreeInfo {
   return {
-    truncated: Boolean(j.truncated),
     files: (j.tree ?? [])
       .filter((t: Json) => t.type === "blob")
       .map((t: Json) => ({ path: t.path, size: t.size ?? 0 })),
@@ -332,7 +331,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json<Json>(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+      data.tree = t ? parseTree(t) : { files: [] };
     }),
     runTask("releases", async () => {
       const list = await gh.json<Json[]>(`${base}/releases?per_page=5`);
