@@ -334,8 +334,109 @@ var PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
 var PYTHON_INSTALL_MODULES = /* @__PURE__ */ new Set(["pip", "pipx", "uv"]);
 var WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
 var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
+var MAX_SUBST_DEPTH = 6;
+function scanBacktick(command, start, inDoubleQuote) {
+  let inner = "";
+  for (let j = start + 1; j < command.length; j++) {
+    const ch = command[j];
+    if (ch === "`") return { commands: inner, raw: inner, end: j };
+    if (ch === "\\" && j + 1 < command.length) {
+      const next = command[++j];
+      const escapes = next === "\\" || next === "$" || next === "`" || inDoubleQuote && next === '"';
+      inner += escapes ? next : ch + next;
+    } else {
+      inner += ch;
+    }
+  }
+  return null;
+}
+var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
+var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+function heredocEnd(command, from, delimiter, stripTabs) {
+  for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
+    const eol = command.indexOf("\n", at + 1);
+    const line = command.slice(at + 1, eol === -1 ? command.length : eol).replace(/\r$/, "");
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) return at;
+  }
+  return -1;
+}
+function scanDollarParen(command, start, depth) {
+  let parenDepth = 1;
+  let innerQuote = null;
+  let commands = "";
+  let copied = start + 2;
+  let lineStart = start + 2;
+  const heredocs = [];
+  for (let j = start + 2; j < command.length; j++) {
+    const ch = command[j];
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      continue;
+    }
+    if (ch === "\\") {
+      j++;
+      continue;
+    }
+    if (ch === "`") {
+      const sub = scanBacktick(command, j, innerQuote !== null);
+      if (!sub) return null;
+      j = sub.end;
+      continue;
+    }
+    if (innerQuote) {
+      if (ch === '"') {
+        innerQuote = null;
+      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, j, depth + 1);
+        if (!sub) return null;
+        j = sub.end;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      innerQuote = ch;
+    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]))) {
+      const eol = command.indexOf("\n", j);
+      if (eol === -1) return null;
+      j = eol - 1;
+    } else if (ch === "<" && command[j + 1] === "<") {
+      if (command[j + 2] === "<") {
+        j += 2;
+        continue;
+      }
+      HEREDOC.lastIndex = j;
+      const m = HEREDOC.exec(command);
+      if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
+      j += m ? m[0].length - 1 : 1;
+    } else if (ch === "\n") {
+      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const bodyStart = j;
+      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+        const end = heredocEnd(command, j, delimiter, stripTabs);
+        if (end === -1) return null;
+        const eol = command.indexOf("\n", end + 1);
+        if (eol === -1) return null;
+        j = eol;
+      }
+      if (isData) {
+        commands += command.slice(copied, bodyStart);
+        copied = j;
+      }
+      lineStart = j + 1;
+    } else if (ch === "(") {
+      parenDepth++;
+    } else if (ch === ")" && --parenDepth === 0) {
+      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+    }
+  }
+  return null;
+}
 function tokenize(command) {
+  return tokenizeInternal(command, 0);
+}
+function tokenizeInternal(command, depth) {
   const segments = [];
+  let pendingSegments = [];
   let cur = [];
   let tok = "";
   let inTok = false;
@@ -349,13 +450,38 @@ function tokenize(command) {
     push();
     if (cur.length) segments.push(cur);
     cur = [];
+    if (pendingSegments.length) {
+      segments.push(...pendingSegments);
+      pendingSegments = [];
+    }
+  };
+  let unclosed = false;
+  const substitution = (at, inDoubleQuote) => {
+    const isBacktick = command[at] === "`";
+    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || command[at] === "$" && command[at + 1] === "(")) {
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (!sub) {
+      unclosed = true;
+      return null;
+    }
+    const script = inDoubleQuote ? sub.commands : sub.raw;
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < command.length) tok += command[++i];
-      else tok += c;
+      if (c === quote) {
+        quote = null;
+      } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
+        tok += command[++i];
+      } else {
+        const end = quote === '"' ? substitution(i, true) : null;
+        tok += end === null ? c : command.slice(i, end + 1);
+        i = end ?? i;
+      }
       continue;
     }
     if (c === "#" && !inTok) {
@@ -402,10 +528,23 @@ function tokenize(command) {
         const nc = command[i + 1];
         if (rq) {
           i++;
-          if (nc === rq) rq = null;
+          if (nc === rq) {
+            rq = null;
+          } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
+            i++;
+          } else if (rq === '"') {
+            i = substitution(i, true) ?? i;
+          }
         } else if (nc === "'" || nc === '"') {
           rq = nc;
           i++;
+        } else if (nc === "\\") {
+          i++;
+          if (i + 1 < command.length) i++;
+        } else if (nc === "$" || nc === "`") {
+          const end = substitution(i + 1, false);
+          if (end === null && nc === "`") break;
+          i = end ?? i + 1;
         } else if (nc === " " || nc === "	" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
           break;
         } else {

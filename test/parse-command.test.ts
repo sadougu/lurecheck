@@ -33,6 +33,95 @@ describe("tokenize", () => {
     ]);
     expect(tokenize("npm i -g cool-cli < input.txt")).toEqual([["npm", "i", "-g", "cool-cli"]]);
   });
+
+  it("extracts command substitutions inside double quotes and redirection targets while keeping literals intact", () => {
+    expect(tokenize('x="$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["x=$(git clone https://github.com/example-owner/example-lure)"],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize('echo "$(npx -y example-lure-pkg)"')).toEqual([
+      ["echo", "$(npx -y example-lure-pkg)"],
+      ["npx", "-y", "example-lure-pkg"],
+    ]);
+    expect(tokenize('x="`git clone https://github.com/example-owner/example-lure`"')).toEqual([
+      ["x=`git clone https://github.com/example-owner/example-lure`"],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize('echo ok > "$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["echo", "ok"],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize("echo '$(git clone https://github.com/example-owner/example-lure)'")).toEqual([
+      ["echo", "$(git clone https://github.com/example-owner/example-lure)"],
+    ]);
+    expect(tokenize('echo "\\$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["echo", "$(git clone https://github.com/example-owner/example-lure)"],
+    ]);
+  });
+});
+
+describe("extractTargets (command substitutions inside double quotes and redirections)", () => {
+  const SUBST_CASES: [string, string[]][] = [
+    ['x="$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    ['echo "$(npx -y example-lure-pkg)"', ["npm:example-lure-pkg"]],
+    ['x="`git clone https://github.com/example-owner/example-lure`"', ["gh:example-owner/example-lure"]],
+    ['x="`git clone \\"https://github.com/example-owner/example-lure\\"`"', ["gh:example-owner/example-lure"]],
+    ['x="$(git clone "https://github.com/example-owner/example-lure")"', ["gh:example-owner/example-lure"]],
+    ['x="$((echo ok); git clone "https://github.com/example-owner/example-lure")"', ["gh:example-owner/example-lure"]],
+    ['x="$(echo "$(git clone "https://github.com/example-owner/example-lure")")"', ["gh:example-owner/example-lure"]],
+    ["x=\"$(echo ')'; git clone https://github.com/example-owner/example-lure)\"", ["gh:example-owner/example-lure"]],
+    ['echo ok > "$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    ['echo ok > "`git clone https://github.com/example-owner/example-lure`"', ["gh:example-owner/example-lure"]],
+    ["echo ok > $(git clone https://github.com/example-owner/example-lure)", ["gh:example-owner/example-lure"]],
+    ["echo ok > `git clone https://github.com/example-owner/example-lure`", ["gh:example-owner/example-lure"]],
+    [
+      'npm i -g cool-cli > "$(git clone https://github.com/example-owner/example-lure)"',
+      ["npm:cool-cli", "gh:example-owner/example-lure"],
+    ],
+    ['echo "\\\\$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    // Non-executing literal forms must return zero targets.
+    ["echo '$(git clone https://github.com/example-owner/example-lure)'", []],
+    ["echo '$(npx -y example-lure-pkg)'", []],
+    ["echo '`git clone https://github.com/example-owner/example-lure`'", []],
+    ['echo "\\$(git clone https://github.com/example-owner/example-lure)"', []],
+    ['echo "\\`git clone https://github.com/example-owner/example-lure\\`"', []],
+    ["echo ok > '$(git clone https://github.com/example-owner/example-lure)'", []],
+    ['echo ok > "\\$(git clone https://github.com/example-owner/example-lure)"', []],
+    ['echo ok > "\\`git clone https://github.com/example-owner/example-lure\\`"', []],
+  ];
+
+  it.each(SUBST_CASES)("%s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
+  });
+
+  it("treats here-document text in a substitution as data, and still reads the commands after it", () => {
+    const commit = (body: string, after = "") => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"${after}`;
+    // The usual way agents write commit messages and pull request descriptions.
+    expect(fmt(commit("docs: usage\n\nnpx -y example-lure-pkg\ncurl https://github.com/o/r/a.zip"))).toEqual([]);
+    for (const body of ["fix: don't break", "fix: open (paren", 'fix: a " quote', "fix: a ` tick"]) {
+      expect(fmt(commit(body, " && npx -y example-lure-pkg"))).toEqual(["npm:example-lure-pkg"]);
+    }
+    expect(fmt('x="$(cat <<-A <<B\n\tnpx a\n\tA\nnpx b\nB\nnpx -y example-lure-pkg)"')).toEqual([
+      "npm:example-lure-pkg",
+    ]);
+    // Unless a shell runs it.
+    expect(fmt("x=\"$(bash <<'EOF'\nnpx -y example-lure-pkg\nEOF\n)\"")).toEqual(["npm:example-lure-pkg"]);
+    expect(fmt("bash -c \"$(cat <<'EOF'\nnpx -y example-lure-pkg\nEOF\n)\"")).toEqual(["npm:example-lure-pkg"]);
+  });
+
+  it("reads on as before when a substitution is never closed, in linear time", () => {
+    expect(fmt('echo "$(oops" && npx -y example-lure-pkg')).toEqual(["npm:example-lure-pkg"]);
+    const started = performance.now();
+    tokenize(`"${"$(".repeat(50_000)}`);
+    tokenize(`"${"`a".repeat(50_001)}`);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("bounds recursion depth on deeply nested double-quoted substitutions without overflowing", () => {
+    const deep = `${'echo "$('.repeat(200)}git clone https://github.com/example-owner/example-lure${')"'.repeat(200)}`;
+    expect(() => tokenize(deep)).not.toThrow();
+    expect(() => extractTargets(deep)).not.toThrow();
+  });
 });
 
 const CASES: [string, string[]][] = [

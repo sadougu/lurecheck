@@ -1324,6 +1324,66 @@ describe("runHookOnInput", () => {
     expect(parse(cursorClean.stdout).permission).toBe("allow");
   });
 
+  it("denies known-malicious IOC targets wrapped in double-quoted substitutions across Claude, Codex, and Cursor", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const maliciousCommands = [
+      'x="$(git clone https://github.com/example-owner/example-lure)"',
+      'echo "$(git clone https://github.com/example-owner/example-lure)"',
+      'x="`git clone https://github.com/example-owner/example-lure`"',
+      'echo ok > "$(git clone https://github.com/example-owner/example-lure)"',
+      'x="$(git clone "https://github.com/example-owner/example-lure")"',
+    ];
+
+    for (const command of maliciousCommands) {
+      const claude = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(parse(claude.stdout).hookSpecificOutput.permissionDecision, `claude: ${command}`).toBe("deny");
+
+      const codex = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: ["bash", "-lc", command] } },
+        { checker, agent: "codex", lang: "en" },
+      );
+      expect(parse(codex.stdout).hookSpecificOutput.permissionDecision, `codex: ${command}`).toBe("deny");
+
+      const cursor = await runHookOnInput(
+        { hook_event_name: "beforeShellExecution", command },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(parse(cursor.stdout).permission, `cursor: ${command}`).toBe("deny");
+    }
+
+    const literalCommands = [
+      "echo '$(git clone https://github.com/example-owner/example-lure)'",
+      'echo "\\$(git clone https://github.com/example-owner/example-lure)"',
+      'echo "\\`git clone https://github.com/example-owner/example-lure\\`"',
+    ];
+
+    for (const command of literalCommands) {
+      const claude = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(claude.stdout, `claude literal: ${command}`).toBeNull();
+
+      const codex = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: ["bash", "-lc", command] } },
+        { checker, agent: "codex", lang: "en" },
+      );
+      expect(codex.stdout, `codex literal: ${command}`).toBeNull();
+
+      const cursor = await runHookOnInput(
+        { hook_event_name: "beforeShellExecution", command },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(parse(cursor.stdout).permission, `cursor literal: ${command}`).toBe("allow");
+    }
+  });
+
   it("denies npm-aliased GitHub specs matching the IOC list in hook mode", async () => {
     const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
     const ioc = IocStore.fromList(["example-owner/example-lure"]);

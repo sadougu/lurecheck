@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-HI7CWKOV.mjs";
+} from "./chunk-MBCOBF66.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -973,11 +973,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-WR7AJMUB.mjs");
+      const { runHook } = await import("./hook-MT65E4XY.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-CUFFDB64.mjs");
+      const { runMcpServer } = await import("./mcp-7HKI34EK.mjs");
       await runMcpServer();
       return -1;
     }
