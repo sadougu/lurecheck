@@ -118,6 +118,10 @@ describe("decideHook", () => {
     expect(parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe(
       "deny",
     );
+    expect(
+      parse(decideHook([result("high")], { ...base, agent: "codex", highAction: "ask" })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("deny");
   });
 
   it("writes the reason in Chinese when asked", () => {

@@ -181,6 +181,38 @@ function overrideHint(allowTargets: string, lang: Lang): string {
     : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
 }
 
+function serializeGateDecision(opts: {
+  agent: Agent;
+  action: "deny" | "ask";
+  reason: string;
+  userHint?: string | null;
+  codexDeny: boolean;
+}): string | null {
+  const { agent, action, reason, userHint, codexDeny } = opts;
+  if (agent === "cursor") {
+    const userMessage = userHint ? `${reason}\n${userHint}` : reason;
+    return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
+  }
+  if (agent === "codex") {
+    // Codex hooks only support deny; a review result is left to Codex's own approval flow
+    // unless targets were truncated and remain unchecked.
+    return codexDeny
+      ? JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: reason,
+          },
+        })
+      : null;
+  }
+  // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
+  return JSON.stringify({
+    ...(userHint ? { systemMessage: userHint } : {}),
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+  });
+}
+
 /** Pure decision logic, shared by the hook entry point and tests. */
 export function decideHook(
   results: CheckResult[],
@@ -234,46 +266,22 @@ export function decideHook(
       ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
-    if (opts.agent === "cursor") {
-      const userMessage = userHint ? `${reason}\n${userHint}` : reason;
-      return JSON.stringify({ permission: action, userMessage, agentMessage: reason });
-    }
-    if (opts.agent === "codex") {
-      // Codex hooks only support deny; a review result is left to Codex's own approval flow
-      // unless targets were truncated and remain unchecked.
-      return isKnownMalicious || isHeuristicHigh || isTruncated
-        ? JSON.stringify({
-            hookSpecificOutput: {
-              hookEventName: "PreToolUse",
-              permissionDecision: "deny",
-              permissionDecisionReason: reason,
-            },
-          })
-        : null;
-    }
-    // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
-    return JSON.stringify({
-      ...(userHint ? { systemMessage: userHint } : {}),
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+    return serializeGateDecision({
+      agent: opts.agent,
+      action,
+      reason,
+      userHint,
+      codexDeny: isKnownMalicious || isHeuristicHigh || isTruncated,
     });
   }
 
   if (isTruncated) {
     const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
-    if (opts.agent === "cursor") {
-      return JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason });
-    }
-    if (opts.agent === "codex") {
-      return JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: reason,
-        },
-      });
-    }
-    return JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
+    return serializeGateDecision({
+      agent: opts.agent,
+      action: "ask",
+      reason,
+      codexDeny: true,
     });
   }
 
