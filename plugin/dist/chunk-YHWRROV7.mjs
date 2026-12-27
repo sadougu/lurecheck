@@ -1,11 +1,8 @@
 import {
   detectLang,
-  extractTargets,
-  extractTargetsDetailed,
-  extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-KC54Q46T.mjs";
+} from "./chunk-SX5MPULC.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -27,6 +24,9 @@ import {
   cliUnknownOptionsError,
   defaultCacheDir,
   evaluateExitCode,
+  extractTargets,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   githubRefFromString,
   isFailOnLevel,
   localizeCheckError,
@@ -36,7 +36,7 @@ import {
   refKey,
   sanitizeInlineText,
   worstResult
-} from "./chunk-OR3LGLQQ.mjs";
+} from "./chunk-AWXLDR76.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1445,11 +1445,11 @@ async function main(argv, io) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-CVT25IRJ.mjs");
+      const { runHook } = await import("./hook-Z6V4NUJ5.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-5BVZWK57.mjs");
+      const { runMcpServer } = await import("./mcp-JMMKXC5U.mjs");
       await runMcpServer();
       return -1;
     }
