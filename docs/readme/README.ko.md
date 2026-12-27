@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
 
 </div>
 
@@ -232,7 +232,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 | 분류 | 점수를 더하는 규칙 |
 |---|---|
 | **압축 파일과 링크** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, 단축 URL), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없음), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”) |
+| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없거나, npm의 경우 저장소의 패키지 이름이 다름), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”) |
 | **기록과 신원** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **인기와 유도** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -300,7 +300,7 @@ lurecheck는 자체 서버가 없고 아무것도 수집하지 않습니다. 다
 
 GitHub가 이런 저장소를 계속 삭제하고 있어 두 평가에 쓰인 200개는 서로 같지 않습니다. 첫 평가의 유일한 오탐인 `jellyfin-media-player`는 자체 nightly 빌드로 연결된 경우였습니다. 이후 이를 반영해 규칙을 바꿨으므로, 엄밀한 의미의 표본 외 평가는 첫 평가뿐입니다. 이 수치는 FakeGit 유형의 유인에 대한 것이며 악성코드 전반에 대한 성능이 아닙니다.
 
-모든 평가의 요약은 [`eval/summary/`](eval/summary)에 있습니다.
+모든 평가의 요약은 [`eval/summary/`](../../eval/summary)에 있습니다.
 
 <details>
 <summary>직접 평가 실행하기(GitHub 토큰 필요, 약 30분 소요)</summary>
@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## 한계
 
 - lurecheck는 FakeGit 유형의 유인을 식별합니다. 가짜 채용 과제처럼 **소스 코드** 자체가 악성인 저장소에는 코드 스캐너가 필요합니다.
-- npm 패키지는 스스로 내세우는 저장소 안에서 그 패키지임을 확인할 수 있는 내용이 없으면 `review`가 됩니다. 사칭 패키지를 잡아내지만 정상 패키지가 걸릴 수도 있습니다. 2026년 12월 27일에 provenance가 없는 실제 npm 패키지 218개를 확인한 결과 7개가 `review`로 판정되었고, 그중 일부는 정상 패키지였습니다. PyPI 패키지는 더 단순하게 저장소의 이름, README, 파일 경로만 비교합니다. 위 평가는 저장소만 다루며 패키지는 포함하지 않습니다.
+- npm 패키지는 스스로 내세우는 저장소 안에서 그 패키지임을 확인할 수 있는 내용이 없거나, 그 저장소가 다른 이름(예: `foo`가 아닌 `@x/foo`)으로 배포하면 `review`가 됩니다. 사칭 패키지를 잡아내지만 정상 패키지가 걸릴 수도 있습니다. 2026년 12월 27일에 provenance가 없는 실제 npm 패키지 218개를 확인한 결과 7개가 `review`로 판정되었고, 그중 일부는 정상 패키지였습니다. PyPI 패키지는 더 단순하게 저장소의 이름, README, 파일 경로만 비교합니다. 위 평가는 저장소만 다루며 패키지는 포함하지 않습니다.
 - 규칙이 공개되어 있어 공격자가 일부를 우회할 수 있습니다. 인증된 조직, 공식 레지스트리 등록, 빌드 출처 증명은 위조하기 훨씬 어렵습니다.
 - 다운로드 링크가 README가 아닌 외부 웹사이트에만 있으면 놓칠 수 있습니다.
 - 훅은 명령을 읽기만 하고 실행하지 않습니다. base64 디코딩처럼 실행 중에 만들어지는 명령은 인식하지 못합니다.
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # dist/를 번들링해 plugin/dist/로 복사
 ```
 
-다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
+다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](../../AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
 
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)
