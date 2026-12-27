@@ -518,8 +518,11 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       skipRegistry: true,
     });
     const rFail = await failChecker.check("npm:demo-pkg");
-    expect(rFail.verdict).toBe("error");
+    expect(rFail.verdict).toBe("incomplete");
     expect(rFail.failureReason).toBe("network");
+    expect(rFail.coverage.complete).toBe(false);
+    expect(rFail.coverage.missing).toEqual(["npm"]);
+    expect(rFail.coverage.reason).toBe("fetch-errors");
     expect(rFail.error).not.toContain("TypeError");
     expect(rFail.error).not.toContain("fetch failed");
     expect(rFail.error).toContain("retry");
@@ -527,6 +530,20 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     expect(en).not.toContain("TypeError");
     expect(en).not.toContain("Coverage: complete");
     expect(en).toContain("network error");
+
+    const serverErrChecker = new Checker({
+      transport: async () => ({ status: 503, headers: {}, body: "Service Unavailable" }),
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+    });
+    const r503 = await serverErrChecker.check("npm:demo-pkg");
+    expect(r503.verdict).toBe("incomplete");
+    expect(r503.failureReason).toBe("server-error");
+    expect(r503.coverage.complete).toBe(false);
+    expect(r503.coverage.missing).toEqual(["npm"]);
+    expect(r503.coverage.reason).toBe("fetch-errors");
 
     // Now test stale npm cache fallback!
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-npm-stale-"));
@@ -644,7 +661,8 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       skipRegistry: true,
     });
     const err = await failChecker.check("pypi:demo");
-    expect(err.verdict).toBe("error");
+    expect(err.verdict).toBe("incomplete");
+    expect(err.coverage.reason).toBe("fetch-errors");
     expect(err.pypiPackage).toBe("demo");
     expect(err.failureReason).toBe("network");
     expect(err.error).toContain("PyPI");
@@ -935,9 +953,11 @@ describe("score breakdown and localized presentation layer", () => {
     expect(noRepoZh).toContain("no-repo-pkg → 未找到关联仓库");
     expect(noRepoZh).not.toContain("→ ?");
     expect(noRepoZh).not.toContain("风险分 0/100");
-    expect(noRepoZh).toContain("没有写明对应的 GitHub 仓库");
+    expect(noRepoZh).toContain("缺少仓库元数据");
+    expect(noRepoZh).toContain("最新版本：1.0.0");
+    expect(noRepoZh).toContain("npm provenance：无");
     expect(noRepoZh).toContain("关联的 GitHub 仓库");
-    expect(noRepoZh).not.toContain("does not name a GitHub repository");
+    expect(noRepoZh).not.toContain("missing repository metadata");
     expect(noRepoZh).not.toContain("repository");
 
     const notFound = await checker.check("npm:missing-pkg");
@@ -949,5 +969,62 @@ describe("score breakdown and localized presentation layer", () => {
     const invalidZh = formatResult(invalid, "zh");
     expect(invalidZh).toContain("不是有效的 GitHub 仓库、npm 包或 PyPI 包");
     expect(invalidZh).not.toContain("Not a GitHub repository");
+  });
+
+  it("distinguishes non-GitHub npm hosts from missing repository metadata and reports latest version and provenance", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://registry.npmjs.org/gitlab-pkg/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "2.4.1",
+            repository: { type: "git", url: "git+https://gitlab.com/acme/gitlab-pkg.git" },
+            dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/no-meta-pkg/latest") {
+        return { status: 200, headers: {}, body: JSON.stringify({ version: "0.5.0" }) };
+      }
+      if (url === "https://registry.npmjs.org/no-meta-pkg") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            "dist-tags": { latest: "0.5.0" },
+            versions: { "0.5.0": { version: "0.5.0" } },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const gitlab = await checker.check("npm:gitlab-pkg");
+    expect(gitlab.verdict).toBe("incomplete");
+    expect(gitlab.repositoryHost).toBe("gitlab.com");
+    expect(gitlab.repositoryUrl).toBe("git+https://gitlab.com/acme/gitlab-pkg.git");
+    expect(gitlab.latestVersion).toBe("2.4.1");
+    expect(gitlab.hasProvenance).toBe(true);
+    expect(gitlab.error).toContain("gitlab.com");
+    expect(gitlab.error).toContain("2.4.1");
+    expect(gitlab.error).toContain("provenance: yes");
+    expect(formatResult(gitlab, "en")).toContain("non-GitHub repository on gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("主机：gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("最新版本：2.4.1");
+    expect(formatResult(gitlab, "zh")).toContain("npm provenance：有");
+
+    const missing = await checker.check("npm:no-meta-pkg");
+    expect(missing.verdict).toBe("incomplete");
+    expect(missing.repositoryHost).toBeUndefined();
+    expect(missing.repositoryUrl).toBeUndefined();
+    expect(missing.latestVersion).toBe("0.5.0");
+    expect(missing.hasProvenance).toBe(false);
+    expect(missing.error).toContain("missing repository metadata");
+    expect(missing.error).toContain("0.5.0");
+    expect(missing.error).toContain("provenance: no");
+    expect(formatResult(missing, "en")).toContain("missing repository metadata");
+    expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
   });
 });
