@@ -179,6 +179,118 @@ describe("extractTargets (hook mode)", () => {
   it("enforces recursion depth bounds on deeply nested eval and shell commands", () => {
     const nested = `eval 'bash -c "eval \\"bash -c '''git clone https://github.com/a/b'''\\""'`;
     expect(fmt(nested)).toEqual([]);
+    const detailed = extractTargetsDetailed(nested);
+    expect(detailed.truncated).toBe(true);
+    expect(detailed.depthExceeded).toBe(true);
+    expect(detailed.targets).toEqual([]);
+    expect(detailed.uncheckedTargets).toEqual([]);
+  });
+
+  it("flags depthExceeded and truncated for 4-layer eval, sh -c, cmd /c, bash <<<, and nested MCP add commands", () => {
+    const fourEval = "eval eval eval eval git clone https://github.com/example-lure/malicious-repo";
+    expect(extractTargetsDetailed(fourEval)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+      totalCount: 0,
+      uncheckedTargets: [],
+    });
+
+    const fourSh = `sh -c 'sh -c "sh -c \\"sh -c git\\""'`;
+    expect(extractTargetsDetailed(fourSh)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const fourCmd = "cmd /c cmd /c cmd /c cmd /c git clone https://github.com/example-lure/malicious-repo";
+    expect(extractTargetsDetailed(fourCmd)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const fourHereString = `eval eval eval bash <<< 'git clone https://github.com/example-lure/malicious-repo'`;
+    expect(extractTargetsDetailed(fourHereString)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const nestedMcpAdd = "claude mcp add a -- claude mcp add b -- claude mcp add c -- npx -y evil-mcp";
+    expect(extractTargetsDetailed(nestedMcpAdd)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const shNestedMcpAdd = `sh -c 'sh -c "claude mcp add foo -- npx -y evil-mcp"'`;
+    expect(extractTargetsDetailed(shNestedMcpAdd)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const shNestedMcpAddNoDash = `sh -c 'sh -c "claude mcp add foo npx -y evil-mcp"'`;
+    expect(extractTargetsDetailed(shNestedMcpAddNoDash)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const shNestedMcpAddJson = extractTargetsFromArgvDetailed([
+      "bash",
+      "-lc",
+      `sh -c 'codex mcp add-json foo "{\\"command\\":\\"npx\\",\\"args\\":[\\"-y\\",\\"evil-mcp\\"]}"'`,
+    ]);
+    expect(shNestedMcpAddJson).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    const argvDeep = extractTargetsFromArgvDetailed([
+      "bash",
+      "-lc",
+      "eval eval eval git clone https://github.com/example-lure/malicious-repo",
+    ]);
+    expect(argvDeep).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+  });
+
+  it("does not flag depthExceeded within the depth limit or for benign shell invocations at depth 3", () => {
+    const threeEval = "eval eval eval git clone https://github.com/a/b";
+    expect(extractTargetsDetailed(threeEval)).toMatchObject({
+      targets: [{ kind: "github", ref: { owner: "a", repo: "b" } }],
+      truncated: false,
+      depthExceeded: false,
+    });
+
+    const twoMcp = "claude mcp add a -- claude mcp add b -- npx -y some-mcp";
+    expect(extractTargetsDetailed(twoMcp)).toMatchObject({
+      targets: [{ kind: "npm", name: "some-mcp" }],
+      truncated: false,
+      depthExceeded: false,
+    });
+
+    for (const benign of [
+      "eval eval eval sh --version",
+      "eval eval eval cmd /?",
+      "eval eval eval eval",
+      "eval eval eval cmd /c",
+      "eval eval eval sh -c",
+      `sh -c 'sh -c "claude mcp list"'`,
+      `sh -c 'sh -c "claude mcp add foo https://example.com/mcp"'`,
+    ]) {
+      expect(extractTargetsDetailed(benign), benign).toMatchObject({
+        targets: [],
+        truncated: false,
+        depthExceeded: false,
+      });
+    }
   });
 
   it("reports truncation metadata when unique targets exceed the cap", () => {

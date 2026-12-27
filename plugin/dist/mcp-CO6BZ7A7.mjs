@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-GA4X374E.mjs";
+} from "./chunk-V2IXMEEL.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-Y6YJLJ7V.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -36890,10 +36890,17 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     },
     async ({ command, lang }) => {
       const activeLang = resolveLang(lang);
-      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
+      const { targets, truncated, depthExceeded, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
         limit: MAX_COMMAND_TARGETS
       });
+      const depthWarning = activeLang === "zh" ? "\u8B66\u544A\uFF1A\u547D\u4EE4\u7684 shell \u5D4C\u5957\u5C42\u6570\u8D85\u51FA\u4E86\u68C0\u67E5\u6DF1\u5EA6\u9650\u5236\uFF0C\u90E8\u5206\u5D4C\u5957\u5B50\u547D\u4EE4\u672A\u80FD\u68C0\u67E5\u3002" : "WARNING: Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
       if (targets.length === 0) {
+        if (truncated) {
+          return {
+            content: [{ type: "text", text: depthWarning }],
+            structuredContent: { results: [], truncated: true, totalTargets: totalCount, uncheckedTargets: [] }
+          };
+        }
         const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
@@ -36903,9 +36910,12 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       const textParts = results.map((r) => formatResult(r, activeLang, false));
       const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
-      if (truncated) {
+      if (uncheckedIds.length > 0) {
         const warning = activeLang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
         textParts.push(warning);
+      }
+      if (depthExceeded) {
+        textParts.push(depthWarning);
       }
       return {
         content: [{ type: "text", text: textParts.join("\n\n") }],

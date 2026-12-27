@@ -642,39 +642,48 @@ function pythonModule(args) {
   }
   return null;
 }
-function analyzeScript(script, out, opts, depth = 0) {
+function analyzeScript(script, out, opts, state, depth = 0) {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
-    analyzeSegment(seg, out, opts, depth);
+    analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1])) return;
     const url = segments[i + 1]?.[0];
     const ref = url ? githubRefFromString(url) : null;
     if (ref) out.push({ kind: "github", ref, raw: url });
   });
 }
-function analyzeSegment(tokens, out, opts, depth = 0) {
+function analyzeSegment(tokens, out, opts, state, depth = 0) {
   const t = stripWrappers(tokens);
   if (!t.length) return;
   const verb = basename(t[0]);
   const args = t.slice(1);
-  if (verb === "eval" && depth < 3) {
+  if (verb === "eval") {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) analyzeScript(script, out, opts, depth + 1);
+    if (script) {
+      if (depth < 3) analyzeScript(script, out, opts, state, depth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
-  if (verb === "cmd" && depth < 3) {
+  if (verb === "cmd") {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    if (at !== -1 && args[at + 1]) {
+      if (depth < 3) analyzeScript(args.slice(at + 1).join(" "), out, opts, state, depth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
-  if (SHELLS.has(verb) && depth < 3) {
+  if (SHELLS.has(verb)) {
     const isPs = verb === "powershell" || verb === "pwsh";
     let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1], out, opts, depth + 1);
+        if (args[i + 1]) {
+          if (depth < 3) analyzeScript(args[i + 1], out, opts, state, depth + 1);
+          else state.depthExceeded = true;
+        }
         return;
       }
       if (a === "--") break;
@@ -683,8 +692,12 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
         let next = i + 1;
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
-          const script = isPs ? args.slice(next).join(" ") : args[next];
-          analyzeScript(script, out, opts, depth + 1);
+          if (depth < 3) {
+            const script = isPs ? args.slice(next).join(" ") : args[next];
+            analyzeScript(script, out, opts, state, depth + 1);
+          } else {
+            state.depthExceeded = true;
+          }
         }
         if (psValueFlag) break;
         return;
@@ -702,13 +715,14 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      analyzeScript(args[hsIdx + 1], out, opts, depth + 1);
+      if (depth < 3) analyzeScript(args[hsIdx + 1], out, opts, state, depth + 1);
+      else state.depthExceeded = true;
       return;
     }
   }
   if (PYTHON.test(verb)) {
     const module = pythonModule(args);
-    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, depth);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, state, depth);
     return;
   }
   if (!INSTALL_VERBS.has(verb)) return;
@@ -816,20 +830,27 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
     return;
   }
-  if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
+  if (verb === "claude" || verb === "codex" || verb === "gemini") {
     const mcpFlags = /* @__PURE__ */ new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
     const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
-        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+        const subTokens = args.slice(dd + 1);
+        if (subTokens.length > 0) {
+          if (depth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, depth + 1);
+          else state.depthExceeded = true;
+        }
       } else {
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
         const start = nameIdx !== -1 ? nameIdx + 1 : 2;
         const cmdIdx = args.findIndex(
           (a, idx) => idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a)))
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1) {
+          if (depth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, depth + 1);
+          else state.depthExceeded = true;
+        }
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -838,8 +859,12 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
         try {
           const parsed = JSON.parse(a);
           if (typeof parsed.command === "string") {
-            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
-            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+            if (depth < 2) {
+              const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
+              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, depth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
           }
         } catch {
         }
@@ -850,7 +875,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
 }
-function dedupeTargetsDetailed(out, limit) {
+function dedupeTargetsDetailed(out, limit, depthExceeded) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -864,20 +889,23 @@ function dedupeTargetsDetailed(out, limit) {
   const uncheckedTargets = unique.slice(cap);
   return {
     targets,
-    truncated: uncheckedTargets.length > 0,
+    truncated: uncheckedTargets.length > 0 || depthExceeded,
+    depthExceeded,
     totalCount: unique.length,
     uncheckedTargets
   };
 }
 function extractTargetsDetailed(command, opts = {}) {
   const out = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state = { depthExceeded: false };
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state = { depthExceeded: false };
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargets(command, opts = {}) {
   return extractTargetsDetailed(command, opts).targets;

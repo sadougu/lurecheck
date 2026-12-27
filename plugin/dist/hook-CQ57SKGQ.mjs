@@ -4,7 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-Y6YJLJ7V.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -28,11 +28,25 @@ function hookTargets(input) {
     const url = input.tool_input.url;
     const ref = githubWebUrlRef(url);
     const targets = ref ? [{ kind: "github", ref, raw: url }] : [];
-    return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
+    return {
+      targets,
+      mode: "context",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: targets.length,
+      uncheckedTargets: []
+    };
   }
   const cmd = rawCommandOf(input);
   if (!cmd || Array.isArray(cmd) && cmd.length === 0) {
-    return { targets: [], mode: "gate", truncated: false, totalCount: 0, uncheckedTargets: [] };
+    return {
+      targets: [],
+      mode: "gate",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: 0,
+      uncheckedTargets: []
+    };
   }
   const opts = { skipCommon: true, limit: 3 };
   const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, opts) : extractTargetsDetailed(cmd, opts);
@@ -57,12 +71,22 @@ function truncationLine(checkedCount, uncheckedTargets, lang) {
   const list = extra > 0 ? lang === "zh" ? `${shown.join("\u3001")} \u7B49 ${uncheckedTargets.length} \u4E2A` : `${shown.join(", ")} (+${extra} more)` : shown.join(lang === "zh" ? "\u3001" : ", ");
   return lang === "zh" ? `\u547D\u4EE4\u5305\u542B ${total} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${checkedCount} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedTargets.length} \u4E2A\uFF09\uFF1A${list}\u3002` : `Command contains ${total} unique targets; only the first ${checkedCount} were checked. Unchecked targets (${uncheckedTargets.length}): ${list}.`;
 }
+function depthExceededLine(lang) {
+  return lang === "zh" ? "\u547D\u4EE4\u7684 shell \u5D4C\u5957\u5C42\u6570\u8D85\u51FA\u4E86\u68C0\u67E5\u6DF1\u5EA6\u9650\u5236\uFF0C\u90E8\u5206\u5D4C\u5957\u5B50\u547D\u4EE4\u672A\u80FD\u68C0\u67E5\u3002" : "Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
+}
 function truncationReasonText(checkedCount, uncheckedTargets, lang, opts = {}) {
-  const line = truncationLine(checkedCount, uncheckedTargets, lang);
-  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetId), lang, opts.plugin);
+  const lines = [];
+  if (uncheckedTargets.length > 0) {
+    lines.push(truncationLine(checkedCount, uncheckedTargets, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
+  }
+  if (uncheckedTargets.length > 0) {
+    lines.push(inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetId), lang, opts.plugin));
+  }
   return `[lurecheck]
-${line}
-${tail}`;
+${lines.join("\n")}`;
 }
 function isPluginEnv(env = process.env) {
   return Boolean(env.CLAUDE_PLUGIN_ROOT?.trim());
@@ -77,6 +101,9 @@ function reasonText(results, lang, opts = {}) {
   const unchecked = opts.uncheckedTargets ?? [];
   if (unchecked.length > 0) {
     lines.push(truncationLine(opts.checkedCount ?? results.length, unchecked, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
   }
   const targets = bad.map(inspectTarget);
   const tail = inspectTail(targets, lang, opts.plugin);
@@ -121,7 +148,8 @@ function overrideHint(allowTargets, lang) {
 }
 function decideHook(results, opts) {
   const unchecked = opts.uncheckedTargets ?? [];
-  const isTruncated = unchecked.length > 0;
+  const depthExceeded = opts.depthExceeded ?? false;
+  const isTruncated = unchecked.length > 0 || depthExceeded;
   const allow = opts.allow;
   const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow))) : results;
   if (effective.length === 0 && !isTruncated) {
@@ -129,14 +157,19 @@ function decideHook(results, opts) {
   }
   const worst = effective.length > 0 ? effective.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w) : null;
   const v = worst?.verdict;
-  const reasonOpts = { plugin: opts.plugin, uncheckedTargets: unchecked, checkedCount: results.length };
+  const reasonOpts = {
+    plugin: opts.plugin,
+    uncheckedTargets: unchecked,
+    checkedCount: results.length,
+    depthExceeded
+  };
   const lang = opts.lang;
   const isKnownMalicious = v === "known-malicious";
   const isHeuristicHigh = v === "high";
   const isReview = v === "review";
   if (opts.mode === "context") {
     if (!isKnownMalicious && !isHeuristicHigh && !isReview && !isTruncated) return null;
-    const ctx = isKnownMalicious || isHeuristicHigh || isReview ? reasonText(effective, lang, reasonOpts) : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+    const ctx = isKnownMalicious || isHeuristicHigh || isReview ? reasonText(effective, lang, reasonOpts) : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     return opts.agent === "claude" ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } }) : null;
   }
   if (isKnownMalicious || isHeuristicHigh || isReview) {
@@ -164,7 +197,7 @@ ${userHint}` : reason;
     });
   }
   if (isTruncated) {
-    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     if (opts.agent === "cursor") {
       return JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason });
     }
@@ -217,9 +250,15 @@ async function runHookOnInput(input, opts = {}) {
   const agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
-  const { targets, mode, uncheckedTargets } = hookTargets(input);
-  if (targets.length === 0 && uncheckedTargets.length === 0) {
+  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
+  if (targets.length === 0 && uncheckedTargets.length === 0 && !depthExceeded) {
     return { stdout: decideHook([], { agent, mode, lang, plugin }), results: [] };
+  }
+  if (targets.length === 0) {
+    return {
+      stdout: decideHook([], { agent, mode, lang, plugin, uncheckedTargets, depthExceeded }),
+      results: []
+    };
   }
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
   const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15e3);
@@ -257,11 +296,17 @@ async function runHookOnInput(input, opts = {}) {
       apiCalls: 0,
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
     }));
-    return { stdout: decideHook(timedOut, { agent, mode, lang, plugin, uncheckedTargets }), results: timedOut };
+    return {
+      stdout: decideHook(timedOut, { agent, mode, lang, plugin, uncheckedTargets, depthExceeded }),
+      results: timedOut
+    };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
   const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
-  return { stdout: decideHook(results, { agent, mode, lang, highAction, plugin, allow, uncheckedTargets }), results };
+  return {
+    stdout: decideHook(results, { agent, mode, lang, highAction, plugin, allow, uncheckedTargets, depthExceeded }),
+    results
+  };
 }
 function parseAgentArg(argv) {
   for (let i = 0; i < argv.length; i++) {

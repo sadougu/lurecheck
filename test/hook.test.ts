@@ -532,6 +532,40 @@ describe("decideHook", () => {
     expect(cursor.permission).toBe("deny");
     expect(cursor.agentMessage).toContain("other/extra");
   });
+
+  it("escalates depth-truncated commands without empty target lists across Claude, Cursor, and Codex", () => {
+    const claude = parse(decideHook([], { ...base, depthExceeded: true }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).not.toContain("Unchecked targets");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).not.toContain("Details: lurecheck check");
+
+    const claudeZh = parse(decideHook([], { ...base, lang: "zh", depthExceeded: true }));
+    expect(claudeZh.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("深度限制");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).not.toContain("未检查的目标");
+
+    const cursor = parse(decideHook([], { ...base, agent: "cursor", depthExceeded: true }));
+    expect(cursor.permission).toBe("ask");
+    expect(cursor.userMessage).toContain("depth limit");
+    expect(cursor.agentMessage).toContain("depth limit");
+
+    const codex = parse(decideHook([], { ...base, agent: "codex", depthExceeded: true }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codex.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    // Codex also denies when a review verdict is combined with depthExceeded.
+    const codexReview = parse(decideHook([result("review")], { ...base, agent: "codex", depthExceeded: true }));
+    expect(codexReview.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexReview.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    // Allowlisting the checked target still escalates when depth was exceeded.
+    const allowlisted = parse(
+      decideHook([result("high")], { ...base, allow: parseAllowlist("x/y"), depthExceeded: true }),
+    );
+    expect(allowlisted.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(allowlisted.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+  });
 });
 
 describe("hookTargets", () => {
@@ -662,9 +696,29 @@ describe("hookTargets", () => {
       "git clone https://github.com/benign-org/repo1";
     const repeatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: repeatedCmd } });
     expect(repeatedRes.truncated).toBe(false);
+    expect(repeatedRes.depthExceeded).toBe(false);
     expect(repeatedRes.totalCount).toBe(1);
     expect(repeatedRes.targets).toHaveLength(1);
     expect(repeatedRes.uncheckedTargets).toEqual([]);
+  });
+
+  it("propagates depthExceeded and truncated for deeply nested shell wrappers", () => {
+    const deep = hookTargets({
+      tool_name: "Bash",
+      tool_input: { command: "eval eval eval eval git clone https://github.com/example-lure/malicious-repo" },
+    });
+    expect(deep.mode).toBe("gate");
+    expect(deep.targets).toEqual([]);
+    expect(deep.uncheckedTargets).toEqual([]);
+    expect(deep.truncated).toBe(true);
+    expect(deep.depthExceeded).toBe(true);
+
+    const benign = hookTargets({
+      tool_name: "Bash",
+      tool_input: { command: "eval eval eval sh --version" },
+    });
+    expect(benign.truncated).toBe(false);
+    expect(benign.depthExceeded).toBe(false);
   });
 });
 
@@ -673,6 +727,42 @@ describe("runHookOnInput", () => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
     delete process.env.LURECHECK_ALLOW;
     delete process.env.LURECHECK_HIGH_ACTION;
+  });
+
+  it("escalates four-layer nested shell wrappers in Claude, Cursor, and Codex modes", async () => {
+    const cmd = "eval eval eval eval git clone https://github.com/example-lure/malicious-repo";
+
+    const claude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: cmd } },
+      { agent: "claude", lang: "en" },
+    );
+    expect(claude.results).toEqual([]);
+    const claudeOut = parse(claude.stdout);
+    expect(claudeOut.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeOut.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    const cursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: cmd },
+      { agent: "cursor", lang: "en" },
+    );
+    expect(cursor.results).toEqual([]);
+    const cursorOut = parse(cursor.stdout);
+    expect(cursorOut.permission).toBe("ask");
+    expect(cursorOut.userMessage).toContain("depth limit");
+
+    const codex = await runHookOnInput(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: ["bash", "-lc", "eval eval eval git clone https://github.com/example-lure/malicious-repo"],
+        },
+      },
+      { agent: "codex", lang: "en" },
+    );
+    expect(codex.results).toEqual([]);
+    const codexOut = parse(codex.stdout);
+    expect(codexOut.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexOut.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
   });
 
   it("detects plugin execution via CLAUDE_PLUGIN_ROOT and preserves npmPackage on timeout", async () => {
