@@ -5,6 +5,7 @@ import {
   type Ecosystem,
   localizedInvalidTargetError,
   localizedLookupError,
+  localizedNpmWithoutRepo,
   localizedPackageNotFound,
   localizedPackageWithoutRepo,
 } from "./i18n.js";
@@ -13,7 +14,7 @@ import { decide, emptyScoreBreakdown } from "./score.js";
 import { IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { parseTarget } from "./target.js";
-import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
+import type { CheckResult, Localized, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -54,6 +55,11 @@ type RegistryLookupFn<T extends RegistryLookupInfo> = (
   onStale?: (fetchedAt: number) => void,
 ) => Promise<T | null>;
 
+type WithoutRepoDetails = {
+  errorLocalized: Localized;
+  extra?: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
+};
+
 type RegistryLookupOutcome<T extends RegistryLookupInfo> =
   { ok: true; info: T; ref: RepoRef; staleFetchedAt: number | null } | { ok: false; result: CheckResult };
 
@@ -66,8 +72,9 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   name: string;
   base: CheckResultBase;
   signal?: AbortSignal;
+  withoutRepo?: (info: T) => WithoutRepoDetails;
 }): Promise<RegistryLookupOutcome<T>> {
-  const { lookup, ecosystem, collector, packageField, http, name, base, signal } = opts;
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
   const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
   let staleFetchedAt: number | null = null;
   let info: T | null;
@@ -84,12 +91,12 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
         ...base,
         repo: null,
         ...packageMeta,
-        verdict: "error",
+        verdict: "incomplete",
         failureReason: reason,
         coverage: {
           complete: false,
           missing: [collector],
-          reason,
+          reason: "fetch-errors",
           failures: [{ collector, reason, ...(status !== undefined ? { status } : {}) }],
         },
         error: errLoc.en,
@@ -119,7 +126,8 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
     };
   }
   if (!info.repository) {
-    const errLoc = localizedPackageWithoutRepo(ecosystem);
+    const details = withoutRepo?.(info);
+    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
     return {
       ok: false,
       result: {
@@ -128,6 +136,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
         ...packageMeta,
         verdict: "incomplete",
         ...(staleIso ? { stale: true } : {}),
+        ...details?.extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -255,6 +264,19 @@ export class Checker {
         name: target.name,
         base,
         signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedNpmWithoutRepo({
+            host: info.repositoryHost,
+            latest: info.latest,
+            hasProvenance: info.hasProvenance,
+          }),
+          extra: {
+            ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
+            ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
+            latestVersion: info.latest,
+            hasProvenance: info.hasProvenance,
+          },
+        }),
       });
       if (!resolved.ok) return resolved.result;
       npmInfo = resolved.info;
