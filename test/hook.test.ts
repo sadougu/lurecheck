@@ -242,10 +242,10 @@ describe("decideHook", () => {
 
       const cursor = parse(decideHook([result("high")], { ...base, lang, agent: "cursor" }));
       expect(cursor.permission).toBe("deny");
-      expect(cursor.userMessage).toContain(`${ALLOW_HINT}=x/y`);
-      expect(cursor.userMessage).toContain(`${HIGH_HINT}=ask`);
-      expect(cursor.agentMessage).not.toContain(HIGH_HINT);
-      expect(cursor.agentMessage).not.toContain(ALLOW_HINT);
+      expect(cursor.user_message).toContain(`${ALLOW_HINT}=x/y`);
+      expect(cursor.user_message).toContain(`${HIGH_HINT}=ask`);
+      expect(cursor.agent_message).not.toContain(HIGH_HINT);
+      expect(cursor.agent_message).not.toContain(ALLOW_HINT);
 
       const codex = decideHook([result("high")], { ...base, lang, agent: "codex" }) ?? "";
       expect(codex).not.toContain(HIGH_HINT);
@@ -453,7 +453,7 @@ describe("decideHook", () => {
 
     for (const agent of ["claude", "cursor", "codex"] as const) {
       const out = parse(decideHook([poisoned], { ...base, agent }));
-      const msg: string = agent === "cursor" ? out.agentMessage : out.hookSpecificOutput.permissionDecisionReason;
+      const msg: string = agent === "cursor" ? out.agent_message : out.hookSpecificOutput.permissionDecisionReason;
       expect(msg).not.toContain("\x1b");
       expect(msg).not.toContain("\u202e");
       expect(msg).not.toMatch(/\r?\nINJECTED_LINE/);
@@ -504,8 +504,8 @@ describe("decideHook", () => {
 
     const cursor = parse(decideHook(clean, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
     expect(cursor.permission).toBe("ask");
-    expect(cursor.userMessage).toContain("test-lure/blocked-repo");
-    expect(cursor.agentMessage).toContain("test-lure/blocked-repo");
+    expect(cursor.user_message).toContain("test-lure/blocked-repo");
+    expect(cursor.agent_message).toContain("test-lure/blocked-repo");
 
     const codex = parse(decideHook(clean, { ...base, agent: "codex", uncheckedTargets: unchecked }));
     expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
@@ -539,7 +539,7 @@ describe("decideHook", () => {
 
     const cursor = parse(decideHook(withMalicious, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
     expect(cursor.permission).toBe("deny");
-    expect(cursor.agentMessage).toContain("other/extra");
+    expect(cursor.agent_message).toContain("other/extra");
   });
 
   it("emits cause-specific bilingual incomplete notices across Claude, Cursor, and Codex", () => {
@@ -611,12 +611,12 @@ describe("decideHook", () => {
         expect(claude.hookSpecificOutput.permissionDecision).toBeUndefined();
         expect(claude.hookSpecificOutput.additionalContext).toBe(direct);
 
-        // Cursor: permission "allow" with both userMessage and agentMessage
+        // Cursor: permission "allow" with both user_message and agent_message
         const cursor = parse(decideHook([res], { ...base, agent: "cursor", lang }));
         expect(cursor).toEqual({
           permission: "allow",
-          userMessage: direct,
-          agentMessage: direct,
+          user_message: direct,
+          agent_message: direct,
         });
 
         // Codex: null stdout (deny-only protocol) + stderr warning
@@ -1312,7 +1312,7 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursor.stdout).permission).toBe("ask");
-    expect(parse(cursor.stdout).userMessage).toContain("test-lure/blocked-repo");
+    expect(parse(cursor.stdout).user_message).toContain("test-lure/blocked-repo");
 
     const codex = await runHookOnInput(
       { tool_name: "Bash", tool_input: { command: ["bash", "-lc", bypassCmd] } },
@@ -1361,8 +1361,8 @@ describe("runHookOnInput", () => {
     expect(cursorDecision.results[0]?.verdict).toBe("incomplete");
     const cursorOut = parse(cursorDecision.stdout);
     expect(cursorOut.permission).toBe("allow");
-    expect(cursorOut.userMessage).toContain("LURECHECK_HOOK_TIMEOUT_MS");
-    expect(cursorOut.agentMessage).toBe(cursorOut.userMessage);
+    expect(cursorOut.user_message).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+    expect(cursorOut.agent_message).toBe(cursorOut.user_message);
 
     const codexDecision = await runHookOnInput(
       { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/b" } },
@@ -1461,7 +1461,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
   });
 
-  it("rejects invalid or missing --agent values with exit code 1 and stderr message", async () => {
+  it("warns about an invalid or missing --agent value and still checks the command", async () => {
     let stdout = "";
     let stderr = "";
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -1473,25 +1473,24 @@ describe("runHook CLI and Cursor fail-open contract", () => {
       return true;
     });
 
+    const benign = JSON.stringify({ hook_event_name: "beforeShellExecution", command: "echo hi" });
     process.env.LURECHECK_LANG = "en";
-    expect(await runHook(["--agent", "invalid"])).toBe(1);
-    expect(stdout).toBe("");
-    expect(stderr).toContain('invalid --agent "invalid"');
-    expect(stderr).toContain("claude, codex, cursor");
-
-    stderr = "";
-    expect(await runHook(["--agent=cursr"])).toBe(1);
+    mockStdin(benign);
+    expect(await runHook(["--agent=cursr"])).toBe(0);
     expect(stderr).toContain('invalid --agent "cursr"');
     expect(stderr).toContain("claude, codex, cursor");
+    // The agent is detected from the input instead.
+    expect(stdout).toBe('{"permission":"allow"}\n');
 
     stderr = "";
-    expect(await runHook(["--agent"])).toBe(1);
+    mockStdin(benign);
+    expect(await runHook(["--agent"])).toBe(0);
     expect(stderr).toContain("--agent requires a value");
-    expect(stderr).toContain("claude, codex, cursor");
 
     stderr = "";
     process.env.LURECHECK_LANG = "zh";
-    expect(await runHook(["--agent", "invalid"])).toBe(1);
+    mockStdin(benign);
+    expect(await runHook(["--agent", "invalid"])).toBe(0);
     expect(stderr).toContain('不支持的 --agent "invalid"');
     expect(stderr).toContain("claude、codex、cursor");
   });

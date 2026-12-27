@@ -184,7 +184,10 @@ function decideHookWithStderr(results, opts) {
     if (opts.agent === "cursor") {
       const userMessage = userHint ? `${reason}
 ${userHint}` : reason;
-      return { stdout: JSON.stringify({ permission: action, userMessage, agentMessage: reason }), stderr: null };
+      return {
+        stdout: JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason }),
+        stderr: null
+      };
     }
     if (opts.agent === "codex") {
       return {
@@ -213,7 +216,10 @@ ${userHint}` : reason;
   if (isTruncated) {
     const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
     if (opts.agent === "cursor") {
-      return { stdout: JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason }), stderr: null };
+      return {
+        stdout: JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }),
+        stderr: null
+      };
     }
     if (opts.agent === "codex") {
       return {
@@ -248,7 +254,7 @@ ${userHint}` : reason;
     }
     if (opts.agent === "cursor") {
       return {
-        stdout: JSON.stringify({ permission: "allow", userMessage: note, agentMessage: note }),
+        stdout: JSON.stringify({ permission: "allow", user_message: note, agent_message: note }),
         stderr: null
       };
     }
@@ -405,7 +411,6 @@ async function runHook(argv = process.argv.slice(3)) {
     );
     process.stderr.write(`${msg}
 `);
-    return 1;
   }
   const agent = args.agent;
   const plugin = args.plugin || isPluginEnv();

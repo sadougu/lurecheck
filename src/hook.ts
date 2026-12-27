@@ -308,8 +308,12 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
     if (opts.agent === "cursor") {
+      // Cursor reads the snake_case names only; anything else is dropped without a warning.
       const userMessage = userHint ? `${reason}\n${userHint}` : reason;
-      return { stdout: JSON.stringify({ permission: action, userMessage, agentMessage: reason }), stderr: null };
+      return {
+        stdout: JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason }),
+        stderr: null,
+      };
     }
     if (opts.agent === "codex") {
       // Codex hooks only support deny; a review result is left to Codex's own approval flow
@@ -345,7 +349,10 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
   if (isTruncated) {
     const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
     if (opts.agent === "cursor") {
-      return { stdout: JSON.stringify({ permission: "ask", userMessage: reason, agentMessage: reason }), stderr: null };
+      return {
+        stdout: JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }),
+        stderr: null,
+      };
     }
     if (opts.agent === "codex") {
       return {
@@ -381,7 +388,7 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     }
     if (opts.agent === "cursor") {
       return {
-        stdout: JSON.stringify({ permission: "allow", userMessage: note, agentMessage: note }),
+        stdout: JSON.stringify({ permission: "allow", user_message: note, agent_message: note }),
         stderr: null,
       };
     }
@@ -559,8 +566,8 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
       VALID_AGENTS,
       lang,
     );
+    // A typo must not switch the check off: warn, then detect the agent from the input.
     process.stderr.write(`${msg}\n`);
-    return 1;
   }
 
   const agent = args.agent;
