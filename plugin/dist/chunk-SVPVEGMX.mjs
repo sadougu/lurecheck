@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-R4MFKEBH.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -19,13 +19,14 @@ import {
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
+  formatTargetLabel,
   githubRefFromString,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-3EXDPGEP.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -429,15 +430,9 @@ function inferAgentFromPath(filePath) {
 function targetKey(t) {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
-function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 function sanitizeTarget(t) {
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
-  }
-  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
+  const raw = formatTargetLabel(t);
+  return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 function dedupeTargetList(targets) {
   const seen = /* @__PURE__ */ new Set();
@@ -739,7 +734,7 @@ async function scanLocalConfigs(checker, opts = {}) {
           agent: source.agent,
           kind: item.kind,
           name: item.name,
-          target: targetLabel(t),
+          target: formatTargetLabel(t),
           repo: res.repo,
           ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
           ...res.pypiPackage ? { pypiPackage: res.pypiPackage } : {},
@@ -975,11 +970,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-VYRA3LLB.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-5XSD763J.mjs");
       await runMcpServer();
       return -1;
     }
