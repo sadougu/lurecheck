@@ -6,7 +6,7 @@ import {
   formatResetCountdown,
   formatResult,
   formatScanReport
-} from "./chunk-B5JP5NT4.mjs";
+} from "./chunk-BHLGA2PU.mjs";
 import {
   API,
   Checker,
@@ -34,7 +34,7 @@ import {
   redactSecrets,
   refKey,
   sanitizeInlineText
-} from "./chunk-BEUKBFYB.mjs";
+} from "./chunk-EQZMSUTY.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -894,7 +894,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.5";
+var VERSION = "0.1.6";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = {
@@ -1326,11 +1326,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-IPONTWL3.mjs");
+      const { runHook } = await import("./hook-NYCRW7VV.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-27KZEAB2.mjs");
+      const { runMcpServer } = await import("./mcp-O62C7L5S.mjs");
       await runMcpServer();
       return -1;
     }
