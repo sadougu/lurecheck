@@ -387,6 +387,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       );
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
+      // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
     });
   }
   return finalize();
