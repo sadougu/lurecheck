@@ -663,6 +663,31 @@ describe("hookTargets", () => {
     expect(repeatedRes.targets).toHaveLength(1);
     expect(repeatedRes.uncheckedTargets).toEqual([]);
   });
+
+  it("extracts targets from scaffolding, flag-prefixed skills add, python -m pip, and gh ext install commands", () => {
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create evil" } }).targets).toMatchObject([
+      { kind: "npm", name: "create-evil" },
+    ]);
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create vite" } }).targets).toEqual([]);
+    expect(
+      hookTargets({ tool_name: "Bash", tool_input: { command: "npx skills add --skill my-skill owner/repo" } }).targets,
+    ).toMatchObject([{ kind: "github", ref: { owner: "owner", repo: "repo" } }]);
+
+    const chained =
+      "python3 -m pip install git+https://github.com/org/one && " +
+      "gh ext install org/two && " +
+      "npm create evil-three && " +
+      "npx skills add --skill my-skill org/four";
+    const res = hookTargets({ tool_name: "Bash", tool_input: { command: chained } });
+    expect(res.truncated).toBe(true);
+    expect(res.totalCount).toBe(4);
+    expect(res.targets).toMatchObject([
+      { kind: "github", ref: { owner: "org", repo: "one" } },
+      { kind: "github", ref: { owner: "org", repo: "two" } },
+      { kind: "npm", name: "create-evil-three" },
+    ]);
+    expect(res.uncheckedTargets).toMatchObject([{ kind: "github", ref: { owner: "org", repo: "four" } }]);
+  });
 });
 
 describe("runHookOnInput", () => {
@@ -1102,6 +1127,52 @@ describe("runHookOnInput", () => {
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("lurecheck check pypi:evil-mcp-py");
   });
 
+  it("denies known-malicious PyPI packages passed via uv run --with/-w and uvx -w while allowing plain uv run", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/example-lure-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "example-lure-pkg",
+              version: "0.1.0",
+              project_urls: { Source: "https://github.com/test-lure/blocked-repo" },
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "uv run --with example-lure-pkg python -V",
+      "uv run -w example-lure-pkg python -V",
+      "uv run -w=example-lure-pkg python -V",
+      "uv run --with=pytest,example-lure-pkg python -V",
+      "uvx -w=example-lure-pkg pytest",
+      "uvx --from pytest -w example-lure-pkg pytest",
+      "uv tool run -w example-lure-pkg pytest",
+      "uv tool install -w example-lure-pkg pytest",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+    }
+
+    const plain = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "uv run server.py" } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(plain.stdout).toBeNull();
+  });
+
   it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
     const payloads = ["[".repeat(60_000), "<a ".repeat(20_000), "curl ".repeat(12_000), "pwsh ".repeat(24_000)];
 
@@ -1248,6 +1319,110 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
+
+  it("emits a fail-open Claude Code additionalContext warning when npm lookup fails due to network or 5xx errors", async () => {
+    for (const transport of [
+      (async () => {
+        throw new TypeError("fetch failed");
+      }) as Transport,
+      (async () => ({ status: 503, headers: {}, body: "Service Unavailable" })) as Transport,
+    ]) {
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "npx -y outage-mcp" } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("incomplete");
+      expect(decision.results[0]?.coverage.missing).toEqual(["npm"]);
+      expect(decision.results[0]?.coverage.reason).toBe("fetch-errors");
+      const out = parse(decision.stdout);
+      expect(out.hookSpecificOutput.permissionDecision).toBeUndefined();
+      expect(out.hookSpecificOutput.additionalContext).toContain("Could not fully check outage-mcp");
+    }
+  });
+
+  it("denies known-malicious IOC targets wrapped in double-quoted substitutions across Claude, Codex, and Cursor", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const maliciousCommands = [
+      'x="$(git clone https://github.com/example-owner/example-lure)"',
+      'echo "$(git clone https://github.com/example-owner/example-lure)"',
+      'x="`git clone https://github.com/example-owner/example-lure`"',
+      'echo ok > "$(git clone https://github.com/example-owner/example-lure)"',
+      'x="$(git clone "https://github.com/example-owner/example-lure")"',
+    ];
+
+    for (const command of maliciousCommands) {
+      const claude = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(parse(claude.stdout).hookSpecificOutput.permissionDecision, `claude: ${command}`).toBe("deny");
+
+      const codex = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: ["bash", "-lc", command] } },
+        { checker, agent: "codex", lang: "en" },
+      );
+      expect(parse(codex.stdout).hookSpecificOutput.permissionDecision, `codex: ${command}`).toBe("deny");
+
+      const cursor = await runHookOnInput(
+        { hook_event_name: "beforeShellExecution", command },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(parse(cursor.stdout).permission, `cursor: ${command}`).toBe("deny");
+    }
+
+    const literalCommands = [
+      "echo '$(git clone https://github.com/example-owner/example-lure)'",
+      'echo "\\$(git clone https://github.com/example-owner/example-lure)"',
+      'echo "\\`git clone https://github.com/example-owner/example-lure\\`"',
+    ];
+
+    for (const command of literalCommands) {
+      const claude = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(claude.stdout, `claude literal: ${command}`).toBeNull();
+
+      const codex = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: ["bash", "-lc", command] } },
+        { checker, agent: "codex", lang: "en" },
+      );
+      expect(codex.stdout, `codex literal: ${command}`).toBeNull();
+
+      const cursor = await runHookOnInput(
+        { hook_event_name: "beforeShellExecution", command },
+        { checker, agent: "cursor", lang: "en" },
+      );
+      expect(parse(cursor.stdout).permission, `cursor literal: ${command}`).toBe("allow");
+    }
+  });
+
+  it("denies npm-aliased GitHub specs matching the IOC list in hook mode", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "npm install typescript@github:example-owner/example-lure",
+      "npm install -g typescript@github:example-owner/example-lure",
+      "npx -y typescript@github:example-owner/example-lure",
+      "npm install typescript@example-owner/example-lure",
+      "npm install -g @scope/alias@github:example-owner/example-lure",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+      expect(out?.hookSpecificOutput?.permissionDecisionReason, command).toContain("example-owner/example-lure");
+    }
   });
 });
 

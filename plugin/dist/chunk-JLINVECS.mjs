@@ -11,7 +11,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-S7RMIP6D.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -216,6 +216,69 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
 ]);
 var words = (s) => new Set(s.trim().split(/\s+/));
 var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
+var SKILLS_VALUE_FLAGS = words(
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config"
+);
+var DEGIT_VALUE_FLAGS = words("-m --mode");
+var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var RUNNER_TOOL_DESCRIPTORS = {
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+};
+var PM_INSTALL_SUBS = words("install i add a isntall global");
+var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...RUNNER_VALUE_FLAGS,
+  ...words(
+    "--scope --init-author-name --init-author-email --init-author-url --init-license --init-module --init-type --init-version"
+  )
+]);
+var PACKAGE_MANAGER_DESCRIPTORS = {
+  npm: {
+    runnerSubcommands: words("exec x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create init innit"),
+    createValueFlags: NPM_CREATE_VALUE_FLAGS
+  },
+  pnpm: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  yarn: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  bun: {
+    runnerSubcommands: words("x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  }
+};
+var GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+var GH_SUBCOMMAND_RULES = [
+  {
+    match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => /^ext(ensions?)?$/.test(sub0 ?? "") && sub1 === "install",
+    valueFlags: GH_EXT_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => sub0 === "release" && sub1 === "download" || sub0 === "run" && sub1 === "download" || sub0 === "pr" && sub1 === "checkout",
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "repo-flag"
+  }
+];
 var NPM_NON_FETCH = words(
   "test t tst run run-script start stop restart publish unpublish info view show list ls ll la why explain outdated version whoami login logout config search docs repo bugs help"
 );
@@ -246,7 +309,7 @@ var NON_FETCH_SUBCOMMANDS = {
 };
 var GLOBAL_VALUE_FLAGS = {
   git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
-  gh: words("-R --repo"),
+  gh: GH_GLOBAL_VALUE_FLAGS,
   go: words("-C"),
   cargo: words("-C --config --color --manifest-path")
 };
@@ -271,8 +334,109 @@ var PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
 var PYTHON_INSTALL_MODULES = /* @__PURE__ */ new Set(["pip", "pipx", "uv"]);
 var WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
 var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
+var MAX_SUBST_DEPTH = 6;
+function scanBacktick(command, start, inDoubleQuote) {
+  let inner = "";
+  for (let j = start + 1; j < command.length; j++) {
+    const ch = command[j];
+    if (ch === "`") return { commands: inner, raw: inner, end: j };
+    if (ch === "\\" && j + 1 < command.length) {
+      const next = command[++j];
+      const escapes = next === "\\" || next === "$" || next === "`" || inDoubleQuote && next === '"';
+      inner += escapes ? next : ch + next;
+    } else {
+      inner += ch;
+    }
+  }
+  return null;
+}
+var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
+var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+function heredocEnd(command, from, delimiter, stripTabs) {
+  for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
+    const eol = command.indexOf("\n", at + 1);
+    const line = command.slice(at + 1, eol === -1 ? command.length : eol).replace(/\r$/, "");
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) return at;
+  }
+  return -1;
+}
+function scanDollarParen(command, start, depth) {
+  let parenDepth = 1;
+  let innerQuote = null;
+  let commands = "";
+  let copied = start + 2;
+  let lineStart = start + 2;
+  const heredocs = [];
+  for (let j = start + 2; j < command.length; j++) {
+    const ch = command[j];
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      continue;
+    }
+    if (ch === "\\") {
+      j++;
+      continue;
+    }
+    if (ch === "`") {
+      const sub = scanBacktick(command, j, innerQuote !== null);
+      if (!sub) return null;
+      j = sub.end;
+      continue;
+    }
+    if (innerQuote) {
+      if (ch === '"') {
+        innerQuote = null;
+      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, j, depth + 1);
+        if (!sub) return null;
+        j = sub.end;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      innerQuote = ch;
+    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]))) {
+      const eol = command.indexOf("\n", j);
+      if (eol === -1) return null;
+      j = eol - 1;
+    } else if (ch === "<" && command[j + 1] === "<") {
+      if (command[j + 2] === "<") {
+        j += 2;
+        continue;
+      }
+      HEREDOC.lastIndex = j;
+      const m = HEREDOC.exec(command);
+      if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
+      j += m ? m[0].length - 1 : 1;
+    } else if (ch === "\n") {
+      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const bodyStart = j;
+      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+        const end = heredocEnd(command, j, delimiter, stripTabs);
+        if (end === -1) return null;
+        const eol = command.indexOf("\n", end + 1);
+        if (eol === -1) return null;
+        j = eol;
+      }
+      if (isData) {
+        commands += command.slice(copied, bodyStart);
+        copied = j;
+      }
+      lineStart = j + 1;
+    } else if (ch === "(") {
+      parenDepth++;
+    } else if (ch === ")" && --parenDepth === 0) {
+      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+    }
+  }
+  return null;
+}
 function tokenize(command) {
+  return tokenizeInternal(command, 0);
+}
+function tokenizeInternal(command, depth) {
   const segments = [];
+  let pendingSegments = [];
   let cur = [];
   let tok = "";
   let inTok = false;
@@ -286,13 +450,38 @@ function tokenize(command) {
     push();
     if (cur.length) segments.push(cur);
     cur = [];
+    if (pendingSegments.length) {
+      segments.push(...pendingSegments);
+      pendingSegments = [];
+    }
+  };
+  let unclosed = false;
+  const substitution = (at, inDoubleQuote) => {
+    const isBacktick = command[at] === "`";
+    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || command[at] === "$" && command[at + 1] === "(")) {
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (!sub) {
+      unclosed = true;
+      return null;
+    }
+    const script = inDoubleQuote ? sub.commands : sub.raw;
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < command.length) tok += command[++i];
-      else tok += c;
+      if (c === quote) {
+        quote = null;
+      } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
+        tok += command[++i];
+      } else {
+        const end = quote === '"' ? substitution(i, true) : null;
+        tok += end === null ? c : command.slice(i, end + 1);
+        i = end ?? i;
+      }
       continue;
     }
     if (c === "#" && !inTok) {
@@ -339,10 +528,23 @@ function tokenize(command) {
         const nc = command[i + 1];
         if (rq) {
           i++;
-          if (nc === rq) rq = null;
+          if (nc === rq) {
+            rq = null;
+          } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
+            i++;
+          } else if (rq === '"') {
+            i = substitution(i, true) ?? i;
+          }
         } else if (nc === "'" || nc === '"') {
           rq = nc;
           i++;
+        } else if (nc === "\\") {
+          i++;
+          if (i + 1 < command.length) i++;
+        } else if (nc === "$" || nc === "`") {
+          const end = substitution(i + 1, false);
+          if (end === null && nc === "`") break;
+          i = end ?? i + 1;
         } else if (nc === " " || nc === "	" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
           break;
         } else {
@@ -374,14 +576,39 @@ function stripVersion(spec) {
   const at = effective.indexOf("@");
   return at === -1 ? effective : effective.slice(0, at);
 }
+function unwrapAliasTarget(spec) {
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  if (at <= 0 || at === spec.length - 1) return null;
+  return spec.slice(at + 1);
+}
+function githubRefFromPackageSpec(spec) {
+  const direct = githubShortRefFromString(spec) ?? githubRefFromString(spec);
+  if (direct) return direct;
+  const aliasTarget = unwrapAliasTarget(spec);
+  if (!aliasTarget) return null;
+  return githubShortRefFromString(aliasTarget) ?? githubRefFromString(aliasTarget);
+}
 function isLocalPath(s) {
   return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
 }
 function isExplicitGithubSpec(spec) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
-  return githubShortRefFromString(spec) !== null;
+  return githubRefFromPackageSpec(spec) !== null;
 }
 function packageTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromPackageSpec(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = stripVersion(spec).toLowerCase();
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+    return;
+  out.push({ kind: "npm", name, raw: spec });
+}
+function createPackageTarget(spec, out, opts) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const shortRef = githubShortRefFromString(spec);
   if (shortRef) {
@@ -393,18 +620,52 @@ function packageTarget(spec, out, opts) {
     out.push({ kind: "github", ref, raw: spec });
     return;
   }
-  const name = stripVersion(spec).toLowerCase();
-  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+  const stripped = stripVersion(spec).toLowerCase();
+  let normalized;
+  if (stripped.startsWith("@")) {
+    const slash = stripped.indexOf("/");
+    if (slash === -1) {
+      normalized = `${stripped}/create`;
+    } else {
+      const scope = stripped.slice(0, slash);
+      const pkg = stripped.slice(slash + 1);
+      if (!pkg) return;
+      normalized = pkg === "create" || pkg.startsWith("create-") ? `${scope}/${pkg}` : `${scope}/create-${pkg}`;
+    }
+  } else {
+    normalized = stripped.startsWith("create-") ? stripped : `create-${stripped}`;
+  }
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(normalized)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(normalized) || normalized.startsWith("@modelcontextprotocol/server-") || normalized.startsWith("@types/"))) {
     return;
-  out.push({ kind: "npm", name, raw: spec });
+  }
+  out.push({ kind: "npm", name: normalized, raw: spec });
+}
+function extractRunnerToolTarget(toolName, args, out) {
+  const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
+  if (!desc) return;
+  const pos = positionalArgs(args, desc.valueFlags);
+  if (desc.subcommands) {
+    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
+    const spec2 = pos[1 + desc.targetIndex];
+    if (spec2) packageTarget(spec2, out, { skipCommon: false });
+    return;
+  }
+  const spec = pos[desc.targetIndex];
+  if (spec) packageTarget(spec, out, { skipCommon: false });
 }
 var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
 );
 var UV_TOOL_VALUE_FLAGS = words(
-  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable --with-executables-from -C --config-setting --env-file --bin-dir --tool-dir"
 );
+var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...UV_TOOL_VALUE_FLAGS,
+  ...words(
+    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package --refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color --allow-insecure-host"
+  )
+]);
 var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 function parsePypiSpec(spec) {
   const trimmed = spec.trim();
@@ -430,6 +691,27 @@ function pypiTarget(spec, out, opts) {
 function splitWithSpecs(val) {
   return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
 }
+function consumeUvWith(args, i, out, opts) {
+  const a = args[i];
+  let spec = null;
+  let next = i;
+  if (a === "--with" || a === "-w") {
+    if (args[i + 1]) spec = args[++next];
+    else return i;
+  } else if (a.startsWith("--with=")) {
+    spec = a.slice(7);
+  } else if (a.startsWith("-w=")) {
+    spec = a.slice(3);
+  } else if (a.startsWith("-w") && a.length > 2) {
+    spec = a.slice(2);
+  } else {
+    return null;
+  }
+  if (spec) {
+    for (const s of splitWithSpecs(spec)) pypiTarget(s, out, opts);
+  }
+  return next;
+}
 function extractUvTool(args, out, opts) {
   let hasFrom = false;
   let i = 0;
@@ -441,22 +723,34 @@ function extractUvTool(args, out, opts) {
     } else if (a.startsWith("--from=")) {
       hasFrom = true;
       pypiTarget(a.slice(7), out, opts);
-    } else if (a === "--with") {
-      if (args[i + 1]) {
-        for (const s of splitWithSpecs(args[++i])) pypiTarget(s, out, opts);
+    } else {
+      const consumed = consumeUvWith(args, i, out, opts);
+      if (consumed !== null) {
+        i = consumed;
+      } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a === "--") {
+        i++;
+        break;
+      } else if (!a.startsWith("-")) {
+        break;
       }
-    } else if (a.startsWith("--with=")) {
-      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
-    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
-      i++;
-    } else if (a === "--") {
-      i++;
-      break;
-    } else if (!a.startsWith("-")) {
-      break;
     }
   }
   if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+}
+function extractUvRun(args, out, opts) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const consumed = consumeUvWith(args, i, out, opts);
+    if (consumed !== null) {
+      i = consumed;
+    } else if (a === "<<<" || UV_RUN_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--" || !a.startsWith("-")) {
+      break;
+    }
+  }
 }
 function extractPipInstall(args, out, opts) {
   let afterDoubleDash = false;
@@ -716,15 +1010,19 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   pushGithubUrls(verb, args, out);
   const sub = positionalArgs(args);
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GLOBAL_VALUE_FLAGS.gh);
+    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
     const specs = [];
-    if (ghSub[0] === "repo" && (ghSub[1] === "clone" || ghSub[1] === "fork")) specs.push(ghSub[2]);
-    if (/^ext(ensions?)?$/.test(ghSub[0] ?? "") && ghSub[1] === "install") specs.push(ghSub[2]);
-    if (["release download", "run download", "pr checkout"].includes(`${ghSub[0]} ${ghSub[1]}`)) {
-      args.forEach((a, i) => {
-        if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
-        else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
-      });
+    for (const rule of GH_SUBCOMMAND_RULES) {
+      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (rule.extract === "positional") {
+        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
+        specs.push(rulePos[2]);
+      } else {
+        args.forEach((a, i) => {
+          if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
+          else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
+        });
+      }
     }
     for (const spec of specs) {
       const tg = spec ? parseTarget(spec) : null;
@@ -742,7 +1040,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   if (verb === "degit" || verb === "giget") {
-    if (sub[0]) packageTarget(sub[0], out, { skipCommon: false });
+    extractRunnerToolTarget(verb, args, out);
   }
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
@@ -761,6 +1059,10 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       if (second?.value === "run" || second?.value === "install") {
         extractUvTool(rest.slice(second.index + 1), out, opts);
       }
+      return;
+    }
+    if (first?.value === "run") {
+      extractUvRun(args.slice(first.index + 1), out, opts);
       return;
     }
     if (first?.value === "pip") {
@@ -787,24 +1089,24 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     }
   }
   const firstPos = findFirstPositional(args);
-  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : (verb === "pnpm" || verb === "yarn") && firstPos?.value === "dlx" ? args.slice(firstPos.index + 1) : verb === "npm" && (firstPos?.value === "exec" || firstPos?.value === "x") || verb === "bun" && firstPos?.value === "x" ? args.slice(firstPos.index + 1) : null;
+  const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : pm && firstPos && pm.runnerSubcommands.has(firstPos.value) ? args.slice(firstPos.index + 1) : null;
   if (runner) {
     const { pkg, rest, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
-      const restPos = rest.filter((a) => !a.startsWith("-"));
-      if ((name === "skills" || name === "add-skill") && restPos[0] === "add" && restPos[1]) {
-        packageTarget(restPos[1], out, { skipCommon: false });
-      } else if ((name === "degit" || name === "giget") && restPos[0]) {
-        packageTarget(restPos[0], out, { skipCommon: false });
-      }
+      extractRunnerToolTarget(name, rest, out);
       if (!explicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
-  const installSubs = /* @__PURE__ */ new Set(["install", "i", "add", "a", "isntall", "global"]);
-  if ((verb === "npm" || verb === "pnpm" || verb === "yarn" || verb === "bun") && sub[0] && installSubs.has(sub[0])) {
+  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
+    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+    if (createTarget) createPackageTarget(createTarget.value, out, opts);
+    return;
+  }
+  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
     const locIdx = flagArgs.indexOf("--location");
@@ -881,9 +1183,6 @@ function extractTargetsFromArgvDetailed(argv, opts = {}) {
 }
 function extractTargets(command, opts = {}) {
   return extractTargetsDetailed(command, opts).targets;
-}
-function extractTargetsFromArgv(argv, opts = {}) {
-  return extractTargetsFromArgvDetailed(argv, opts).targets;
 }
 
 // src/report.ts
@@ -1178,6 +1477,12 @@ function formatScanReport(report, lang, color = false) {
   );
   const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
   const warnings = [];
+  if (report.truncated && report.uncheckedTargets.length > 0) {
+    const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
+    warnings.push(
+      lang === "zh" ? `\u8B66\u544A\uFF1A\u90E8\u5206\u914D\u7F6E\u6216\u6280\u80FD\u7684\u76EE\u6807\u6570\u8D85\u8FC7\u5355\u6B21\u63D0\u53D6\u4E0A\u9650\uFF0C\u4EE5\u4E0B ${unchecked.length} \u4E2A\u76EE\u6807\u672A\u68C0\u67E5\uFF1A${unchecked.join("\u3001")}\u3002\u8BF7\u4F7F\u7528 \`lurecheck check\` \u5355\u72EC\u68C0\u67E5\u3002` : `WARNING: Some configs or skills exceeded the per-entry target extraction limit; ${unchecked.length} target(s) were NOT checked: ${unchecked.join(", ")}. Check them individually with \`lurecheck check\`.`
+    );
+  }
   if (tokenInvalid) {
     warnings.push(
       lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
@@ -1209,7 +1514,6 @@ export {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   extractTargets,
-  extractTargetsFromArgv,
   detectLang,
   VERDICT_LABEL,
   resultSubject,
