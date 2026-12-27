@@ -4,6 +4,7 @@ import { classifyError } from "./github/http.js";
 import {
   localizedInvalidTargetError,
   localizedLookupError,
+  localizedNpmWithoutRepo,
   localizedPackageNotFound,
   localizedPackageWithoutRepo,
 } from "./i18n.js";
@@ -151,12 +152,12 @@ export class Checker {
           ...base,
           repo: null,
           npmPackage: target.name,
-          verdict: "error",
+          verdict: "incomplete",
           failureReason: reason,
           coverage: {
             complete: false,
             missing: ["npm"],
-            reason,
+            reason: "fetch-errors",
             failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
           },
           error: errLoc.en,
@@ -182,13 +183,21 @@ export class Checker {
         };
       }
       if (!npmInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("npm");
+        const errLoc = localizedNpmWithoutRepo({
+          host: npmInfo.repositoryHost,
+          latest: npmInfo.latest,
+          hasProvenance: npmInfo.hasProvenance,
+        });
         return {
           ...base,
           repo: null,
           npmPackage: target.name,
           verdict: "incomplete",
           ...(npmStaleIso ? { stale: true } : {}),
+          ...(npmInfo.repositoryHost ? { repositoryHost: npmInfo.repositoryHost } : {}),
+          ...(npmInfo.repositoryUrl ? { repositoryUrl: npmInfo.repositoryUrl } : {}),
+          latestVersion: npmInfo.latest,
+          hasProvenance: npmInfo.hasProvenance,
           coverage: {
             complete: false,
             missing: ["repository"],

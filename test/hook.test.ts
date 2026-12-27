@@ -1252,6 +1252,28 @@ describe("runHookOnInput", () => {
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
   });
+
+  it("emits a fail-open Claude Code additionalContext warning when npm lookup fails due to network or 5xx errors", async () => {
+    for (const transport of [
+      (async () => {
+        throw new TypeError("fetch failed");
+      }) as Transport,
+      (async () => ({ status: 503, headers: {}, body: "Service Unavailable" })) as Transport,
+    ]) {
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "npx -y outage-mcp" } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(decision.results).toHaveLength(1);
+      expect(decision.results[0]?.verdict).toBe("incomplete");
+      expect(decision.results[0]?.coverage.missing).toEqual(["npm"]);
+      expect(decision.results[0]?.coverage.reason).toBe("fetch-errors");
+      const out = parse(decision.stdout);
+      expect(out.hookSpecificOutput.permissionDecision).toBeUndefined();
+      expect(out.hookSpecificOutput.additionalContext).toContain("Could not fully check outage-mcp");
+    }
+  });
 });
 
 describe("targets and IOC lists", () => {

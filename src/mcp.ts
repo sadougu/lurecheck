@@ -114,6 +114,10 @@ const checkResultShape = {
   stale: z.boolean().optional(),
   tokenInvalid: z.boolean().optional(),
   unauthenticated: z.boolean().optional(),
+  repositoryHost: z.string().optional(),
+  repositoryUrl: z.string().optional(),
+  latestVersion: z.string().nullable().optional(),
+  hasProvenance: z.boolean().optional(),
 };
 
 const checkResultSchema = z.object(checkResultShape);
@@ -203,6 +207,12 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
     ...(r.tokenInvalid !== undefined ? { tokenInvalid: r.tokenInvalid } : {}),
     ...(r.unauthenticated !== undefined ? { unauthenticated: r.unauthenticated } : {}),
+    ...(r.repositoryHost !== undefined ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {}),
+    ...(r.repositoryUrl !== undefined ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {}),
+    ...(r.latestVersion !== undefined
+      ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null }
+      : {}),
+    ...(r.hasProvenance !== undefined ? { hasProvenance: r.hasProvenance } : {}),
   };
 }
 

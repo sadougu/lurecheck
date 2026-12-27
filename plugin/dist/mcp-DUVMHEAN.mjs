@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-GA4X374E.mjs";
+} from "./chunk-XCDYKWYK.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-USTE3NBY.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-PEHMMFAU.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36735,7 +36735,11 @@ var checkResultShape = {
   resetAt: external_exports.string().optional(),
   stale: external_exports.boolean().optional(),
   tokenInvalid: external_exports.boolean().optional(),
-  unauthenticated: external_exports.boolean().optional()
+  unauthenticated: external_exports.boolean().optional(),
+  repositoryHost: external_exports.string().optional(),
+  repositoryUrl: external_exports.string().optional(),
+  latestVersion: external_exports.string().nullable().optional(),
+  hasProvenance: external_exports.boolean().optional()
 };
 var checkResultSchema = external_exports.object(checkResultShape);
 var checkInstallCommandOutputShape = {
@@ -36811,7 +36815,11 @@ function serializeResult(r, lang = "en") {
     ...r.resetAt !== void 0 ? { resetAt: sanitizeInlineText(r.resetAt, 80) } : {},
     ...r.stale !== void 0 ? { stale: r.stale } : {},
     ...r.tokenInvalid !== void 0 ? { tokenInvalid: r.tokenInvalid } : {},
-    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {}
+    ...r.unauthenticated !== void 0 ? { unauthenticated: r.unauthenticated } : {},
+    ...r.repositoryHost !== void 0 ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {},
+    ...r.repositoryUrl !== void 0 ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {},
+    ...r.latestVersion !== void 0 ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null } : {},
+    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {}
   };
 }
 function serializeScanReport(report, lang) {
