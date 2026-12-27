@@ -1,4 +1,5 @@
 import { formatPatternList, OBFUSCATED_INSTALL_LABELS, RUN_ANYWAY_LABELS } from "./i18n.js";
+import { extractTargets } from "./parse-command.js";
 import {
   dominantOtherRepo,
   fakeMetricBadges,
@@ -13,7 +14,7 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
-import type { Evidence, Localized, RepoData, RepoMeta, RepoRef } from "./types.js";
+import type { Evidence, Localized, NpmInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export interface RuleContext {
@@ -558,34 +559,159 @@ const PACKAGE_ROOT_DIRS = new Set([
   "src",
 ]);
 
-const npmRepositoryMismatch: Rule = (ctx) => {
-  const npm = ctx.data.npm;
-  if (!npm || npm.hasProvenance) return null;
-  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
 
-  const pkg = npm.name.toLowerCase();
+function readmeHasToken(readmeL: string, token: string, rejectScopedPrefix = false): boolean {
+  if (!token) return false;
+  const prefix = rejectScopedPrefix ? "(?<![a-z0-9_.-]|@[a-z0-9._-]+\\/)" : "(?<![a-z0-9_.-])";
+  return new RegExp(`${prefix}${escapeRegExp(token)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(readmeL);
+}
+
+function readmeHasScopedVariant(readmeL: string, unscoped: string): boolean {
+  if (!unscoped) return false;
+  return new RegExp(`(?<![a-z0-9_.-])@[a-z0-9._-]+\\/${escapeRegExp(unscoped)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(
+    readmeL,
+  );
+}
+
+/** Sample apps and test code: the package names there are placeholders that nobody may have taken on npm. */
+const SAMPLE_DIRS = /(^|\/)(templates?|demos?|playgrounds?|sandbox(es)?|e2e|bench(marks?)?|__mocks__|[\w-]+-tests)\//i;
+
+/** Most files read from the claimed repository to look for the npm package. */
+const MAX_NPM_LINK_FILES = 3;
+
+function splitNpmName(name: string): { pkg: string; scope: string | null; unscoped: string } {
+  const pkg = name.toLowerCase();
   const slash = pkg.indexOf("/");
   const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
-  const unscoped = slash !== -1 ? pkg.slice(slash + 1) : pkg;
-  const owner = ctx.meta.owner.toLowerCase();
-  const repoName = ctx.meta.name.toLowerCase();
-  const readmeL = ctx.data.readme.toLowerCase();
+  return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
+}
+
+/**
+ * Whether the README installs or links to some package of the `@owner` scope on npm. An npm scope named like the GitHub
+ * owner proves nothing by itself: scopes are first come, first served, and many owners never took theirs.
+ */
+function readmeUsesOwnerScope(readme: string, owner: string): boolean {
+  // In GitHub Packages the scope is the GitHub owner; the same scope on npm may be free.
+  if (/npm\.pkg\.github\.com/i.test(readme)) return false;
+  const inScope = `@${owner.toLowerCase()}/`;
+  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(inScope)}`, "i");
+  // `npx @smithery/cli install @owner/x` and `npx jsr add @owner/x` name a GitHub owner and a JSR scope, so the
+  // command has to be parsed: what counts is the package that npm itself fetches.
+  return readme.split("\n").some((line) => {
+    if (!line.toLowerCase().includes(inScope)) return false;
+    if (link.test(line)) return true;
+    const command = line.replace(/^\s*[$>]\s+/, "");
+    return extractTargets(command, { skipCommon: false }).some(
+      (t) => t.kind === "npm" && t.name.toLowerCase().startsWith(inScope),
+    );
+  });
+}
+
+/** Whether the README or the file paths of the claimed repository already point to the npm package. */
+function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
+  const { pkg, scope, unscoped } = splitNpmName(npm.name);
+  const owner = meta.owner.toLowerCase();
+  const repoName = meta.name.toLowerCase();
+  const readmeL = readme.toLowerCase();
   const scopeMatchesOwner = scope === null || scope === owner;
 
-  const matchesName = scopeMatchesOwner && repoName === unscoped;
-  const matchesReadme = readmeL.includes(pkg);
+  const matchesReadme = readmeHasToken(readmeL, pkg, scope === null);
+  const readmeIndicatesScopedOnly =
+    scope === null &&
+    !matchesReadme &&
+    (readmeHasScopedVariant(readmeL, unscoped) || readmeHasToken(readmeL, `@${owner}/${repoName}`));
+  const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
+
+  const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
   const matchesTree =
-    scopeMatchesOwner &&
+    allowRepoOrTreeMatch &&
     unscoped.length >= 2 &&
     !GENERIC_TREE_NAMES.has(unscoped) &&
-    ctx.data.tree.files.some((f) => {
+    tree.files.some((f) => {
       const parts = f.path.toLowerCase().split("/");
       if (parts[parts.length - 1] !== "package.json") return false;
       if (parts.length === 2) return parts[0] === unscoped;
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && parts[1] === unscoped;
       return false;
     });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree || (scope === owner && readmeUsesOwnerScope(readme, owner));
+}
+
+const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+
+/**
+ * Files to read from the claimed repository when its README and paths do not mention the npm package: the root
+ * package.json, then the package.json (or, for a scoped package, the README) of the directories named most like it.
+ * Only the package name picks them; what the package says about itself (`repository.directory`) is not used.
+ */
+export function npmLinkFiles(data: RepoData): string[] {
+  const { npm, meta, readme, tree } = data;
+  if (!npm || npm.hasProvenance || !meta || readme === undefined || !tree) return [];
+  if (readmeOrPathsNameNpm(npm, meta, readme, tree)) return [];
+
+  const { scope, unscoped } = splitNpmName(npm.name);
+  const nameWords = new Set([...wordsOf(scope ?? ""), ...wordsOf(unscoped)]);
+  const lastWord = wordsOf(unscoped).at(-1);
+  const likeness = (dir: string) => {
+    const words = new Set(wordsOf(dir));
+    const shared = [...words].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== undefined && words.has(lastWord) ? 1 : 0);
+  };
+  const byDir = new Map<string, { path: string; score: number }>();
+  let root: string | null = null;
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1)!.toLowerCase();
+    const isManifest = file === "package.json";
+    if (!isManifest && !(scope !== null && file === "readme.md")) continue;
+    if (parts.length === 1) {
+      if (isManifest) root = path;
+      continue;
+    }
+    if (IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path)) continue;
+    // Some packages sit one level down: packages/react-toolbar/library/package.json.
+    const score = Math.max(likeness(parts.at(-2)!), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    if (isManifest || !byDir.has(dir)) byDir.set(dir, { path, score });
+  }
+  const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  return [...(root ? [root] : []), ...nested.map((f) => f.path)].slice(0, MAX_NPM_LINK_FILES);
+}
+
+const NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
+
+/**
+ * Whether a file of the claimed repository shows that the repository publishes this npm package: a package.json with
+ * exactly its name (or with another name in the owner's own scope), or a package README that names it.
+ */
+function fileVouchesForNpm(npm: NpmInfo, owner: string, file: { path: string; text: string }): boolean {
+  const { pkg, scope } = splitNpmName(npm.name);
+  if (!/(^|\/)package\.json$/i.test(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
+  let manifest: { name?: unknown; private?: unknown; publishConfig?: { registry?: unknown } | null } | null;
+  try {
+    manifest = JSON.parse(file.text);
+  } catch {
+    return false;
+  }
+  if (typeof manifest?.name !== "string") return false;
+  // A private name, or one published to another registry, is free for anyone to take on npm.
+  const registry = manifest.publishConfig?.registry;
+  if (manifest.private === true || (typeof registry === "string" && !NPM_REGISTRY.test(registry))) return false;
+  const name = manifest.name.toLowerCase();
+  return name === pkg || (scope === owner && name.startsWith(`@${owner}/`));
+}
+
+const npmRepositoryMismatch: Rule = (ctx) => {
+  const npm = ctx.data.npm;
+  if (!npm || npm.hasProvenance) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+  if (readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const owner = ctx.meta.owner.toLowerCase();
+  if ((ctx.data.npmLinkFiles ?? []).some((f) => fileVouchesForNpm(npm, owner, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
@@ -627,7 +753,7 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
-  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesReadme = [...new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
   const matchesTree =
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
