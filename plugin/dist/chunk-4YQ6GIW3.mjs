@@ -2511,6 +2511,20 @@ var PACKAGE_ROOT_DIRS = /* @__PURE__ */ new Set([
   "tools",
   "src"
 ]);
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+function readmeHasToken(readmeL, token, rejectScopedPrefix = false) {
+  if (!token) return false;
+  const prefix = rejectScopedPrefix ? "(?<![a-z0-9_.-]|@[a-z0-9._-]+\\/)" : "(?<![a-z0-9_.-])";
+  return new RegExp(`${prefix}${escapeRegExp(token)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(readmeL);
+}
+function readmeHasScopedVariant(readmeL, unscoped) {
+  if (!unscoped) return false;
+  return new RegExp(`(?<![a-z0-9_.-])@[a-z0-9._-]+\\/${escapeRegExp(unscoped)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(
+    readmeL
+  );
+}
 var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
@@ -2523,9 +2537,11 @@ var npmRepositoryMismatch = (ctx) => {
   const repoName = ctx.meta.name.toLowerCase();
   const readmeL = ctx.data.readme.toLowerCase();
   const scopeMatchesOwner = scope === null || scope === owner;
-  const matchesName = scopeMatchesOwner && repoName === unscoped;
-  const matchesReadme = readmeL.includes(pkg);
-  const matchesTree = scopeMatchesOwner && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && ctx.data.tree.files.some((f) => {
+  const matchesReadme = readmeHasToken(readmeL, pkg, scope === null);
+  const readmeIndicatesScopedOnly = scope === null && !matchesReadme && (readmeHasScopedVariant(readmeL, unscoped) || readmeHasToken(readmeL, `@${owner}/${repoName}`));
+  const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
+  const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
+  const matchesTree = allowRepoOrTreeMatch && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && ctx.data.tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     if (parts[parts.length - 1] !== "package.json") return false;
     if (parts.length === 2) return parts[0] === unscoped;
@@ -2566,7 +2582,7 @@ var pypiRepositoryMismatch = (ctx) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
-  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
   const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
