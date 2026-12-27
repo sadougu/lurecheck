@@ -2,14 +2,14 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-CH7E25AS.mjs";
+} from "./chunk-MYWU2UFG.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   extractTargetsDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-F3VLQUIF.mjs";
+} from "./chunk-O3HB5NL7.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-5XIQFY2J.mjs";
+} from "./chunk-WD35YPWU.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({

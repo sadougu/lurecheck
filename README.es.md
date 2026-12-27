@@ -2,9 +2,9 @@
 
 # lurecheck
 
-**¿Ese repositorio de GitHub, agent skill o servidor MCP es realmente lo que afirma ser?**
+**¿Ese repositorio de GitHub, skill de agente o servidor MCP es realmente lo que dice ser?**
 
-Verifica su procedencia *antes* de que tú o tu agente de programación lo clonen, ejecuten o instalen.
+Comprueba de dónde viene el código *antes* de que tú o tu agente lo clonéis, ejecutéis o instaléis.
 
 [![npm version](https://img.shields.io/npm/v/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
@@ -16,246 +16,325 @@ Verifica su procedencia *antes* de que tú o tu agente de programación lo clone
 
 </div>
 
----
+- **Frena también a tu agente.** Un hook para Claude Code, Cursor y Codex revisa los comandos de instalación antes de que se ejecuten.
+- **Revisa lo que ya tienes instalado.** `lurecheck scan` comprueba los servidores MCP y las skills configurados en tu equipo.
+- **Explica cada veredicto.** Verás qué señales han saltado, con qué pruebas y cuántos puntos suma cada una.
+- **Gratis y sin recopilar datos.** Sin cuenta ni telemetría; solo necesitas Node.js 20 o posterior.
 
 ```text
 $ npx lurecheck check sadougu/lurecheck-demo-lure
 
 lurecheck · sadougu/lurecheck-demo-lure
 HIGH RISK — do not install   score 100/100
+Score: decisive rule triggered (100/100) · thresholds: review ≥ 30, high ≥ 60
 
-  ✖ README funnels you to a downloadable archive or executable
-    3 of 4 links point to the same file (…/assets/demo-mcp-v1.2-beta.1.zip).
-  ! Presents itself as a skill / MCP server / agent plugin but installs from an archive
-  ! README coaches you past security warnings
-  ! Committed archive is named like known malware packages
-  ! Archives or executables are committed to the repository
-  ! README shows hand-typed install / rating badges
-  ! Recent activity is only README edits
-  ! Issues are turned off
+  ✖ README funnels you to a downloadable archive or executable  [+100 decisive]
+  ! Presents itself as a skill / MCP server / agent plugin but installs from an archive  [+30]
+  ! README coaches you past security warnings  [+24]
+  ! Committed archive is named like known malware packages  [+20]
+  ! Archives or executables are committed to the repository  [+15]
+  ! README shows hand-typed install / rating badges  [+15]
+  ! Recent activity is only README edits  [+10]
+  ! Issues are turned off  [+8]
 ```
 
-> [!TIP]
-> [`sadougu/lurecheck-demo-lure`](https://github.com/sadougu/lurecheck-demo-lure) es un repositorio de prueba inofensivo mantenido para probar `lurecheck` de forma segura (su archivo zip solo contiene texto plano).
-
-## Contenido
-
-- [¿Por qué lurecheck?](#por-qué-lurecheck)
-- [Inicio rápido](#inicio-rápido)
-- [Integración con agentes](#integración-con-agentes)
-- [Referencia CLI](#referencia-cli)
-- [Reglas de detección](#reglas-de-detección)
-- [Privacidad, red y datos](#privacidad-red-y-datos)
-- [Evaluación](#evaluación)
-- [Limitaciones](#limitaciones)
-- [Desarrollo](#desarrollo)
-- [Licencia](#licencia)
-
----
+<sub>Salida abreviada: la real muestra además las pruebas debajo de cada línea. [`lurecheck-demo-lure`](https://github.com/sadougu/lurecheck-demo-lure) es un repositorio de prueba inofensivo; su zip solo contiene texto.</sub>
 
 ## ¿Por qué lurecheck?
 
-En julio de 2026, Island Security documentó **FakeGit / AgentBaiting**: unos 7.600 repositorios falsos en GitHub —más de 800 haciéndose pasar por agent skills y servidores MCP— con más de 14 millones de descargas. Al preguntar por algo como *"un servidor MCP gratuito de Walmart"*, Claude Code, Gemini y ChatGPT recomendaron alguno de ellos.
+En julio de 2026, Island Security Research documentó [FakeGit](https://www.island.io/blog/agentbaiting-how-800-fake-ai-skills-and-mcp-servers-delivered-malware): unos 7.600 repositorios maliciosos en GitHub, más de 800 de ellos disfrazados de skills de agente o servidores MCP. Los archivos publicados en unos 200 de esos repositorios sumaban más de 14 millones de descargas. En las pruebas de Island, Claude Code, Gemini y ChatGPT llegaron a esos repositorios sin que nadie les diera un enlace.
 
-Los escáneres de código tradicionales suelen fallar con estos señuelos porque el código fuente es una copia literal de un proyecto legítimo y la carga maliciosa se oculta en un archivo comprimido enlazado desde el README. Lo que los delata es su **procedencia**:
+Los escáneres de código suelen pasarlos por alto, porque el código fuente suele ser una copia de un proyecto real y el malware está en un zip enlazado desde el README. Lo que los delata es su **procedencia**:
 
-- Historial de commits copiado y republicado bajo otra cuenta sin ser un fork de GitHub
-- READMEs que redirigen casi todos los enlaces a un único archivo comprimido, un servicio externo de descargas o un comando ofuscado
-- Picos repentinos de estrellas compradas sin forks ni actividad orgánica
-- Nombres de propietario casi idénticos a proyectos populares o enlaces `repository` suplantados en npm
+- un historial de commits copiado de otro proyecto y publicado desde una cuenta sin relación
+- un README cuyos enlaces llevan todos a un mismo archivo comprimido, a un servicio de alojamiento o a un comando ofuscado
+- estrellas que llegan de golpe, sin forks ni issues que las acompañen
+- nombres de usuario casi idénticos a los de autores conocidos, y paquetes de npm o PyPI que se atribuyen el repositorio de otro
 
-> [!NOTE]
-> `lurecheck` analiza **procedencia y señales de señuelo**; **no** escanea el código fuente. Combínalo con un escáner de contenido o un sandbox para código desconocido.
-
----
+> [!IMPORTANT]
+> lurecheck analiza la procedencia. **No** busca malware en el código fuente, y «sin señales de engaño» no garantiza que algo sea seguro. Con código que no conozcas, úsalo junto a un escáner de código o un entorno aislado.
 
 ## Inicio rápido
 
-Requiere **Node.js 20+**. Sin dependencias en tiempo de ejecución, sin cuenta y sin telemetría.
-
 ```bash
-# Analizar un repositorio de GitHub
+# Un repositorio de GitHub
 npx lurecheck check owner/repo
 
-# Analizar el repositorio detrás de un paquete npm
+# El repositorio de un paquete de npm o PyPI
 npx lurecheck check npm:some-mcp-server
+npx lurecheck check pypi:some-mcp-server
 
-# Probar con el señuelo de demostración inofensivo
-npx lurecheck check sadougu/lurecheck-demo-lure
+# Todos los servidores MCP y skills configurados en este equipo
+npx lurecheck scan
 ```
 
-### Cuota de la API de GitHub (recomendado)
+**Configura un token de GitHub.** Cada comprobación suele hacer entre 6 y 10 peticiones a GitHub, y sin token el límite es de 60 por hora. Si ya has ejecutado `gh auth login`, lurecheck usa ese token. Si no, define `GITHUB_TOKEN`; para repositorios públicos no necesita permisos especiales, y el límite sube a 5.000 por hora.
 
-Cada comprobación realiza entre **6 y 10 peticiones** y almacena las respuestas en caché local. Un token de GitHub es opcional, pero amplía el límite de **60 a 5.000 peticiones/hora**:
+## Protege a tu agente de programación
 
-- `lurecheck` detecta automáticamente `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` o `gh auth token` (tras `gh auth login`).
-
----
-
-## Integración con agentes
-
-### Plugin de Claude Code
-
-Instala un hook `PreToolUse`, cuatro herramientas MCP (`check_repo`, `check_install_command`, `rank_candidates`, `scan_local_config`) y una skill que indica a Claude verificar fuentes antes de recomendarlas o instalarlas.
+### Claude Code
 
 ```text
 /plugin marketplace add sadougu/lurecheck
 /plugin install lurecheck@lurecheck
 ```
 
-O pruébalo desde una copia local:
+El plugin incluye el hook, cuatro [herramientas MCP](#servidor-mcp) y una skill que indica a Claude que compruebe el origen antes de recomendar algo. El hook también cubre `WebFetch`: cuando Claude abre la página de un repositorio sospechoso, recibe un aviso.
 
-```bash
-claude --plugin-dir ./plugin
+**Comprueba que funciona:** pide a Claude que ejecute `git clone https://github.com/sadougu/lurecheck-demo-lure`. El comando debería rechazarse, con los motivos a la vista.
+
+### Cursor *(experimental)*
+
+Añade esto a `~/.cursor/hooks.json`, o a `.cursor/hooks.json` dentro de un proyecto:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
+  }
+}
 ```
 
-El hook inspecciona automáticamente `git clone`, `gh repo clone`, `npx`/`bunx`/`pnpm dlx`, instalaciones globales de `npm`/`pnpm`/`yarn`/`bun`, instalaciones npm directas desde GitHub (`npm install github:owner/repo`), herramientas de PyPI (`uvx`, `uv tool`, `pipx`), URLs `git+` de `uvx`/`pip`, descargas de GitHub con `curl`/`wget`, `claude mcp add` / `add-json`, `brew tap`, `deno run npm:…` y subcomandos `sh -c` / `bash -lc`.
+### Codex CLI *(experimental)*
 
-| Veredicto | Comportamiento del hook |
+Añade esto a `~/.codex/hooks.json`, o a `.codex/hooks.json` dentro de un proyecto de confianza:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
+      }
+    ]
+  }
+}
+```
+
+Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Codex omite los hooks que no hayas revisado.
+
+### Qué hace el hook
+
+| Veredicto | Claude Code | Cursor | Codex CLI |
+|---|---|---|---|
+| `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre |
+| `high` | Rechaza | Rechaza | Rechaza |
+| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ |
+| `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr |
+| `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes |
+
+¹ Los hooks de Codex pueden rechazar, pero no preguntar, así que decide la configuración de aprobación del propio Codex.
+
+Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
+
+Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo.
+
+### Comandos que revisa
+
+| Origen | Comandos |
 |---|---|
-| `known-malicious` | Siempre bloquea el comando y explica el motivo (ni `LURECHECK_ALLOW` ni `LURECHECK_HIGH_ACTION` lo evitan) |
-| `high` | Bloquea el comando y explica el motivo (usa `LURECHECK_ALLOW=<objetivo>` para permitir objetivos concretos o `LURECHECK_HIGH_ACTION=ask` para pedir confirmación) |
-| `review` | Solicita confirmación mostrando las señales detectadas |
-| `incomplete` | Permite continuar e informa a Claude que la verificación no pudo completarse |
-| `no-lure-signals`, `not-found` | Permanece en silencio |
+| **GitHub** | `git clone`, `git submodule add`, `gh repo clone`, `gh extension install`, `gh release download`, `curl` / `wget` / `iwr` / `irm` con URL de GitHub, `go install`, `cargo install --git`, `brew tap` |
+| **npm** | `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm create` / `npm init <nombre>`, instalaciones globales y referencias a GitHub como `npm i name@github:owner/repo` |
+| **PyPI** | `uvx`, `uv tool install`, `uv run --with`, `pipx` e instalaciones de `git+https://github.com/…` con `pip` o `uv pip` |
+| **Herramientas de agentes** | `claude mcp add`, `claude mcp add-json`, `claude plugin marketplace add`, `codex mcp add`, `gemini extensions install`, `npx skills add` |
+| **Comandos anidados** | `sh -c`, `bash -lc`, `cmd /c`, `powershell -Command`, `eval`, `sudo` y `"$(…)"` |
 
-Si `lurecheck` falla o agota el tiempo límite (`15 s` por defecto, `LURECHECK_HOOK_TIMEOUT_MS`), el comando continúa sin bloquearse. Comandos sin repositorios ni paquetes (`ls`, `npm test`, `npx tsc`) se omiten en ~30 ms.
+**El hook no revisa:** las dependencias normales de un proyecto (`npm install <pkg>`, `pip install <pkg>`, `uv add`), que son tarea de un escáner de dependencias; herramientas muy conocidas como `prettier` o `pytest`; imágenes de contenedor; ni scripts de otros sitios (`curl https://example.com/install.sh | sh`). Los comandos que no instalan nada se omiten sin hacer ninguna petición de red.
 
-### Solo servidor MCP
+Ejecuta `npx lurecheck parse "<comando>"` para ver qué detecta lurecheck en un comando.
+
+### Servidor MCP
+
+Para cualquier otro cliente MCP, o si quieres las herramientas sin el hook:
 
 ```bash
 claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
-Herramientas expuestas:
-- `check_repo` — verifica un repositorio de GitHub, URL, `npm:<package>` o `pypi:<package>`
-- `check_install_command` — extrae y verifica cada repo/paquete en un comando de shell
-- `rank_candidates` — verifica hasta 8 candidatos en paralelo y los ordena de mayor a menor confianza
-- `scan_local_config` — audita las configuraciones MCP locales y los directorios de skills instalados sin exponer secretos
+| Herramienta | Uso |
+|---|---|
+| `check_repo` | Comprueba un repositorio, una URL, `npm:<package>` o `pypi:<package>` |
+| `check_install_command` | Comprueba hasta cinco orígenes que instalaría un comando |
+| `rank_candidates` | Compara hasta ocho candidatos y pone primero el más fiable |
+| `scan_local_config` | Comprueba los servidores MCP y las skills configurados en este equipo |
 
-### Codex CLI y Cursor *(experimental)*
+## Revisa lo que ya tienes instalado
 
-Ambos comparten el mismo punto de entrada `lurecheck hook` (consulta la documentación de hooks de tu agente):
+```text
+$ npx lurecheck scan --scope project
 
-- **Codex CLI** (`PreToolUse` en Bash; solo admite bloqueo, por lo que `review` pasa): `npx -y lurecheck hook --agent codex`
-- **Cursor** (`.cursor/hooks.json`, `beforeShellExecution`; devuelve `allow`, `ask` o `deny`): `npx -y lurecheck hook --agent cursor`
+lurecheck scan · project
+Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
----
+/home/you/project/.mcp.json [Claude Code]
+  • playwright (mcp: @playwright/mcp → microsoft/playwright-mcp) — NO LURE SIGNALS FOUND (score 0/100)
+  • weather (mcp: sadougu/lurecheck-demo-lure) — HIGH RISK — do not install (score 100/100)
+      ✖ README funnels you to a downloadable archive or executable
+      ! Presents itself as a skill / MCP server / agent plugin but installs from an archive
+      ! README coaches you past security warnings
+  · db (mcp) — local-only (skipped)
+  · box (mcp) — container image or unsupported launcher, which lurecheck cannot check (NOT checked)
+  · remote (mcp) — non-GitHub remote URL (skipped)
 
-## Referencia CLI
-
-```bash
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [ruta...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"   # muestra qué repos/paquetes instalaría el comando
-lurecheck hook [--agent claude|codex|cursor]
-lurecheck mcp                       # ejecuta el servidor MCP por stdio
-lurecheck update-ioc                # actualiza las listas públicas de repositorios maliciosos
+/home/you/project/skills/pdf-tools [Project]
+  • pdf-tools (skill: anthropics/skills) — NO LURE SIGNALS FOUND (score 0/100)
 ```
 
-**Objetivos admitidos:** `owner/repo`, cualquier URL de GitHub (incluido `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>` o nombre directo del paquete npm.
+Si no indicas una ruta, `scan` busca en las ubicaciones habituales de estos agentes:
 
-*Nota: `--lang` en la CLI admite actualmente `en` y `zh`. La salida cambia automáticamente a JSON cuando stdout no es un terminal.*
+| Agent | Servidores MCP | Skills |
+|---|:---:|:---:|
+| Claude Code | ✓ | ✓ |
+| Claude Desktop | ✓ | |
+| Codex | ✓ | ✓ |
+| Cursor | ✓ | ✓ |
+| Gemini CLI | ✓ | ✓ |
+| VS Code, VS Code Insiders | ✓ | |
+| Windsurf | ✓ | ✓ |
+| `.agents/skills` compartido | | ✓ |
 
-### Códigos de salida
+Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archivos y carpetas: `lurecheck scan ./skills .mcp.json`.
 
-| Código | Significado |
-|---:|---|
-| `0` | `no-lure-signals` (sin señales de señuelo) |
-| `1` | Error, objetivo inválido o `not-found` |
-| `2` | `review` (requiere revisión) |
-| `3` | `high` o `known-malicious` (alto riesgo / malicioso conocido) |
-| `4` | `incomplete` (incompleto, normalmente por límite de API) |
+`scan` solo lee archivos. Nunca arranca un servidor MCP, y no muestra los valores de `env`, las cabeceras ni las credenciales incluidas en las URL.
 
-### Variables de entorno
+## Cómo se decide el veredicto
 
-| Variable | Valor por defecto | Propósito |
-|---|---|---|
-| `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | Autenticación con GitHub API (60 → 5.000 pet./hora) |
-| `LURECHECK_LANG` | Idioma del sistema (`en` / `zh`) | Idioma de salida de la CLI y el hook |
-| `LURECHECK_ALLOW` | *(ninguno)* | Lista separada por comas de objetivos (`owner/repo`, URL de GitHub, paquete npm o `pypi:<package>`) que omiten el bloqueo heurístico `high` (nunca `known-malicious`) |
-| `LURECHECK_HIGH_ACTION` | `deny` | Usa `ask` para pedir confirmación en lugar de bloquear en `high` heurístico (nunca `known-malicious`) |
-| `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo del hook en milisegundos |
-| `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Directorio de caché HTTP e IOC |
-| `LURECHECK_IOC_FILE` | *(ninguno)* | Lista local personalizada (un `owner/repo` o URL por línea) |
+1. **Comparar.** El repositorio se busca en listas públicas de repositorios maliciosos conocidos.
+2. **Recopilar.** lurecheck lee en la API de GitHub el README, los commits, la lista de archivos, las publicaciones, las estrellas y el propietario, además de la ficha en npm, PyPI o el MCP Registry.
+3. **Puntuar.** Cada señal de riesgo suma puntos y cada señal de confianza los resta. Basta una regla decisiva para llegar a `high`.
+4. **Explicar.** El resultado muestra cada señal con sus pruebas y sus puntos.
 
----
+| Veredicto | Cuándo | Código de salida |
+|---|---|---:|
+| `no-lure-signals` | Menos de 30 puntos | `0` |
+| `review` | De 30 a 59 puntos | `2` |
+| `high` | 60 puntos o más, o una regla decisiva | `3` |
+| `known-malicious` | Aparece en un informe público de amenazas o en tu propia lista de bloqueo | `3` |
+| `incomplete` | Algo no se pudo comprobar, por ejemplo por el límite de peticiones o la caída de un registro | `4` |
+| `not-found`, `error` | El repositorio o paquete no existe, o el objetivo no es válido | `1` |
 
-## Reglas de detección
-
-Cada hallazgo incluye los datos que lo respaldan. El lenguaje reporta **señales**, no "malware", salvo que un informe público de amenazas nombre explícitamente el repositorio.
-
-### Reglas decisivas (cualquiera → `high` / `known-malicious`)
+### Reglas decisivas
 
 | Regla | Qué detecta |
 |---|---|
-| `IOC_KNOWN_MALICIOUS` | Incluido en un informe público de amenazas (descargado en tiempo de ejecución) |
-| `README_ARCHIVE_LURE` | La mayoría de los enlaces del README (o 3+ al mismo archivo) apuntan a un archivo comprimido/ejecutable (incluidos enlaces relativos); exime releases generados por CI con checksums y artefactos CI del mismo propietario (`nightly.link`, Actions) |
-| `OBFUSCATED_INSTALL_COMMAND` | El README instruye ejecutar una carga base64 decodificada hacia un shell o un comando codificado de PowerShell |
-| `CLONED_HISTORY_IMPERSONATION` | Repositorio no-fork que comparte un commit SHA con un repo homónimo mucho más popular (incluidas organizaciones), mientras la cuenta solo edita el README o incluye un archivo comprimido |
+| `IOC_KNOWN_MALICIOUS` | El repositorio está en una lista de maliciosos conocidos |
+| `README_ARCHIVE_LURE` | La mayoría de los enlaces del README, o tres o más enlaces al mismo archivo, llevan a un comprimido o ejecutable |
+| `OBFUSCATED_INSTALL_COMMAND` | El README pide ejecutar un script decodificado de base64 o un comando de PowerShell codificado |
+| `CLONED_HISTORY_IMPERSONATION` | Comparte commits con un proyecto mucho más popular del mismo nombre sin ser un fork, y solo edita el README o añade un comprimido |
 
-### Señales puntuadas (`30+` → `review`, `60+` → `high`)
+### Señales
 
-| Categoría | Reglas |
+<details>
+<summary>Todas las señales que suman o restan puntos</summary>
+
+| Categoría | Reglas que suman puntos |
 |---|---|
-| **Archivos y enlaces** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`, etc.), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, acortadores), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Agentes y paquetes npm** | `AGENT_ARTIFACT_AS_BINARY` ("skill"/"MCP" sin manifiesto instalado desde archivo comprimido), `NPM_REPOSITORY_MISMATCH` (paquete npm sin provenance cuyo repo de GitHub declarado no lo referencia) |
-| **Historial e identidad** | `COPIED_HISTORY`, `LOOKALIKE_OWNER` (1–2 caracteres de diferencia con un autor popular), `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
-| **Actividad e ingeniería social** | `STAR_BURST_THEN_FLAT` (80%+ de estrellas en 7 días y luego plano), `STARS_WITHOUT_ENGAGEMENT` (300+ estrellas, 0 forks), `PIRACY_BAIT`, `BYPASS_WARNINGS_COACHING` (guía al usuario para eludir alertas del sistema o antivirus), `FAKE_METRIC_BADGES` (insignias estáticas falsas de instalaciones/calificación), `ISSUES_DISABLED` |
+| **Comprimidos y enlaces** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, acortadores de enlaces), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
+| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido) |
+| **Historial e identidad** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
+| **Popularidad y persuasión** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
-### Señales de confianza (reducen la puntuación, nunca anulan reglas decisivas)
+| Regla que resta puntos | Significado |
+|---|---|
+| `VERIFIED_ORGANIZATION` | Lo publica una organización de GitHub con dominio verificado |
+| `OFFICIAL_MCP_REGISTRY` | Figura en el MCP Registry oficial; el dominio propio de un proveedor pesa más que `io.github.*` |
+| `NPM_PROVENANCE` | El paquete de npm tiene una atestación de procedencia (se comprueba que exista, no su firma) |
+| `CI_BUILT_RELEASES` | Los archivos publicados los subió un sistema de CI; restan más si hay sumas de verificación o firmas |
+| `ESTABLISHED_OWNER` | La cuenta tiene al menos tres años y 100 seguidores o más |
+| `ORGANIC_ENGAGEMENT` | Hay gente que hace forks, lo sigue y abre issues |
 
-- `VERIFIED_ORGANIZATION` — organización de GitHub con dominio verificado
-- `OFFICIAL_MCP_REGISTRY` — listado en `registry.modelcontextprotocol.io` (los dominios de proveedor pesan más que `io.github.*`)
-- `CI_BUILT_RELEASES` — releases subidos por bots de CI (mayor peso con checksums o firmas)
-- `NPM_PROVENANCE` — atestación de provenance en npm presente *(presencia verificada, firma no validada)*
-- `ESTABLISHED_OWNER` — cuenta con 3+ años y 100+ seguidores
-- `ORGANIC_ENGAGEMENT` — forks, observadores e issues/PRs orgánicos
+La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se atribuye un repositorio que no lo menciona, así que un paquete falso no puede aprovecharse de la reputación de un proyecto conocido.
 
----
+</details>
 
-## Privacidad, red y datos
+## Referencia de la CLI
 
-- **Dominios contactados:** únicamente `api.github.com`, `registry.modelcontextprotocol.io`, `registry.npmjs.org` y `raw.githubusercontent.com` (para la lista IOC).
-- **Sin telemetría:** cero analíticas, cero seguimiento y sin registro de cuenta.
-- **Listas IOC descargadas en tiempo de ejecución:** no se empaquetan porque sus autores no adjuntaron licencia. Actualmente utiliza la [lista AgentBaiting de Island Security Research](https://github.com/island-io/island-security-research-artifacts/tree/main/agentbaiting) (~7.600 repositorios).
-- **Historial agregado de estrellas:** desde julio de 2026 GitHub restringe las listas individuales de stargazers a administradores, por lo que `lurecheck` consulta series temporales agregadas.
+```text
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck parse "<shell command>"             muestra qué instalaría un comando
+lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
+lurecheck mcp                                 ejecuta el servidor MCP por stdio
+lurecheck update-ioc                          actualiza las listas de maliciosos conocidos
+```
 
----
+**Objetivos:** `owner/repo`, cualquier URL de GitHub, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
+
+`--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino.
+
+| Variable de entorno | Por defecto | Uso |
+|---|---|---|
+| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | Token de GitHub; se usa el primero que se encuentre |
+| `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar aunque sean `high` |
+| `LURECHECK_HIGH_ACTION` | `deny` | Con `ask`, el hook pregunta por los objetivos `high` en lugar de rechazarlos |
+| `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo de una comprobación del hook, en milisegundos |
+| `LURECHECK_IOC_FILE` | | Tu propia lista de bloqueo, con un `owner/repo` o una URL por línea |
+| `LURECHECK_NO_IOC` | | `1` desactiva las listas de maliciosos conocidos, igual que `--no-ioc` |
+| `LURECHECK_NO_GH` | | `1` evita que lurecheck pida un token a la CLI `gh` |
+| `LURECHECK_LANG` | Idioma del sistema | `en` o `zh` |
+| `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | Dónde se guardan las respuestas; solo tú puedes leerlas |
+
+## Origen de los datos y privacidad
+
+lurecheck no tiene servidor propio ni recopila nada. Se conecta directamente desde tu equipo a estos servicios:
+
+| Host | Qué se le pide |
+|---|---|
+| `api.github.com` | Datos públicos del repositorio y su propietario, con tu token de GitHub si lo hay |
+| `registry.npmjs.org`, `pypi.org` | Metadatos del paquete que compruebas |
+| `registry.modelcontextprotocol.io` | Si el proyecto figura en el MCP Registry oficial |
+| `raw.githubusercontent.com` | La lista de maliciosos conocidos, que se actualiza a diario |
+
+La lista son los [datos AgentBaiting de Island Security Research](https://github.com/island-io/island-security-research-artifacts/tree/main/agentbaiting). Se descarga en lugar de incluirse porque no tiene licencia, y la comparación se hace en tu equipo.
 
 ## Evaluación
 
-Medida el **2026-11-18** frente a repositorios FakeGit activos con **IOC desactivado** (solo heurísticas). Los repositorios legítimos se eligieron a mano priorizando casos difíciles: aplicaciones que publican `.exe`/`.zip`, extensiones de navegador en zip, mods/parches, repos de solo releases y espejos con Issues desactivados.
+En estas pruebas la lista de maliciosos conocidos estaba **desactivada**, así que miden solo las reglas. Cada una usó 200 repositorios de FakeGit que seguían en línea y 89 repositorios legítimos elegidos por ser difíciles: aplicaciones de escritorio que distribuyen `.exe` o `.zip`, extensiones de navegador, mods de juegos y réplicas con los issues desactivados. Son distintos de los repositorios con los que se ajustaron las reglas.
 
-| Conjunto | Señuelos en `high` | Señuelos en `high` o `review` | Falsos positivos legítimos |
+| Prueba | Engaños con `high` | Engaños con `high` o `review` | Repositorios legítimos marcados |
 |---|---:|---:|---:|
-| Holdout, reglas congeladas (200 señuelos / 89 legítimos) | 96.0% | 99.5% | 1 / 89 |
-| Holdout, reglas finales | 96.0% | 99.5% | 0 / 89 |
-| Conjunto de ajuste, reglas finales (200 señuelos / 183 legítimos) | 95.0% | 100.0% | 0 / 183 |
+| Versión 0.1.6, 27 de diciembre de 2026 | 93,5% | 99,5% | 0 / 89 |
+| Primera prueba, reglas congeladas, 18 de noviembre de 2026 | 96,0% | 99,5% | 1 / 89 |
 
-La primera fila es la medición estricta fuera de muestra. Su único falso positivo (`jellyfin-media-player`) enlazaba a sus builds nightly de CI, por lo que las reglas finales eximen los artefactos CI del propio propietario. Los resúmenes agregados están en [`eval/summary/`](eval/summary).
+GitHub sigue eliminando estos repositorios, así que las dos pruebas no usaron los mismos 200 engaños. La única falsa alarma de la primera, `jellyfin-media-player`, enlazaba a sus propias compilaciones nocturnas; después se cambiaron las reglas para tenerlo en cuenta, así que solo la primera prueba es estrictamente independiente del ajuste. Las cifras se refieren a engaños del tipo FakeGit, no al malware en general.
 
----
+Los resúmenes de todas las pruebas están en [`eval/summary/`](eval/summary).
+
+<details>
+<summary>Ejecuta tú la evaluación (necesita un token de GitHub y tarda una media hora)</summary>
+
+```bash
+npm run build
+node dist/eval.mjs sample --lures 200 --legit-file eval/legit.txt
+node dist/eval.mjs sample --lures 200 --legit-file eval/legit-holdout.txt --seed 7 --exclude eval/samples.json --out eval/samples-holdout.json
+node dist/eval.mjs run --samples eval/samples-holdout.json
+```
+
+</details>
 
 ## Limitaciones
 
-- Las heurísticas abiertas pueden evadirse; las señales difíciles de falsificar a bajo coste son las de confianza (organizaciones verificadas, registros oficiales, provenance de compilación).
-- `no-lure-signals` **no** garantiza seguridad.
-- Señuelos que colocan el enlace de descarga únicamente en un sitio de GitHub Pages externo (y no en el README) no se detectan (1 de 200 en el holdout).
-- La evaluación cubre campañas tipo FakeGit; repositorios con código fuente malicioso (p. ej. entrevistas técnicas falsas) requieren un escáner de contenido.
+- lurecheck reconoce engaños del tipo FakeGit. Un repositorio con *código fuente* malicioso, como una falsa prueba técnica, requiere un escáner de código.
+- Un paquete de npm o PyPI recibe `review` cuando el repositorio que indica nunca lo menciona. Así se detectan suplantaciones, pero también se marcan algunos paquetes auténticos, sobre todo de monorepos grandes. La evaluación anterior cubre repositorios, no paquetes.
+- Las reglas son públicas, así que un atacante puede esquivar algunas. Las organizaciones verificadas, las entradas en registros oficiales y la procedencia de compilación son mucho más difíciles de falsificar.
+- Si el enlace de descarga solo aparece en un sitio web externo y no en el README, puede pasar inadvertido.
+- El hook lee los comandos, no los ejecuta. No reconoce un comando que se construye en tiempo de ejecución, por ejemplo al decodificar base64.
 
----
+¿Has visto una falsa alarma o un engaño que se ha colado? [Abre un issue](https://github.com/sadougu/lurecheck/issues) con el nombre del repositorio.
 
 ## Desarrollo
 
 ```bash
 npm ci
+npm test          # sin conexión, con respuestas de la API grabadas
+npm run lint
 npm run typecheck
-npm test          # offline: fixtures grabados + pruebas unitarias
-npm run build     # empaqueta dist/ y sincroniza plugin/dist/
+npm run build     # empaqueta dist/ y lo copia en plugin/dist/
 ```
 
----
+Incluye en el commit el `plugin/dist/` recompilado; [AGENTS.md](AGENTS.md) tiene la lista completa de comprobaciones. Para probar el plugin desde el código, ejecuta `claude --plugin-dir ./plugin`.
 
 ## Licencia
 
