@@ -33,6 +33,72 @@ describe("tokenize", () => {
     ]);
     expect(tokenize("npm i -g cool-cli < input.txt")).toEqual([["npm", "i", "-g", "cool-cli"]]);
   });
+
+  it("extracts command substitutions inside double quotes and redirection targets while keeping literals intact", () => {
+    expect(tokenize('x="$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["x="],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize('echo "$(npx -y example-lure-pkg)"')).toEqual([
+      ["echo", ""],
+      ["npx", "-y", "example-lure-pkg"],
+    ]);
+    expect(tokenize('x="`git clone https://github.com/example-owner/example-lure`"')).toEqual([
+      ["x="],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize('echo ok > "$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["echo", "ok"],
+      ["git", "clone", "https://github.com/example-owner/example-lure"],
+    ]);
+    expect(tokenize("echo '$(git clone https://github.com/example-owner/example-lure)'")).toEqual([
+      ["echo", "$(git clone https://github.com/example-owner/example-lure)"],
+    ]);
+    expect(tokenize('echo "\\$(git clone https://github.com/example-owner/example-lure)"')).toEqual([
+      ["echo", "$(git clone https://github.com/example-owner/example-lure)"],
+    ]);
+  });
+});
+
+describe("extractTargets (command substitutions inside double quotes and redirections)", () => {
+  const SUBST_CASES: [string, string[]][] = [
+    ['x="$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    ['echo "$(npx -y example-lure-pkg)"', ["npm:example-lure-pkg"]],
+    ['x="`git clone https://github.com/example-owner/example-lure`"', ["gh:example-owner/example-lure"]],
+    ['x="`git clone \\"https://github.com/example-owner/example-lure\\"`"', ["gh:example-owner/example-lure"]],
+    ['x="$(git clone "https://github.com/example-owner/example-lure")"', ["gh:example-owner/example-lure"]],
+    ['x="$((echo ok); git clone "https://github.com/example-owner/example-lure")"', ["gh:example-owner/example-lure"]],
+    ['x="$(echo "$(git clone "https://github.com/example-owner/example-lure")")"', ["gh:example-owner/example-lure"]],
+    ["x=\"$(echo ')'; git clone https://github.com/example-owner/example-lure)\"", ["gh:example-owner/example-lure"]],
+    ['echo ok > "$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    ['echo ok > "`git clone https://github.com/example-owner/example-lure`"', ["gh:example-owner/example-lure"]],
+    ["echo ok > $(git clone https://github.com/example-owner/example-lure)", ["gh:example-owner/example-lure"]],
+    ["echo ok > `git clone https://github.com/example-owner/example-lure`", ["gh:example-owner/example-lure"]],
+    [
+      'npm i -g cool-cli > "$(git clone https://github.com/example-owner/example-lure)"',
+      ["npm:cool-cli", "gh:example-owner/example-lure"],
+    ],
+    ['echo "\\\\$(git clone https://github.com/example-owner/example-lure)"', ["gh:example-owner/example-lure"]],
+    // Non-executing literal forms must return zero targets.
+    ["echo '$(git clone https://github.com/example-owner/example-lure)'", []],
+    ["echo '$(npx -y example-lure-pkg)'", []],
+    ["echo '`git clone https://github.com/example-owner/example-lure`'", []],
+    ['echo "\\$(git clone https://github.com/example-owner/example-lure)"', []],
+    ['echo "\\`git clone https://github.com/example-owner/example-lure\\`"', []],
+    ["echo ok > '$(git clone https://github.com/example-owner/example-lure)'", []],
+    ['echo ok > "\\$(git clone https://github.com/example-owner/example-lure)"', []],
+    ['echo ok > "\\`git clone https://github.com/example-owner/example-lure\\`"', []],
+  ];
+
+  it.each(SUBST_CASES)("%s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
+  });
+
+  it("bounds recursion depth on deeply nested double-quoted substitutions without overflowing", () => {
+    const deep = `${'echo "$('.repeat(200)}git clone https://github.com/example-owner/example-lure${')"'.repeat(200)}`;
+    expect(() => tokenize(deep)).not.toThrow();
+    expect(() => extractTargets(deep)).not.toThrow();
+  });
 });
 
 const CASES: [string, string[]][] = [

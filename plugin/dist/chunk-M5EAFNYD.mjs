@@ -271,8 +271,101 @@ var PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
 var PYTHON_INSTALL_MODULES = /* @__PURE__ */ new Set(["pip", "pipx", "uv"]);
 var WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
 var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
+var MAX_SUBST_DEPTH = 6;
+function scanBacktick(command, start, inDoubleQuote) {
+  let inner = "";
+  let j = start + 1;
+  while (j < command.length) {
+    const ch = command[j];
+    if (ch === "\\" && j + 1 < command.length) {
+      const next = command[j + 1];
+      if (next === "\\" || next === "$" || next === "`" || inDoubleQuote && next === '"') {
+        inner += next;
+      } else {
+        inner += ch + next;
+      }
+      j += 2;
+      continue;
+    }
+    if (ch === "`") return { inner, end: j };
+    inner += ch;
+    j++;
+  }
+  return { inner, end: command.length - 1 };
+}
+function scanDollarParen(command, start, depth) {
+  let parenDepth = 1;
+  let innerQuote = null;
+  let j = start + 2;
+  while (j < command.length) {
+    const ch = command[j];
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      j++;
+      continue;
+    }
+    if (innerQuote === '"') {
+      if (ch === "\\" && j + 1 < command.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === '"') {
+        innerQuote = null;
+        j++;
+        continue;
+      }
+      if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        j = scanDollarParen(command, j, depth + 1).end + 1;
+        continue;
+      }
+      if (ch === "`") {
+        j = scanBacktick(command, j, true).end + 1;
+        continue;
+      }
+      j++;
+      continue;
+    }
+    if (ch === "\\" && j + 1 < command.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      innerQuote = ch;
+      j++;
+      continue;
+    }
+    if (ch === "#") {
+      const prev = j > start + 2 ? command[j - 1] : "";
+      if (j === start + 2 || prev === " " || prev === "	" || SEGMENT_BREAK.has(prev)) {
+        while (j < command.length && command[j] !== "\n") j++;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      j = scanBacktick(command, j, false).end + 1;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      j++;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth--;
+      if (parenDepth === 0) return { inner: command.slice(start + 2, j), end: j };
+      j++;
+      continue;
+    }
+    j++;
+  }
+  return { inner: command.slice(start + 2), end: command.length - 1 };
+}
 function tokenize(command) {
+  return tokenizeInternal(command, 0);
+}
+function tokenizeInternal(command, depth) {
   const segments = [];
+  let pendingSegments = [];
   let cur = [];
   let tok = "";
   let inTok = false;
@@ -286,13 +379,34 @@ function tokenize(command) {
     push();
     if (cur.length) segments.push(cur);
     cur = [];
+    if (pendingSegments.length) {
+      segments.push(...pendingSegments);
+      pendingSegments = [];
+    }
+  };
+  const emitSubstitution = (inner) => {
+    if (depth < MAX_SUBST_DEPTH && inner.trim()) {
+      pendingSegments.push(...tokenizeInternal(inner, depth + 1));
+    }
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < command.length) tok += command[++i];
-      else tok += c;
+      if (c === quote) {
+        quote = null;
+      } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
+        tok += command[++i];
+      } else if (quote === '"' && c === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, i, depth);
+        emitSubstitution(sub.inner);
+        i = sub.end;
+      } else if (quote === '"' && c === "`" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanBacktick(command, i, true);
+        emitSubstitution(sub.inner);
+        i = sub.end;
+      } else {
+        tok += c;
+      }
       continue;
     }
     if (c === "#" && !inTok) {
@@ -339,10 +453,35 @@ function tokenize(command) {
         const nc = command[i + 1];
         if (rq) {
           i++;
-          if (nc === rq) rq = null;
+          if (nc === rq) {
+            rq = null;
+          } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
+            i++;
+          } else if (rq === '"' && nc === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+            const sub = scanDollarParen(command, i, depth);
+            emitSubstitution(sub.inner);
+            i = sub.end;
+          } else if (rq === '"' && nc === "`" && depth < MAX_SUBST_DEPTH) {
+            const sub = scanBacktick(command, i, true);
+            emitSubstitution(sub.inner);
+            i = sub.end;
+          }
         } else if (nc === "'" || nc === '"') {
           rq = nc;
           i++;
+        } else if (nc === "\\") {
+          i++;
+          if (i + 1 < command.length) i++;
+        } else if (nc === "$" && command[i + 2] === "(" && depth < MAX_SUBST_DEPTH) {
+          i++;
+          const sub = scanDollarParen(command, i, depth);
+          emitSubstitution(sub.inner);
+          i = sub.end;
+        } else if (nc === "`" && depth < MAX_SUBST_DEPTH) {
+          i++;
+          const sub = scanBacktick(command, i, false);
+          emitSubstitution(sub.inner);
+          i = sub.end;
         } else if (nc === " " || nc === "	" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
           break;
         } else {

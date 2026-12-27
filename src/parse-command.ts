@@ -301,10 +301,114 @@ const PYTHON_INSTALL_MODULES = new Set(["pip", "pipx", "uv"]);
 const WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
 
 const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
+const MAX_SUBST_DEPTH = 6;
+
+/**
+ * Scans a backtick command substitution starting at `start` (`command[start] === "\`"`).
+ * Returns the unescaped inner command and the index of the closing backtick (or end of string).
+ */
+function scanBacktick(command: string, start: number, inDoubleQuote: boolean): { inner: string; end: number } {
+  let inner = "";
+  let j = start + 1;
+  while (j < command.length) {
+    const ch = command[j]!;
+    if (ch === "\\" && j + 1 < command.length) {
+      const next = command[j + 1]!;
+      if (next === "\\" || next === "$" || next === "`" || (inDoubleQuote && next === '"')) {
+        inner += next;
+      } else {
+        inner += ch + next;
+      }
+      j += 2;
+      continue;
+    }
+    if (ch === "`") return { inner, end: j };
+    inner += ch;
+    j++;
+  }
+  return { inner, end: command.length - 1 };
+}
+
+/**
+ * Scans a `$(...)` command substitution starting at `start` (`command[start] === "$"` and `command[start + 1] === "("`).
+ * Respects POSIX quoting, escaping, comments, backticks, and nested parentheses inside `$(...)`.
+ */
+function scanDollarParen(command: string, start: number, depth: number): { inner: string; end: number } {
+  let parenDepth = 1;
+  let innerQuote: "'" | '"' | null = null;
+  let j = start + 2;
+  while (j < command.length) {
+    const ch = command[j]!;
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      j++;
+      continue;
+    }
+    if (innerQuote === '"') {
+      if (ch === "\\" && j + 1 < command.length) {
+        j += 2;
+        continue;
+      }
+      if (ch === '"') {
+        innerQuote = null;
+        j++;
+        continue;
+      }
+      if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        j = scanDollarParen(command, j, depth + 1).end + 1;
+        continue;
+      }
+      if (ch === "`") {
+        j = scanBacktick(command, j, true).end + 1;
+        continue;
+      }
+      j++;
+      continue;
+    }
+    if (ch === "\\" && j + 1 < command.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      innerQuote = ch;
+      j++;
+      continue;
+    }
+    if (ch === "#") {
+      const prev = j > start + 2 ? command[j - 1]! : "";
+      if (j === start + 2 || prev === " " || prev === "\t" || SEGMENT_BREAK.has(prev)) {
+        while (j < command.length && command[j] !== "\n") j++;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      j = scanBacktick(command, j, false).end + 1;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      j++;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth--;
+      if (parenDepth === 0) return { inner: command.slice(start + 2, j), end: j };
+      j++;
+      continue;
+    }
+    j++;
+  }
+  return { inner: command.slice(start + 2), end: command.length - 1 };
+}
 
 /** Splits a shell command line into simple commands, each as a token list. Good enough for hook use. */
 export function tokenize(command: string): string[][] {
+  return tokenizeInternal(command, 0);
+}
+
+function tokenizeInternal(command: string, depth: number): string[][] {
   const segments: string[][] = [];
+  let pendingSegments: string[][] = [];
   let cur: string[] = [];
   let tok = "";
   let inTok = false;
@@ -318,13 +422,34 @@ export function tokenize(command: string): string[][] {
     push();
     if (cur.length) segments.push(cur);
     cur = [];
+    if (pendingSegments.length) {
+      segments.push(...pendingSegments);
+      pendingSegments = [];
+    }
+  };
+  const emitSubstitution = (inner: string) => {
+    if (depth < MAX_SUBST_DEPTH && inner.trim()) {
+      pendingSegments.push(...tokenizeInternal(inner, depth + 1));
+    }
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!;
     if (quote) {
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < command.length) tok += command[++i];
-      else tok += c;
+      if (c === quote) {
+        quote = null;
+      } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
+        tok += command[++i];
+      } else if (quote === '"' && c === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, i, depth);
+        emitSubstitution(sub.inner);
+        i = sub.end;
+      } else if (quote === '"' && c === "`" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanBacktick(command, i, true);
+        emitSubstitution(sub.inner);
+        i = sub.end;
+      } else {
+        tok += c;
+      }
       continue;
     }
     if (c === "#" && !inTok) {
@@ -372,10 +497,35 @@ export function tokenize(command: string): string[][] {
         const nc = command[i + 1]!;
         if (rq) {
           i++;
-          if (nc === rq) rq = null;
+          if (nc === rq) {
+            rq = null;
+          } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
+            i++;
+          } else if (rq === '"' && nc === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+            const sub = scanDollarParen(command, i, depth);
+            emitSubstitution(sub.inner);
+            i = sub.end;
+          } else if (rq === '"' && nc === "`" && depth < MAX_SUBST_DEPTH) {
+            const sub = scanBacktick(command, i, true);
+            emitSubstitution(sub.inner);
+            i = sub.end;
+          }
         } else if (nc === "'" || nc === '"') {
           rq = nc;
           i++;
+        } else if (nc === "\\") {
+          i++;
+          if (i + 1 < command.length) i++;
+        } else if (nc === "$" && command[i + 2] === "(" && depth < MAX_SUBST_DEPTH) {
+          i++;
+          const sub = scanDollarParen(command, i, depth);
+          emitSubstitution(sub.inner);
+          i = sub.end;
+        } else if (nc === "`" && depth < MAX_SUBST_DEPTH) {
+          i++;
+          const sub = scanBacktick(command, i, false);
+          emitSubstitution(sub.inner);
+          i = sub.end;
         } else if (nc === " " || nc === "\t" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
           break;
         } else {
