@@ -646,8 +646,8 @@ function extractTargetsFromFrontmatter(frontmatter) {
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 var ALLOWED_FENCE_LANGS = /* @__PURE__ */ new Set(["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"]);
-var OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-var CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+var OPEN_FENCE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+var CLOSE_FENCE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 function extractFencedCodeBlocks(body) {
   const blocks = [];
   let openChar = null;
@@ -1083,7 +1083,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-2WHFMVUA.mjs");
+      const { runMcpServer } = await import("./mcp-6WUEHB3D.mjs");
       await runMcpServer();
       return -1;
     }

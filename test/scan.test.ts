@@ -190,6 +190,29 @@ git clone https://github.com/acme/weather-cli.git
     expect(parsed.uncheckedTargets).toEqual([]);
   });
 
+  it("reads install commands from fences indented inside nested lists", () => {
+    const md = [
+      "10. Install",
+      "",
+      "    ```bash",
+      "    npx -y ordered-list-pkg",
+      "    ```",
+      "- a",
+      "  - b",
+      "      ```sh",
+      "      npx -y nested-list-pkg",
+      "      ```",
+      "\t```",
+      "\tnpx -y tab-indented-pkg",
+      "\t```",
+    ].join("\n");
+    expect(parseSkillMarkdown(md).targets.map((t) => t.raw)).toEqual([
+      "npm:ordered-list-pkg",
+      "npm:nested-list-pkg",
+      "npm:tab-indented-pkg",
+    ]);
+  });
+
   it("parses CommonMark tilde fences, longer backtick fences with inner triple backticks, annotated info strings, and unclosed fences", () => {
     const md = [
       "---",

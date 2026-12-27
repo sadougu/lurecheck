@@ -542,8 +542,9 @@ function extractTargetsFromFrontmatter(frontmatter: string): {
 }
 
 const ALLOWED_FENCE_LANGS = new Set(["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"]);
-const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+// Any indentation: a fence inside a (nested) list item is indented by more than CommonMark's three top-level spaces.
+const OPEN_FENCE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 
 /** Scans Markdown line-by-line for CommonMark fenced code blocks (backtick or tilde, length >= 3). */
 function extractFencedCodeBlocks(body: string): Array<{ lang: string; content: string }> {
