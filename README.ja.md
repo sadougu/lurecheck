@@ -232,7 +232,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 | 分類 | 加点するルール |
 |---|---|
 | **アーカイブとリンク** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（`Software_v1.8.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、短縮 URL）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
-| **パッケージとエージェントの自称** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（パッケージが名乗るリポジトリに、そのパッケージへの言及がない）、`AGENT_ARTIFACT_AS_BINARY`（マニフェストがなく、アーカイブからインストールする「skill」や「MCP サーバー」） |
+| **パッケージとエージェントの自称** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（パッケージが名乗るリポジトリに、そのパッケージへの言及がない。npm では、リポジトリ側のパッケージ名が異なる場合も含む）、`AGENT_ARTIFACT_AS_BINARY`（マニフェストがなく、アーカイブからインストールする「skill」や「MCP サーバー」） |
 | **履歴と身元** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
 | **人気と誘導** | `STAR_BURST_THEN_FLAT`、`STARS_WITHOUT_ENGAGEMENT`、`FAKE_METRIC_BADGES`、`BYPASS_WARNINGS_COACHING`、`PIRACY_BAIT`、`ISSUES_DISABLED` |
 
@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## 制限事項
 
 - 対象は FakeGit 型の誘導です。偽の採用課題のように**ソースコード**自体に悪意があるリポジトリには、コードスキャナーが必要です。
-- npm パッケージは、名乗っているリポジトリの中にそのパッケージのものだと確認できる内容がないと `review` になります。なりすましを見つけられる一方、正規のパッケージが該当することもあります。2026 年 12 月 27 日に provenance のない実在の npm パッケージ 218 件を確認したところ、7 件が `review` となり、その一部は正規のものでした。PyPI パッケージの確認はより簡易で、リポジトリの名前、README、ファイルパスだけを照合します。上の評価の対象はリポジトリで、パッケージは含みません。
+- npm パッケージは、名乗っているリポジトリの中にそのパッケージのものだと確認できる内容がない場合や、そのリポジトリが別の名前（`foo` ではなく `@x/foo` など）で公開している場合に `review` になります。なりすましを見つけられる一方、正規のパッケージが該当することもあります。2026 年 12 月 27 日に provenance のない実在の npm パッケージ 218 件を確認したところ、7 件が `review` となり、その一部は正規のものでした。PyPI パッケージの確認はより簡易で、リポジトリの名前、README、ファイルパスだけを照合します。上の評価の対象はリポジトリで、パッケージは含みません。
 - ルールは公開されているため、一部は攻撃者に回避される可能性があります。認証済み組織、公式レジストリへの登録、ビルドの来歴証明は、偽装がはるかに困難です。
 - ダウンロードリンクが README ではなく外部サイトにしかない場合、見逃すことがあります。
 - フックはコマンドを読むだけで、実行はしません。base64 のデコードなど、実行時に組み立てられるコマンドは認識できません。
