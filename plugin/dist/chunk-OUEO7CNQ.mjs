@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-M3ONF2PR.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -471,8 +471,6 @@ function pickSafeServerSpec(raw) {
   return spec.command || spec.url ? spec : null;
 }
 var UNSUPPORTED_LAUNCHERS = {
-  uv: /^--with\b/,
-  // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/
@@ -975,11 +973,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-G65NBKN7.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-YXSUAINN.mjs");
       await runMcpServer();
       return -1;
     }
