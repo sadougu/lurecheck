@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome ci --error-on-warnings .",
     "format": "biome check --write --linter-enabled=false .",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build",
     "eval": "node dist/eval.mjs"
   },
   "repository": {
