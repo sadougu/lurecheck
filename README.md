@@ -145,7 +145,9 @@ Both share the same `lurecheck hook` entry point (check your agent's hook docs f
 ## CLI Reference
 
 ```bash
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck check [target... | -] [--file <path>] [--format text|json|sarif] [--json]
+                [--output <path> | -o <path>] [--fail-on none|incomplete|review|high|known-malicious]
+                [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"   # list repos/packages a command would fetch or install
 lurecheck hook [--agent claude|codex|cursor]
@@ -153,9 +155,35 @@ lurecheck mcp                       # run the MCP server over stdio
 lurecheck update-ioc                # refresh public known-malicious lists
 ```
 
-**Supported targets:** `owner/repo`, any GitHub URL (including `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>`, or a bare npm package name.
+**Supported targets:** `owner/repo`, any GitHub URL (including `codeload.github.com`), `github:owner/repo`, `gh:owner/repo`, `https://www.npmjs.com/package/<pkg>`, `npm:<package>`, `https://pypi.org/project/<pkg>`, `pypi:<package>`, a bare npm package name, or `-` to read newline-separated targets from stdin (blank lines and `#` comments are ignored).
 
-Output automatically switches to JSON when stdout is not a TTY.
+Output automatically switches to JSON when stdout is not a TTY (unless `--format` is set explicitly).
+
+### CI & GitHub Actions
+
+Use `lurecheck` in any CI runner with `--file`, stdin (`-`), `--format sarif`, `--output`, and `--fail-on`:
+
+```bash
+lurecheck check --file targets.txt --format sarif --output lurecheck.sarif --fail-on high
+cat targets.txt | lurecheck check - --format json --fail-on review
+```
+
+Or add the composite GitHub Action to gate pull requests and upload SARIF alerts to GitHub Code Scanning:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: sadougu/lurecheck@v0.1.5
+    with:
+      targets-file: targets.txt
+      format: sarif
+      fail-on: high
+      upload-sarif: true
+```
 
 ### Exit Codes
 

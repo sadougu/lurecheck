@@ -1109,8 +1109,10 @@ function cliHelpText(version, lang) {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
 
 \u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck check [\u76EE\u6807... | -] [--file <\u8DEF\u5F84>] [--format text|json|sarif] [--json]
+                  [--output <\u8DEF\u5F84> | -o <\u8DEF\u5F84>] [--fail-on none|incomplete|review|high|known-malicious]
+                  [--lang en|zh] [--no-ioc]
+      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D>\u3001\u76F4\u63A5\u5199 npm \u5305\u540D\uFF0C\u6216\u7528 - \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
@@ -1124,8 +1126,10 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
   return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck check [target... | -] [--file <path>] [--format text|json|sarif] [--json]
+                  [--output <path> | -o <path>] [--fail-on none|incomplete|review|high|known-malicious]
+                  [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package>, a package name, or - for stdin
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -1144,6 +1148,24 @@ function cliMissingTargetError(lang) {
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliInvalidFormatError(value, lang) {
+  return lang === "zh" ? `lurecheck check: --format \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A text\u3001json \u6216 sarif\uFF09` : `lurecheck check: invalid --format "${value}" (expected text, json, or sarif)`;
+}
+function cliFormatConflictError(format, lang) {
+  return lang === "zh" ? `lurecheck check: --json \u4E0E --format ${format} \u51B2\u7A81\uFF08\u8BF7\u53EA\u4F7F\u7528\u5176\u4E2D\u4E00\u4E2A\uFF09` : `lurecheck check: --json conflicts with --format ${format} (use one or the other)`;
+}
+function cliInvalidFailOnError(value, lang) {
+  return lang === "zh" ? `lurecheck check: --fail-on \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A none\u3001incomplete\u3001review\u3001high \u6216 known-malicious\uFF09` : `lurecheck check: invalid --fail-on "${value}" (expected none, incomplete, review, high, or known-malicious)`;
+}
+function cliMissingFlagValueError(command, flag, lang) {
+  return lang === "zh" ? `lurecheck ${command}: ${flag} \u7F3A\u5C11\u53C2\u6570\u503C` : `lurecheck ${command}: ${flag} requires a value`;
+}
+function cliFileReadError(path, message, lang) {
+  return lang === "zh" ? `lurecheck check: \u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u6587\u4EF6 "${path}"\uFF1A${message}` : `lurecheck check: failed to read target file "${path}": ${message}`;
+}
+function cliOutputWriteError(path, message, lang) {
+  return lang === "zh" ? `lurecheck check: \u65E0\u6CD5\u5199\u5165\u8F93\u51FA\u6587\u4EF6 "${path}"\uFF1A${message}` : `lurecheck check: failed to write output file "${path}": ${message}`;
 }
 function cliLangError(command, value, lang) {
   if (value === null) {
@@ -1256,6 +1278,21 @@ var VERDICT_RANK = {
   "not-found": 1,
   "no-lure-signals": 0
 };
+var FAIL_ON_LEVELS = ["none", "incomplete", "review", "high", "known-malicious"];
+function isFailOnLevel(value) {
+  return FAIL_ON_LEVELS.includes(value);
+}
+function worstResult(results) {
+  if (results.length === 0) return null;
+  return results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
+}
+function evaluateExitCode(results, failOn) {
+  const worst = worstResult(results);
+  if (!worst) return 0;
+  if (!failOn) return EXIT_CODES[worst.verdict];
+  if (failOn === "none") return 0;
+  return VERDICT_RANK[worst.verdict] >= VERDICT_RANK[failOn] ? EXIT_CODES[worst.verdict] || 1 : 0;
+}
 
 // src/sources/ioc.ts
 import { readFileSync } from "fs";
@@ -3173,11 +3210,20 @@ export {
   cliUnknownOptionsError,
   cliMissingTargetError,
   cliInvalidScopeError,
+  cliInvalidFormatError,
+  cliFormatConflictError,
+  cliInvalidFailOnError,
+  cliMissingFlagValueError,
+  cliFileReadError,
+  cliOutputWriteError,
   cliLangError,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
   EXIT_CODES,
   VERDICT_RANK,
+  isFailOnLevel,
+  worstResult,
+  evaluateExitCode,
   IOC_SOURCES,
   IocStore,
   checkerOptionsFromEnv,

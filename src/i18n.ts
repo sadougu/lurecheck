@@ -154,8 +154,10 @@ export function cliHelpText(version: string, lang: Lang): string {
     return `lurecheck ${version} —— 检查 GitHub 仓库、skill 或 MCP server 是否名副其实
 
 用法
-  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
+  lurecheck check [目标... | -] [--file <路径>] [--format text|json|sarif] [--json]
+                  [--output <路径> | -o <路径>] [--fail-on none|incomplete|review|high|known-malicious]
+                  [--lang en|zh] [--no-ioc]
+      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名>、直接写 npm 包名，或用 - 从标准输入读取
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
@@ -169,8 +171,10 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
   return `lurecheck ${version} — is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck check [target... | -] [--file <path>] [--format text|json|sarif] [--json]
+                  [--output <path> | -o <path>] [--fail-on none|incomplete|review|high|known-malicious]
+                  [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package>, a package name, or - for stdin
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -198,6 +202,40 @@ export function cliInvalidScopeError(value: string, lang: Lang): string {
   return lang === "zh"
     ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
     : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+export function cliInvalidFormatError(value: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck check: --format 的值 "${value}" 无效（应为 text、json 或 sarif）`
+    : `lurecheck check: invalid --format "${value}" (expected text, json, or sarif)`;
+}
+
+export function cliFormatConflictError(format: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck check: --json 与 --format ${format} 冲突（请只使用其中一个）`
+    : `lurecheck check: --json conflicts with --format ${format} (use one or the other)`;
+}
+
+export function cliInvalidFailOnError(value: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck check: --fail-on 的值 "${value}" 无效（应为 none、incomplete、review、high 或 known-malicious）`
+    : `lurecheck check: invalid --fail-on "${value}" (expected none, incomplete, review, high, or known-malicious)`;
+}
+
+export function cliMissingFlagValueError(command: string, flag: string, lang: Lang): string {
+  return lang === "zh" ? `lurecheck ${command}: ${flag} 缺少参数值` : `lurecheck ${command}: ${flag} requires a value`;
+}
+
+export function cliFileReadError(path: string, message: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck check: 无法读取目标文件 "${path}"：${message}`
+    : `lurecheck check: failed to read target file "${path}": ${message}`;
+}
+
+export function cliOutputWriteError(path: string, message: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck check: 无法写入输出文件 "${path}"：${message}`
+    : `lurecheck check: failed to write output file "${path}": ${message}`;
 }
 
 /** `value` is null when `--lang` came without one. */

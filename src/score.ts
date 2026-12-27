@@ -132,3 +132,33 @@ export const VERDICT_RANK: Record<Verdict, number> = {
   "not-found": 1,
   "no-lure-signals": 0,
 };
+
+export type FailOnLevel = "none" | "incomplete" | "review" | "high" | "known-malicious";
+
+export const FAIL_ON_LEVELS: readonly FailOnLevel[] = ["none", "incomplete", "review", "high", "known-malicious"];
+
+export function isFailOnLevel(value: string): value is FailOnLevel {
+  return (FAIL_ON_LEVELS as readonly string[]).includes(value);
+}
+
+export function worstResult<T extends Pick<CheckResult, "verdict">>(results: readonly T[]): T | null {
+  if (results.length === 0) return null;
+  return results.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w));
+}
+
+/**
+ * Computes the process exit code for a batch of check results.
+ * When `failOn` is omitted, preserves the legacy `EXIT_CODES[worst.verdict]` mapping.
+ * When `failOn` is provided, exits 0 if `failOn === "none"` or every result ranks below `failOn`,
+ * and exits non-zero when any result meets or exceeds `failOn`.
+ */
+export function evaluateExitCode(
+  results: readonly Pick<CheckResult, "verdict">[],
+  failOn?: FailOnLevel | null,
+): number {
+  const worst = worstResult(results);
+  if (!worst) return 0;
+  if (!failOn) return EXIT_CODES[worst.verdict];
+  if (failOn === "none") return 0;
+  return VERDICT_RANK[worst.verdict] >= VERDICT_RANK[failOn] ? EXIT_CODES[worst.verdict] || 1 : 0;
+}

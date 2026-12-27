@@ -1,0 +1,193 @@
+name: "lurecheck"
+description: "Check whether GitHub repositories, agent skills, or MCP servers are lures or impersonations in CI, with SARIF upload to GitHub Code Scanning."
+author: "sadougu"
+
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  targets:
+    description: "Newline- or whitespace-separated targets to check (owner/repo, GitHub URL, npm:<pkg>, pypi:<pkg>). Lines starting with # are ignored."
+    required: false
+    default: ""
+  targets-file:
+    description: "Path to a newline-delimited file of targets to check (blank lines and # comments ignored)."
+    required: false
+    default: ""
+  format:
+    description: "Output format: sarif, json, or text."
+    required: false
+    default: "sarif"
+  fail-on:
+    description: "Minimum verdict severity that fails the step: none, incomplete, review, high, or known-malicious."
+    required: false
+    default: "high"
+  sarif-file:
+    description: "Path where SARIF output is written when format is sarif."
+    required: false
+    default: "lurecheck.sarif"
+  upload-sarif:
+    description: "Upload generated SARIF file to GitHub Code Scanning via github/codeql-action/upload-sarif (requires security-events: write)."
+    required: false
+    default: "false"
+  no-ioc:
+    description: "Disable runtime IOC blocklist matching (heuristics only)."
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used for GitHub API requests (raises rate limit from 60 to 5,000 req/hr)."
+    required: false
+    default: "${{ github.token }}"
+  version:
+    description: "Optional npm version of lurecheck to run via npx (defaults to the bundled CLI in this action)."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "Worst verdict across all checked targets (e.g. no-lure-signals, review, high, known-malicious, incomplete, not-found, error)."
+    value: ${{ steps.run.outputs.verdict }}
+  sarif-file:
+    description: "Path to the generated SARIF file when format is sarif."
+    value: ${{ steps.run.outputs.sarif-file }}
+  exit-code:
+    description: "Exit code returned by lurecheck check."
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run lurecheck
+      id: run
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_TARGETS_FILE: ${{ inputs.targets-file }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_NO_IOC: ${{ inputs.no-ioc }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+
+        # Verify Node >= 20
+        NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+        if [ "$NODE_MAJOR" -lt 20 ]; then
+          echo "lurecheck requires Node.js >= 20 (found $(node -v))" >&2
+          exit 1
+        fi
+
+        CMD=()
+        if [ -n "$INPUT_VERSION" ]; then
+          CMD=(npx --yes "lurecheck@${INPUT_VERSION}")
+        elif [ -f "${ACTION_PATH}/plugin/dist/cli.mjs" ]; then
+          CMD=(node "${ACTION_PATH}/plugin/dist/cli.mjs")
+        elif [ -f "${ACTION_PATH}/dist/cli.mjs" ]; then
+          CMD=(node "${ACTION_PATH}/dist/cli.mjs")
+        else
+          CMD=(npx --yes lurecheck)
+        fi
+
+        ARGS=(check --format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON")
+        if [ "$INPUT_NO_IOC" = "true" ]; then
+          ARGS+=(--no-ioc)
+        fi
+        if [ -n "$INPUT_TARGETS_FILE" ]; then
+          ARGS+=(--file "$INPUT_TARGETS_FILE")
+        fi
+
+        OUT_SARIF=""
+        TMP_OUT=""
+        if [ "$INPUT_FORMAT" = "sarif" ]; then
+          OUT_SARIF="$INPUT_SARIF_FILE"
+          ARGS+=(--output "$OUT_SARIF")
+        elif [ "$INPUT_FORMAT" = "json" ]; then
+          TMP_OUT="$(mktemp)"
+          trap 'rm -f "$TMP_OUT"' EXIT
+          ARGS+=(--output "$TMP_OUT")
+        fi
+
+        STDIN_DATA=""
+        if [ -n "$INPUT_TARGETS" ]; then
+          # Normalize newline- or whitespace-separated targets while ignoring # comment lines.
+          STDIN_DATA="$(node -e '
+            const raw = process.env.INPUT_TARGETS || "";
+            const out = [];
+            for (const line of raw.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed || trimmed.startsWith("#")) continue;
+              for (const tok of trimmed.split(/\s+/)) {
+                if (tok) out.push(tok);
+              }
+            }
+            process.stdout.write(out.join("\n"));
+          ')"
+          if [ -n "$STDIN_DATA" ]; then
+            ARGS+=(-)
+          fi
+        fi
+
+        set +e
+        if [ -n "$STDIN_DATA" ]; then
+          printf '%s\n' "$STDIN_DATA" | "${CMD[@]}" "${ARGS[@]}"
+          EXIT_CODE=$?
+        else
+          "${CMD[@]}" "${ARGS[@]}"
+          EXIT_CODE=$?
+        fi
+        set -e
+
+        VERDICT=""
+        if [ "$INPUT_FORMAT" = "sarif" ] && [ -n "$OUT_SARIF" ] && [ -f "$OUT_SARIF" ]; then
+          VERDICT="$(node -e '
+            const fs = require("node:fs");
+            try {
+              const log = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const v = log?.runs?.[0]?.properties?.worstVerdict;
+              if (typeof v === "string") process.stdout.write(v);
+            } catch {}
+          ' "$OUT_SARIF")"
+        elif [ "$INPUT_FORMAT" = "json" ] && [ -n "$TMP_OUT" ] && [ -f "$TMP_OUT" ]; then
+          cat "$TMP_OUT"
+          VERDICT="$(node -e '
+            const fs = require("node:fs");
+            const rank = { "known-malicious": 6, high: 5, review: 4, incomplete: 3, error: 2, "not-found": 1, "no-lure-signals": 0 };
+            try {
+              const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const arr = Array.isArray(parsed) ? parsed : [parsed];
+              let worst = "";
+              let worstRank = -1;
+              for (const r of arr) {
+                if (r && typeof r.verdict === "string" && (rank[r.verdict] ?? -1) > worstRank) {
+                  worst = r.verdict;
+                  worstRank = rank[r.verdict] ?? -1;
+                }
+              }
+              if (worst) process.stdout.write(worst);
+            } catch {}
+          ' "$TMP_OUT")"
+        fi
+
+        {
+          echo "verdict=${VERDICT}"
+          echo "sarif-file=${OUT_SARIF}"
+          echo "exit-code=${EXIT_CODE}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' && steps.run.outputs.sarif-file != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.run.outputs.sarif-file }}
+
+    - name: Fail if threshold exceeded
+      if: ${{ steps.run.outputs.exit-code != '0' }}
+      shell: bash
+      env:
+        LURECHECK_EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        exit "$LURECHECK_EXIT_CODE"

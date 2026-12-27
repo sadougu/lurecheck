@@ -38,3 +38,69 @@ jobs:
         run: |
           node dist/cli.mjs --version
           node plugin/dist/cli.mjs --version
+      - name: Validate bundled CLI SARIF output
+        env:
+          LURECHECK_FIXTURE_DIR: test/fixtures/sadougu_lurecheck-demo-lure
+          LURECHECK_NO_IOC: "1"
+        run: |
+          set +e
+          node dist/cli.mjs check sadougu/lurecheck-demo-lure --format sarif --output /tmp/lurecheck-ci.sarif --fail-on high
+          CODE=$?
+          set -e
+          if [ "$CODE" -ne 3 ]; then
+            echo "Expected exit code 3 for high-risk fixture with --fail-on high, got $CODE" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const sarif = JSON.parse(fs.readFileSync("/tmp/lurecheck-ci.sarif", "utf8"));
+            if (sarif.version !== "2.1.0") throw new Error("Expected SARIF 2.1.0");
+            if (!Array.isArray(sarif.runs) || sarif.runs.length !== 1) throw new Error("Expected 1 SARIF run");
+            const run = sarif.runs[0];
+            if (run.tool?.driver?.name !== "lurecheck") throw new Error("Expected driver name lurecheck");
+            if (!Array.isArray(run.tool.driver.rules) || run.tool.driver.rules.length === 0) throw new Error("Expected non-empty rules");
+            if (!Array.isArray(run.results) || run.results.length === 0) throw new Error("Expected non-empty results");
+            if (!run.results.some((r) => r.level === "error")) throw new Error("Expected error-level finding");
+            if (!run.results.some((r) => r.level === "warning")) throw new Error("Expected warning-level finding");
+            if (run.properties?.worstVerdict !== "high") throw new Error("Expected worstVerdict high");
+            console.log("SARIF 2.1.0 validation passed:", run.results.length, "results,", run.tool.driver.rules.length, "rules");
+          '
+      - name: Smoke test composite GitHub Action (clean fixture)
+        id: action-clean
+        uses: ./
+        env:
+          LURECHECK_FIXTURE_DIR: test/fixtures/github_github-mcp-server
+        with:
+          targets: github/github-mcp-server
+          format: sarif
+          fail-on: high
+          sarif-file: /tmp/action-clean.sarif
+          upload-sarif: "false"
+          no-ioc: "true"
+      - name: Smoke test composite GitHub Action (high-risk fixture, fail-on none)
+        id: action-lure
+        uses: ./
+        env:
+          LURECHECK_FIXTURE_DIR: test/fixtures/sadougu_lurecheck-demo-lure
+        with:
+          targets: |
+            # Demo lure fixture
+            sadougu/lurecheck-demo-lure
+          format: sarif
+          fail-on: none
+          sarif-file: /tmp/action-lure.sarif
+          upload-sarif: "false"
+          no-ioc: "true"
+      - name: Verify composite GitHub Action outputs
+        env:
+          CLEAN_VERDICT: ${{ steps.action-clean.outputs.verdict }}
+          CLEAN_CODE: ${{ steps.action-clean.outputs.exit-code }}
+          LURE_VERDICT: ${{ steps.action-lure.outputs.verdict }}
+          LURE_CODE: ${{ steps.action-lure.outputs.exit-code }}
+          LURE_SARIF: ${{ steps.action-lure.outputs.sarif-file }}
+        run: |
+          test "$CLEAN_VERDICT" = "no-lure-signals"
+          test "$CLEAN_CODE" = "0"
+          test "$LURE_VERDICT" = "high"
+          test "$LURE_CODE" = "0"
+          test -f "$LURE_SARIF"

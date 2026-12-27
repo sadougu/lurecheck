@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
+import type { SarifLog } from "../src/sarif.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
@@ -241,5 +242,158 @@ describe("cli", () => {
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
       rmSync(cacheDir, { recursive: true, force: true });
     }
+  });
+
+  it("supports --format sarif, --output, --file, and --fail-on with recorded fixtures", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-ci-"));
+    try {
+      const targetsFile = join(dir, "targets.txt");
+      writeFileSync(
+        targetsFile,
+        ["# comment line", "", "  sadougu/lurecheck-demo-lure  ", "sadougu/lurecheck-demo-lure", ""].join("\n"),
+      );
+      const sarifOut = join(dir, "nested", "results.sarif");
+
+      let stdout = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        stdout += String(chunk);
+        return true;
+      });
+      process.env.LURECHECK_NO_IOC = "1";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "sadougu_lurecheck-demo-lure");
+
+      const codeHigh = await main([
+        "check",
+        "--file",
+        targetsFile,
+        "--format",
+        "sarif",
+        "--output",
+        sarifOut,
+        "--fail-on",
+        "high",
+      ]);
+      expect(codeHigh).toBe(3);
+      expect(stdout).toBe("");
+
+      const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as SarifLog;
+      expect(sarif.version).toBe("2.1.0");
+      expect(sarif.runs[0]?.tool.driver.name).toBe("lurecheck");
+      expect(sarif.runs[0]?.properties?.checkedTargets).toBe(1);
+      expect(sarif.runs[0]?.results.some((r) => r.level === "error")).toBe(true);
+      expect(sarif.runs[0]?.results.some((r) => r.level === "warning")).toBe(true);
+      expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.region?.startLine).toBe(3);
+
+      const codeKnownMalicious = await main([
+        "check",
+        `--file=${targetsFile}`,
+        "--format=sarif",
+        `-o=${sarifOut}`,
+        "--fail-on=known-malicious",
+      ]);
+      expect(codeKnownMalicious).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads newline-delimited targets from stdin (-), deduplicates preserving order, and rejects empty stdin", async () => {
+    let stdout = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-stdin-"));
+    try {
+      const filePath = join(dir, "extra.txt");
+      writeFileSync(filePath, "# extra\norg/repo-b\norg/repo-c\n");
+
+      const checked: string[] = [];
+      vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+        const target = typeof input === "string" ? input : input.raw;
+        checked.push(target);
+        return {
+          target,
+          repo: target,
+          verdict: target === "org/repo-b" ? "review" : "no-lure-signals",
+          score: target === "org/repo-b" ? 40 : 0,
+          evidence: [],
+          trust: [],
+          coverage: { complete: true, missing: [] },
+          apiCalls: 0,
+          checkedAt: "2026-12-13T00:00:00Z",
+        };
+      });
+
+      const code = await main(
+        ["check", "org/repo-a", "-", "--file", filePath, "--format", "json", "--fail-on", "high"],
+        {
+          readStdin: async () => "\n# comment\n  org/repo-b  \norg/repo-a\norg/repo-d\n",
+        },
+      );
+      expect(code).toBe(0);
+      expect(checked).toEqual(["org/repo-a", "org/repo-b", "org/repo-d", "org/repo-c"]);
+      const parsed = JSON.parse(stdout) as CheckResult[];
+      expect(parsed.map((r) => r.target)).toEqual(["org/repo-a", "org/repo-b", "org/repo-d", "org/repo-c"]);
+
+      const emptyCode = await main(["check", "-", "--format", "json"], {
+        readStdin: async () => "   \n# only comments\n\n",
+      });
+      expect(emptyCode).toBe(1);
+      expect(err).toHaveBeenCalledWith(expect.stringContaining("at least one target"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates --format, --json conflicts, --fail-on, --file, --output, and rejects check-only flags on scan", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checkSpy = vi.spyOn(Checker.prototype, "check").mockResolvedValue({
+      target: "owner/repo",
+      repo: "owner/repo",
+      verdict: "no-lure-signals",
+      score: 0,
+      evidence: [],
+      trust: [],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 0,
+      checkedAt: "2026-12-13T00:00:00Z",
+    });
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    expect(await main(["check", "--format", "xml", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("invalid --format"));
+
+    expect(await main(["check", "--format"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--format"));
+
+    expect(await main(["check", "--json", "--format", "sarif", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("conflicts"));
+
+    expect(await main(["check", "--fail-on", "bogus", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("invalid --fail-on"));
+
+    expect(await main(["check", "--fail-on"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--fail-on"));
+
+    expect(await main(["check", "--output"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--output"));
+
+    expect(await main(["check", "--file"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--file"));
+
+    expect(await main(["check", "--file", "/nonexistent/targets.txt"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("failed to read target file"));
+
+    expect(await main(["scan", "--format", "sarif"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--format"));
+
+    expect(checkSpy).not.toHaveBeenCalled();
+
+    // Non-conflicting --json + --format json is accepted
+    expect(await main(["check", "--json", "--format", "json", "owner/repo"])).toBe(0);
+    expect(checkSpy).toHaveBeenCalledTimes(1);
   });
 });

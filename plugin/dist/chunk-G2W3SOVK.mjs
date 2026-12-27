@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-DA2ZXGL5.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -13,19 +13,29 @@ import {
   IocStore,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  cliFileReadError,
+  cliFormatConflictError,
   cliHelpText,
+  cliInvalidFailOnError,
+  cliInvalidFormatError,
   cliInvalidScopeError,
   cliLangError,
+  cliMissingFlagValueError,
   cliMissingTargetError,
+  cliOutputWriteError,
   cliUnknownOptionsError,
   defaultCacheDir,
+  evaluateExitCode,
   githubRefFromString,
+  isFailOnLevel,
+  localizeCheckError,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
-  sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+  sanitizeInlineText,
+  worstResult
+} from "./chunk-OLURG52Y.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -784,11 +794,209 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
+import { mkdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { dirname as dirname2 } from "path";
+
+// src/sarif.ts
+import { createHash } from "crypto";
+var SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
+var SARIF_VERSION = "2.1.0";
+var LURECHECK_INFO_URI = "https://github.com/sadougu/lurecheck";
+var INFO_RULE_META = {
+  incomplete: {
+    id: "LURECHECK_INCOMPLETE",
+    title: {
+      en: "Check incomplete \u2014 not enough data for a verdict",
+      zh: "\u68C0\u67E5\u672A\u5B8C\u6210 \u2014\u2014 \u6570\u636E\u4E0D\u5168\uFF0C\u65E0\u6CD5\u7ED9\u51FA\u7ED3\u8BBA"
+    }
+  },
+  "not-found": {
+    id: "LURECHECK_NOT_FOUND",
+    title: {
+      en: "Target repository or package not found",
+      zh: "\u627E\u4E0D\u5230\u76EE\u6807\u4ED3\u5E93\u6216\u5305"
+    }
+  },
+  error: {
+    id: "LURECHECK_ERROR",
+    title: {
+      en: "Check failed with an error",
+      zh: "\u68C0\u67E5\u8FC7\u7A0B\u4E2D\u51FA\u9519"
+    }
+  }
+};
+function evidenceToSarifLevel(e) {
+  return e.severity === "critical" ? "error" : "warning";
+}
+function normalizeArtifactUri(raw) {
+  const cleaned = raw.replace(/\\/g, "/").replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "").replace(/^\/+/, "").replace(/\.\.(\/|$)/g, "");
+  return cleaned || "lurecheck-target";
+}
+function buildLocation(result, origin) {
+  const canonical = result.repo ?? result.target;
+  const logicalKind = result.npmPackage || result.pypiPackage ? "package" : "repository";
+  const physicalLocation = origin ? {
+    artifactLocation: { uri: normalizeArtifactUri(origin.file) },
+    region: { startLine: Math.max(1, origin.line) }
+  } : {
+    artifactLocation: { uri: normalizeArtifactUri(canonical) },
+    region: { startLine: 1 }
+  };
+  return {
+    physicalLocation,
+    logicalLocations: [
+      {
+        name: result.target,
+        fullyQualifiedName: canonical,
+        kind: logicalKind
+      }
+    ]
+  };
+}
+function fingerprint(ruleId, canonicalTarget) {
+  return createHash("sha256").update(`${ruleId}\0${canonicalTarget}`).digest("hex").slice(0, 32);
+}
+function formatSarif(results, opts) {
+  const lang = opts.lang ?? "en";
+  const rulesById = /* @__PURE__ */ new Map();
+  const sarifResults = [];
+  const verdictCounts = {};
+  for (const result of results) {
+    verdictCounts[result.verdict] = (verdictCounts[result.verdict] ?? 0) + 1;
+    const origin = opts.targetOrigins?.get(result.target);
+    const canonical = result.repo ?? result.target;
+    const location = buildLocation(result, origin);
+    const riskEvidence = result.evidence.filter((e) => e.severity !== "trust");
+    for (const ev of riskEvidence) {
+      const level = evidenceToSarifLevel(ev);
+      const title = sanitizeInlineText(ev.title[lang], 240);
+      const detail = sanitizeInlineText(ev.detail[lang], 600);
+      if (!rulesById.has(ev.ruleId)) {
+        rulesById.set(ev.ruleId, {
+          id: ev.ruleId,
+          name: ev.ruleId,
+          shortDescription: { text: title },
+          helpUri: `${LURECHECK_INFO_URI}#detection-rules`,
+          defaultConfiguration: { level },
+          properties: {
+            tags: ["security", "supply-chain"],
+            severity: ev.severity,
+            weight: ev.weight
+          }
+        });
+      }
+      sarifResults.push({
+        ruleId: ev.ruleId,
+        level,
+        message: { text: `${canonical}: ${title}. ${detail}` },
+        locations: [location],
+        partialFingerprints: {
+          primaryLocationLineHash: fingerprint(ev.ruleId, canonical)
+        },
+        properties: {
+          target: result.target,
+          repo: result.repo,
+          verdict: result.verdict,
+          score: result.score,
+          severity: ev.severity,
+          weight: ev.weight,
+          ...ev.data ? { data: ev.data } : {}
+        }
+      });
+    }
+    if (riskEvidence.length === 0 && (result.verdict === "incomplete" || result.verdict === "not-found" || result.verdict === "error")) {
+      const meta = INFO_RULE_META[result.verdict];
+      const title = meta.title[lang];
+      if (!rulesById.has(meta.id)) {
+        rulesById.set(meta.id, {
+          id: meta.id,
+          name: meta.id,
+          shortDescription: { text: title },
+          helpUri: LURECHECK_INFO_URI,
+          defaultConfiguration: { level: "note" },
+          properties: {
+            tags: ["security", "supply-chain"]
+          }
+        });
+      }
+      const localizedErr = localizeCheckError(result, lang);
+      const missingText = result.verdict === "incomplete" && result.coverage.missing.length > 0 ? `missing: ${result.coverage.missing.join(", ")}` : void 0;
+      const detail = localizedErr ?? missingText ?? title;
+      sarifResults.push({
+        ruleId: meta.id,
+        level: "note",
+        message: { text: `${canonical}: ${sanitizeInlineText(detail, 600)}` },
+        locations: [location],
+        partialFingerprints: {
+          primaryLocationLineHash: fingerprint(meta.id, canonical)
+        },
+        properties: {
+          target: result.target,
+          repo: result.repo,
+          verdict: result.verdict,
+          score: result.score,
+          ...result.failureReason ? { failureReason: result.failureReason } : {}
+        }
+      });
+    }
+  }
+  const worst = worstResult(results);
+  return {
+    $schema: SARIF_SCHEMA,
+    version: SARIF_VERSION,
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "lurecheck",
+            version: opts.version,
+            informationUri: LURECHECK_INFO_URI,
+            rules: [...rulesById.values()]
+          }
+        },
+        results: sarifResults,
+        properties: {
+          worstVerdict: worst?.verdict ?? null,
+          checkedTargets: results.length,
+          verdicts: verdictCounts
+        }
+      }
+    ]
+  };
+}
+
+// src/cli.ts
 var VERSION = "0.1.5";
+var VALID_FORMATS = /* @__PURE__ */ new Set(["text", "json", "sarif"]);
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
+function parseTargetLines(content) {
+  const entries = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    entries.push({ target: trimmed, line: i + 1 });
+  }
+  return entries;
+}
+async function readStdinStream() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 function parseFlags(args) {
   const f = {
     json: false,
+    format: null,
+    formatMissing: false,
+    output: null,
+    outputMissing: false,
+    files: [],
+    fileMissing: false,
+    failOn: null,
+    failOnMissing: false,
     lang: null,
     langError: null,
     noIoc: false,
@@ -804,8 +1012,76 @@ function parseFlags(args) {
       f.positional.push(a);
     } else if (a === "--") {
       restPositional = true;
+    } else if (a === "-") {
+      f.positional.push(a);
     } else if (a === "--json") {
       f.json = true;
+    } else if (a === "--format") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.formatMissing = true;
+      } else {
+        i++;
+        f.format = next;
+        f.formatMissing = false;
+      }
+    } else if (a.startsWith("--format=")) {
+      const raw = a.slice(9);
+      if (!raw.trim()) {
+        f.formatMissing = true;
+      } else {
+        f.format = raw;
+        f.formatMissing = false;
+      }
+    } else if (a === "--output" || a === "-o") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.outputMissing = true;
+      } else {
+        i++;
+        f.output = next;
+        f.outputMissing = false;
+      }
+    } else if (a.startsWith("--output=") || a.startsWith("-o=")) {
+      const raw = a.slice(a.indexOf("=") + 1);
+      if (!raw.trim()) {
+        f.outputMissing = true;
+      } else {
+        f.output = raw;
+        f.outputMissing = false;
+      }
+    } else if (a === "--file") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.fileMissing = true;
+      } else {
+        i++;
+        f.files.push(next);
+      }
+    } else if (a.startsWith("--file=")) {
+      const raw = a.slice(7);
+      if (!raw.trim()) {
+        f.fileMissing = true;
+      } else {
+        f.files.push(raw);
+      }
+    } else if (a === "--fail-on") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.failOnMissing = true;
+      } else {
+        i++;
+        f.failOn = next;
+        f.failOnMissing = false;
+      }
+    } else if (a.startsWith("--fail-on=")) {
+      const raw = a.slice(10);
+      if (!raw.trim()) {
+        f.failOnMissing = true;
+      } else {
+        f.failOn = raw;
+        f.failOnMissing = false;
+      }
     } else if (a === "--no-ioc") {
       f.noIoc = true;
     } else if (a === "--help" || a === "-h") {
@@ -849,7 +1125,7 @@ function parseFlags(args) {
   }
   return f;
 }
-async function cmdCheck(flags) {
+async function cmdCheck(flags, io) {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
@@ -864,22 +1140,108 @@ async function cmdCheck(flags) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
   }
-  if (flags.positional.length === 0) {
+  if (flags.formatMissing) {
+    console.error(cliMissingFlagValueError("check", "--format", lang));
+    return 1;
+  }
+  if (flags.format !== null && !VALID_FORMATS.has(flags.format)) {
+    console.error(cliInvalidFormatError(flags.format, lang));
+    return 1;
+  }
+  if (flags.json && flags.format !== null && flags.format !== "json") {
+    console.error(cliFormatConflictError(flags.format, lang));
+    return 1;
+  }
+  if (flags.failOnMissing) {
+    console.error(cliMissingFlagValueError("check", "--fail-on", lang));
+    return 1;
+  }
+  let failOn = null;
+  if (flags.failOn !== null) {
+    if (!isFailOnLevel(flags.failOn)) {
+      console.error(cliInvalidFailOnError(flags.failOn, lang));
+      return 1;
+    }
+    failOn = flags.failOn;
+  }
+  if (flags.outputMissing) {
+    console.error(cliMissingFlagValueError("check", "--output", lang));
+    return 1;
+  }
+  if (flags.fileMissing) {
+    console.error(cliMissingFlagValueError("check", "--file", lang));
+    return 1;
+  }
+  const targets = [];
+  const seen = /* @__PURE__ */ new Set();
+  const targetOrigins = /* @__PURE__ */ new Map();
+  const addTarget = (raw, origin) => {
+    const t = raw.trim();
+    if (!t || seen.has(t)) return;
+    seen.add(t);
+    targets.push(t);
+    if (origin) targetOrigins.set(t, origin);
+  };
+  let stdinRead = false;
+  let stdinEntries = [];
+  for (const arg of flags.positional) {
+    if (arg === "-") {
+      if (!stdinRead) {
+        stdinRead = true;
+        const content = await (io?.readStdin ? io.readStdin() : readStdinStream());
+        stdinEntries = parseTargetLines(content);
+      }
+      for (const entry of stdinEntries) addTarget(entry.target);
+    } else {
+      addTarget(arg);
+    }
+  }
+  for (const filePath of flags.files) {
+    let content;
+    try {
+      content = readFileSync2(filePath, "utf8");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(cliFileReadError(filePath, msg, lang));
+      return 1;
+    }
+    for (const entry of parseTargetLines(content)) {
+      addTarget(entry.target, { file: filePath, line: entry.line });
+    }
+  }
+  if (targets.length === 0) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
-  if (flags.json || !process.stdout.isTTY) {
-    process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
-`);
+  const results = await mapLimited(targets, 4, (t) => checker.check(t));
+  const format = flags.format !== null ? flags.format : flags.json || !process.stdout.isTTY ? "json" : "text";
+  let rendered;
+  if (format === "sarif") {
+    const sarif = formatSarif(results, { version: VERSION, lang, targetOrigins });
+    rendered = `${JSON.stringify(sarif, null, 2)}
+`;
+  } else if (format === "json") {
+    rendered = `${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
+`;
   } else {
-    const color = !process.env.NO_COLOR;
-    process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
-`);
+    const color = flags.output === null && Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+    rendered = `${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
+`;
   }
-  const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
-  return EXIT_CODES[worst.verdict];
+  if (flags.output !== null) {
+    try {
+      mkdirSync(dirname2(flags.output), { recursive: true });
+      writeFileSync(flags.output, rendered, "utf8");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(cliOutputWriteError(flags.output, msg, lang));
+      return 1;
+    }
+  } else {
+    process.stdout.write(rendered);
+  }
+  return evaluateExitCode(results, failOn);
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
 async function cmdScan(flags) {
@@ -892,8 +1254,14 @@ async function cmdScan(flags) {
     console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
+  const checkOnlyFlags = [];
+  if (flags.format !== null || flags.formatMissing) checkOnlyFlags.push("--format");
+  if (flags.failOn !== null || flags.failOnMissing) checkOnlyFlags.push("--fail-on");
+  if (flags.output !== null || flags.outputMissing) checkOnlyFlags.push("--output");
+  if (flags.files.length > 0 || flags.fileMissing) checkOnlyFlags.push("--file");
+  const unknown = [...flags.unknown, ...checkOnlyFlags];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("scan", unknown, lang));
     return 1;
   }
   let scope = "all";
@@ -965,21 +1333,21 @@ async function cmdUpdateIoc(args) {
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
-async function main(argv) {
+async function main(argv, io) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "check":
-      return cmdCheck(parseFlags(rest));
+      return cmdCheck(parseFlags(rest), io);
     case "scan":
       return cmdScan(parseFlags(rest));
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-3BZ2ECSM.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-H67VVZ7P.mjs");
       await runMcpServer();
       return -1;
     }
@@ -998,7 +1366,7 @@ async function main(argv) {
       return 0;
     }
     default:
-      return cmdCheck(parseFlags(argv));
+      return cmdCheck(parseFlags(argv), io);
   }
 }
 
