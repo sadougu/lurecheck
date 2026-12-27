@@ -754,6 +754,177 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf({ ...spoofed, tree: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
   });
 
+  it("enforces token-bounded README matching and scoped-repo guards for npm and PyPI packages", () => {
+    const acmeOwner = {
+      login: "acme",
+      type: "Organization",
+      createdAt: "2015-01-01T00:00:00Z",
+      followers: 50_000,
+      publicRepos: 200,
+      isVerified: true,
+      blog: "https://acme.example",
+      name: "Acme",
+      bio: null,
+    };
+    const toolkitMeta = {
+      fullName: "acme/agent-toolkit",
+      owner: "acme",
+      ownerType: "Organization",
+      name: "agent-toolkit",
+      stars: 25_000,
+      forks: 3_000,
+    };
+    const widgetMeta = {
+      fullName: "acme/widget",
+      owner: "acme",
+      ownerType: "Organization",
+      name: "widget",
+      stars: 25_000,
+      forks: 3_000,
+    };
+
+    // 1. Unscoped npm package must not match a scoped mention (@acme/claude-code) in the README.
+    const unscopedScopedMention = data(
+      {
+        owner: acmeOwner,
+        readme: "# Acme Agent Toolkit\n\nOfficial CLI is published as `@acme/claude-code`.\n",
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
+        npm: {
+          name: "claude-code",
+          repository: { owner: "acme", repo: "agent-toolkit" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
+      },
+      toolkitMeta,
+    );
+    const unscopedScopedRes = decide(unscopedScopedMention, runRules(unscopedScopedMention, NOW));
+    expect(unscopedScopedRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(unscopedScopedRes.verdict).toBe("review");
+    expect(unscopedScopedRes.scoreBreakdown.appliedTrustOffset).toBe(0);
+
+    // 2. Unscoped npm package matching repo name must fire when README only documents @acme/widget.
+    const scopedOnlyRepo = data(
+      {
+        owner: acmeOwner,
+        readme: "# Acme Scoped Package\n\nInstall the official package with `npm i @acme/widget`.\n",
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
+        npm: {
+          name: "widget",
+          repository: { owner: "acme", repo: "widget" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
+      },
+      widgetMeta,
+    );
+    const scopedOnlyRes = decide(scopedOnlyRepo, runRules(scopedOnlyRepo, NOW));
+    expect(scopedOnlyRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(scopedOnlyRes.verdict).toBe("review");
+    expect(scopedOnlyRes.scoreBreakdown.appliedTrustOffset).toBe(0);
+
+    // Monorepo tree match must also not clear unscoped widget when README only documents @acme/widget.
+    const scopedOnlyMonorepo = data(
+      {
+        owner: acmeOwner,
+        readme: "# Acme Monorepo\n\nInstall `@acme/widget`.\n",
+        tree: { truncated: false, files: [{ path: "packages/widget/package.json", size: 200 }] },
+        npm: {
+          name: "widget",
+          repository: { owner: "acme", repo: "monorepo" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
+      },
+      { ...widgetMeta, fullName: "acme/monorepo", name: "monorepo" },
+    );
+    expect(rulesOf(scopedOnlyMonorepo)).toContain("NPM_REPOSITORY_MISMATCH");
+
+    // 3. Legitimate unscoped packages still pass when repo name matches and README does not indicate scoped-only,
+    //    or when the README explicitly mentions the standalone unscoped name alongside the scoped package.
+    const legitUnscopedByName = {
+      ...scopedOnlyRepo,
+      readme: "# Acme Library\n\nA fast library.\n",
+    };
+    expect(rulesOf(legitUnscopedByName)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(verdictOf(legitUnscopedByName)).toBe("no-lure-signals");
+
+    const legitDualPublish = {
+      ...scopedOnlyRepo,
+      readme: "# Acme Widget\n\nInstall `widget` or `@acme/widget`.\n",
+    };
+    expect(rulesOf(legitDualPublish)).not.toContain("NPM_REPOSITORY_MISMATCH");
+
+    const legitScoped = {
+      ...scopedOnlyRepo,
+      npm: { ...scopedOnlyRepo.npm!, name: "@acme/widget" },
+    };
+    expect(rulesOf(legitScoped)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(verdictOf(legitScoped)).toBe("no-lure-signals");
+
+    // 4. npm README matching rejects substrings inside larger words and escapes regex metacharacters.
+    const npmSubstring = {
+      ...unscopedScopedMention,
+      npm: { ...unscopedScopedMention.npm!, name: "tool" },
+    };
+    expect(rulesOf(npmSubstring)).toContain("NPM_REPOSITORY_MISMATCH");
+
+    const npmRegexMeta = {
+      ...unscopedScopedMention,
+      readme: "# Acme\n\nUses socketXio internally.\n",
+      npm: { ...unscopedScopedMention.npm!, name: "socket.io" },
+    };
+    expect(rulesOf(npmRegexMeta)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(rulesOf({ ...npmRegexMeta, readme: "# Acme\n\nInstall `socket.io`.\n" })).not.toContain(
+      "NPM_REPOSITORY_MISMATCH",
+    );
+
+    // 5. PyPI README matching rejects substrings inside words (Toolkit) and domains, while accepting standalone tokens.
+    const pypiSubstring = data(
+      {
+        owner: acmeOwner,
+        readme:
+          "# Acme Agent Toolkit\n\nOfficial CLI is published as `@acme/claude-code`.\nSee https://github.com/acme/agent-toolkit.\n",
+        tree: { truncated: false, files: [{ path: "package.json", size: 200 }] },
+        pypi: {
+          name: "tool",
+          repository: { owner: "acme", repo: "agent-toolkit" },
+          latest: "1.0.0",
+        },
+      },
+      toolkitMeta,
+    );
+    const pypiSubstringRes = decide(pypiSubstring, runRules(pypiSubstring, NOW));
+    expect(pypiSubstringRes.risk.map((e) => e.ruleId)).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(pypiSubstringRes.verdict).toBe("review");
+    expect(pypiSubstringRes.scoreBreakdown.appliedTrustOffset).toBe(0);
+
+    expect(
+      rulesOf({
+        ...pypiSubstring,
+        pypi: { ...pypiSubstring.pypi!, name: "github" },
+      }),
+    ).toContain("PYPI_REPOSITORY_MISMATCH");
+
+    expect(rulesOf({ ...pypiSubstring, readme: "# Acme\n\nRun with `uvx tool`.\n" })).not.toContain(
+      "PYPI_REPOSITORY_MISMATCH",
+    );
+    expect(rulesOf({ ...pypiSubstring, readme: "# Acme\n\nInstall via `pip install tool`.\n" })).not.toContain(
+      "PYPI_REPOSITORY_MISMATCH",
+    );
+
+    // PyPI names with dots must not treat "." as a regex wildcard.
+    const pypiDotMeta = {
+      ...pypiSubstring,
+      readme: "# Acme\n\nUses zopeXinterface internally.\n",
+      pypi: { ...pypiSubstring.pypi!, name: "zope.interface" },
+    };
+    expect(rulesOf(pypiDotMeta)).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(rulesOf({ ...pypiDotMeta, readme: "# Acme\n\nInstall `pip install zope.interface`.\n" })).not.toContain(
+      "PYPI_REPOSITORY_MISMATCH",
+    );
+  });
+
   it("does not turn established binary apps with .bat build scripts and AV FAQs into critical lures (koboldcpp case)", () => {
     const established = {
       login: "LostRuins",

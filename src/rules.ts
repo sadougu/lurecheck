@@ -628,6 +628,23 @@ const PACKAGE_ROOT_DIRS = new Set([
   "src",
 ]);
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+
+function readmeHasToken(readmeL: string, token: string, rejectScopedPrefix = false): boolean {
+  if (!token) return false;
+  const prefix = rejectScopedPrefix ? "(?<![a-z0-9_.-]|@[a-z0-9._-]+\\/)" : "(?<![a-z0-9_.-])";
+  return new RegExp(`${prefix}${escapeRegExp(token)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(readmeL);
+}
+
+function readmeHasScopedVariant(readmeL: string, unscoped: string): boolean {
+  if (!unscoped) return false;
+  return new RegExp(`(?<![a-z0-9_.-])@[a-z0-9._-]+\\/${escapeRegExp(unscoped)}(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(
+    readmeL,
+  );
+}
+
 const npmRepositoryMismatch: Rule = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
@@ -642,10 +659,16 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   const readmeL = ctx.data.readme.toLowerCase();
   const scopeMatchesOwner = scope === null || scope === owner;
 
-  const matchesName = scopeMatchesOwner && repoName === unscoped;
-  const matchesReadme = readmeL.includes(pkg);
+  const matchesReadme = readmeHasToken(readmeL, pkg, scope === null);
+  const readmeIndicatesScopedOnly =
+    scope === null &&
+    !matchesReadme &&
+    (readmeHasScopedVariant(readmeL, unscoped) || readmeHasToken(readmeL, `@${owner}/${repoName}`));
+  const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
+
+  const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
   const matchesTree =
-    scopeMatchesOwner &&
+    allowRepoOrTreeMatch &&
     unscoped.length >= 2 &&
     !GENERIC_TREE_NAMES.has(unscoped) &&
     ctx.data.tree.files.some((f) => {
@@ -697,7 +720,7 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
-  const matchesReadme = readmeL.includes(pkgNorm) || readmeL.includes(pkgUnder) || readmeL.includes(pkgRaw);
+  const matchesReadme = [...new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
   const matchesTree =
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
