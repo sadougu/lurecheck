@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-ONRHUIZA.mjs";
+} from "./chunk-PDDNSSPH.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -26,7 +26,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-P6OORUFL.mjs";
+} from "./chunk-PCLQ4SNO.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -886,7 +886,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.6";
+var VERSION = "0.1.8";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = {
@@ -1077,11 +1077,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-PFX7J4VJ.mjs");
+      const { runHook } = await import("./hook-TZ7LMNUU.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-XAW6JW3F.mjs");
+      const { runMcpServer } = await import("./mcp-7BD423ZZ.mjs");
       await runMcpServer();
       return -1;
     }
