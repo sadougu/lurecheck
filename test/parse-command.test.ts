@@ -478,3 +478,59 @@ describe("extractTargets (PyPI commands)", () => {
     expect(fmt("pip install pytest mypy", false)).toEqual(["pypi:pytest", "pypi:mypy"]);
   });
 });
+
+const ENV_SPLIT_STRING_CASES: [string, string[]][] = [
+  ['env -S "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env --split-string "git clone https://github.com/example-owner/example-lure"', ["gh:example-owner/example-lure"]],
+  ['env --split-string="npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S"npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -iS "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -vS "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -iS"npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S "npx -y" example-lure-pkg', ["npm:example-lure-pkg"]],
+  ['env -S "FOO=bar npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S "-i -u HOME FOO=1 npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -u HOME -C /tmp -S "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env --unset HOME --chdir=/tmp --split-string="npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ["env -S 'npx\\_-y\\_example-lure-pkg'", ["npm:example-lure-pkg"]],
+  ['env -S "env -S \\"npx -y example-lure-pkg\\""', ["npm:example-lure-pkg"]],
+  ["env -S \"bash -c 'git clone https://github.com/example-owner/example-lure'\"", ["gh:example-owner/example-lure"]],
+  ["env -i -u HOME -C /tmp npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ["env -uS npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ["env -- npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ['env -- -S "npx -y example-lure-pkg"', []],
+];
+
+describe("extractTargets (env -S and --split-string)", () => {
+  it.each(ENV_SPLIT_STRING_CASES)("shell command: %s", (cmd, expected) => {
+    const res = extractTargetsDetailed(cmd, { skipCommon: true });
+    expect(
+      res.targets.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`)),
+    ).toEqual(expected);
+  });
+
+  it("extracts targets from argv arrays using env -S and --split-string", () => {
+    const argvCases: [string[], string[]][] = [
+      [["env", "-S", "npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [
+        ["env", "--split-string", "git clone https://github.com/example-owner/example-lure"],
+        ["gh:example-owner/example-lure"],
+      ],
+      [["env", "--split-string=npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-iS", "npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-S", "npx -y", "example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-S", 'env -S "npx -y example-lure-pkg"'], ["npm:example-lure-pkg"]],
+    ];
+    for (const [argv, expected] of argvCases) {
+      const res = extractTargetsFromArgvDetailed(argv, { skipCommon: true });
+      expect(
+        res.targets.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`)),
+      ).toEqual(expected);
+    }
+  });
+
+  it("enforces recursion depth bounds on deeply nested env -S commands", () => {
+    const nested = 'env -S "env -S \\"env -S \'env -S npx\\\\_-y\\\\_example-lure-pkg\'\\""';
+    expect(fmt(nested)).toEqual([]);
+  });
+});
