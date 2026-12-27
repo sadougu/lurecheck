@@ -2,7 +2,7 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-ONYRU76I.mjs";
+} from "./chunk-47SHTHWF.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
