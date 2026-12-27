@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -802,6 +802,61 @@ describe("Http disk cache", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "restricts cache directories and cache files to owner-only permissions",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "lurecheck-perms-"));
+      const prevUmask = process.umask(0o022);
+      try {
+        const transport: Transport = async (): Promise<HttpResponse> => ({
+          status: 200,
+          headers: {},
+          body: '{"private":true}',
+        });
+
+        // Fresh cache directory creation under permissive umask 0022.
+        const cacheDir = join(root, "lurecheck");
+        const http = new Http({ transport, cacheDir });
+        await http.get(
+          "https://api.github.com/repos/org/priv",
+          { Accept: "application/json", Authorization: "Bearer tok" },
+          60_000,
+        );
+
+        const httpDir = join(cacheDir, "http");
+        expect(statSync(cacheDir).mode & 0o777).toBe(0o700);
+        expect(statSync(httpDir).mode & 0o777).toBe(0o700);
+        expect(statSync(httpDir).mode & 0o077).toBe(0);
+
+        const files = readdirSync(httpDir);
+        const authedFile = files.find((f) => f.endsWith("_a.json"));
+        expect(authedFile).toBeDefined();
+        const authedMode = statSync(join(httpDir, authedFile!)).mode;
+        expect(authedMode & 0o777).toBe(0o600);
+        expect(authedMode & 0o077).toBe(0);
+
+        // Pre-existing 0755 cache directories are hardened in place.
+        const existingCacheDir = join(root, "existing", "lurecheck");
+        const existingHttpDir = join(existingCacheDir, "http");
+        mkdirSync(existingHttpDir, { recursive: true });
+        chmodSync(existingCacheDir, 0o755);
+        chmodSync(existingHttpDir, 0o755);
+
+        const httpExisting = new Http({ transport, cacheDir: existingCacheDir });
+        await httpExisting.get(
+          "https://api.github.com/repos/org/priv2",
+          { Accept: "application/json", Authorization: "Bearer tok" },
+          60_000,
+        );
+        expect(statSync(existingCacheDir).mode & 0o777).toBe(0o700);
+        expect(statSync(existingHttpDir).mode & 0o777).toBe(0o700);
+      } finally {
+        process.umask(prevUmask);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("enforces bounded stale-if-error fallback and keeps ttlMs=0 strict (update-ioc)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-stale-http-"));
     try {
@@ -1144,7 +1199,10 @@ describe("concurrent stage overlap in Checker.check and collectRepo", () => {
     const pending = checker.check("npm:github-mcp-server", { signal: ac.signal });
     setTimeout(() => ac.abort(), 15);
     const res = await pending;
-    expect(res.verdict).toBe("error");
+    expect(res.verdict).toBe("incomplete");
+    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.missing).toEqual(["npm"]);
+    expect(res.coverage.reason).toBe("fetch-errors");
     expect(abortedUrls).toHaveLength(1);
     expect(abortedUrls[0]).toContain("registry.npmjs.org");
   });
