@@ -3,6 +3,7 @@ import {
   deriveScoreBreakdown,
   formatCollectorName,
   githubRefFromString,
+  githubRefsFromString,
   githubShortRefFromString,
   localizeCheckError,
   normalizePypiName,
@@ -11,7 +12,7 @@ import {
   refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-JTSVLIJE.mjs";
 
 // src/parse-command.ts
 var COMMON_NPM = /* @__PURE__ */ new Set([
@@ -256,6 +257,13 @@ var CURL_DATA_FLAGS = words(
   "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out"
 );
 var CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+var WGET_SHORT_VALUE = words("a A B D e i I l o O P Q R t T U w W X");
+var ARIA2C_SHORT_VALUE = words("d i j k l m M o O s t T u U x");
+var STDIN_URL_FLAGS = {
+  curl: { long: "--config", short: "K", shortValues: CURL_SHORT_VALUE },
+  wget: { long: "--input-file", short: "i", shortValues: WGET_SHORT_VALUE },
+  aria2c: { long: "--input-file", short: "i", shortValues: ARIA2C_SHORT_VALUE }
+};
 var WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
 var PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
 var DATA_FLAGS = {
@@ -614,10 +622,56 @@ function dataFlagValue(verb, arg) {
   }
   return null;
 }
-function pushGithubUrls(verb, args, out) {
+function isStdinPath(val) {
+  return val === "-" || val === "/dev/stdin";
+}
+function readsUrlsFromStdin(verb, args) {
+  const spec = STDIN_URL_FLAGS[verb];
+  if (!spec) return false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (a === "--") break;
+    if (a === "<<<") {
+      i++;
+      continue;
+    }
+    if (a === spec.long) {
+      if (isStdinPath(args[i + 1])) return true;
+      i++;
+      continue;
+    }
+    if (a.startsWith(`${spec.long}=`)) {
+      if (isStdinPath(a.slice(spec.long.length + 1))) return true;
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    if (a.startsWith("-") && !a.startsWith("--") && a.length >= 2) {
+      const at = [...a].findIndex((c, idx) => idx > 0 && spec.shortValues.has(c));
+      if (at > 0 && a[at] === spec.short) {
+        const inline = a.slice(at + 1);
+        if (inline ? isStdinPath(inline) : isStdinPath(args[i + 1])) return true;
+        if (!inline) i++;
+      }
+    }
+  }
+  return false;
+}
+function pushGithubUrls(verb, args, out) {
+  const stdinUrls = readsUrlsFromStdin(verb, args);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "<<<") {
+      const payload = args[++i];
+      if (payload && (!DATA_FLAGS[verb] || stdinUrls)) {
+        for (const ref2 of githubRefsFromString(payload)) {
+          out.push({ kind: "github", ref: ref2, raw: `${ref2.owner}/${ref2.repo}` });
+        }
+      }
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
     if (data === "next") i++;
     if (data) continue;
     const ref = githubRefFromString(a);

@@ -1,5 +1,6 @@
 import {
   githubRefFromString,
+  githubRefsFromString,
   githubShortRefFromString,
   normalizePypiName,
   PYPI_NAME_RE,
@@ -280,6 +281,13 @@ const CURL_DATA_FLAGS = words(
 );
 /** Every short curl option that takes a value; the first one in a cluster (`-sSLd`, `-ofile`) claims the rest. */
 const CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+const WGET_SHORT_VALUE = words("a A B D e i I l o O P Q R t T U w W X");
+const ARIA2C_SHORT_VALUE = words("d i j k l m M o O s t T u U x");
+const STDIN_URL_FLAGS: Record<string, { long: string; short: string; shortValues: Set<string> }> = {
+  curl: { long: "--config", short: "K", shortValues: CURL_SHORT_VALUE },
+  wget: { long: "--input-file", short: "i", shortValues: WGET_SHORT_VALUE },
+  aria2c: { long: "--input-file", short: "i", shortValues: ARIA2C_SHORT_VALUE },
+};
 const WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
 const PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
 const DATA_FLAGS: Record<string, Set<string>> = {
@@ -701,11 +709,60 @@ function dataFlagValue(verb: string, arg: string): "next" | "inline" | null {
   return null;
 }
 
-/** Any GitHub URL handed to an install/download command, except inside request data. */
-function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+function isStdinPath(val: string | undefined): boolean {
+  return val === "-" || val === "/dev/stdin";
+}
+
+/** Whether `args` tells `curl`, `wget`, or `aria2c` to read URLs or config from stdin. */
+function readsUrlsFromStdin(verb: string, args: string[]): boolean {
+  const spec = STDIN_URL_FLAGS[verb];
+  if (!spec) return false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (a === "--") break;
+    if (a === "<<<") {
+      i++;
+      continue;
+    }
+    if (a === spec.long) {
+      if (isStdinPath(args[i + 1])) return true;
+      i++;
+      continue;
+    }
+    if (a.startsWith(`${spec.long}=`)) {
+      if (isStdinPath(a.slice(spec.long.length + 1))) return true;
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    if (a.startsWith("-") && !a.startsWith("--") && a.length >= 2) {
+      const at = [...a].findIndex((c, idx) => idx > 0 && spec.shortValues.has(c));
+      if (at > 0 && a[at] === spec.short) {
+        const inline = a.slice(at + 1);
+        if (inline ? isStdinPath(inline) : isStdinPath(args[i + 1])) return true;
+        if (!inline) i++;
+      }
+    }
+  }
+  return false;
+}
+
+/** Any GitHub URL handed to an install/download command, except inside request data. */
+function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+  const stdinUrls = readsUrlsFromStdin(verb, args);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "<<<") {
+      const payload = args[++i];
+      if (payload && (!DATA_FLAGS[verb] || stdinUrls)) {
+        for (const ref of githubRefsFromString(payload)) {
+          out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+        }
+      }
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
     if (data === "next") i++;
     if (data) continue;
     const ref = githubRefFromString(a);
