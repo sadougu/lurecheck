@@ -459,22 +459,8 @@ function extractUvTool(args, out, opts) {
   if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
 }
 function extractPipInstall(args, out, opts) {
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (afterDoubleDash) {
-      pypiTarget(a, out, opts);
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
+    pypiTarget(a, out, opts);
   }
 }
 function extractPipx(subcmd, args, out, opts) {
@@ -548,13 +534,13 @@ function stripWrappers(tokens) {
   }
   return tokens.slice(i);
 }
-function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   const out = [];
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (afterDoubleDash) {
-      out.push(a);
+      out.push({ value: a, index: i });
       continue;
     }
     if (a === "--") {
@@ -565,21 +551,16 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
       i++;
       continue;
     }
-    if (!a.startsWith("-")) out.push(a);
+    if (!a.startsWith("-")) out.push({ value: a, index: i });
   }
   return out;
 }
+function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  return scanPositionals(args, valueFlags).map((p) => p.value);
+}
 function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (a === "<<<" || valueFlags.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) return { value: a, index: i };
-  }
-  return null;
+  const first = scanPositionals(args, valueFlags)[0];
+  return first?.value ? first : null;
 }
 function mayFetch(verb, args) {
   if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
