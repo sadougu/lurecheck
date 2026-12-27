@@ -661,7 +661,8 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
       skipRegistry: true,
     });
     const err = await failChecker.check("pypi:demo");
-    expect(err.verdict).toBe("error");
+    expect(err.verdict).toBe("incomplete");
+    expect(err.coverage.reason).toBe("fetch-errors");
     expect(err.pypiPackage).toBe("demo");
     expect(err.failureReason).toBe("network");
     expect(err.error).toContain("PyPI");

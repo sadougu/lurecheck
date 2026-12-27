@@ -3137,12 +3137,12 @@ var Checker = class {
           ...base,
           repo: null,
           pypiPackage: target.name,
-          verdict: "error",
+          verdict: "incomplete",
           failureReason: reason,
           coverage: {
             complete: false,
             missing: ["pypi"],
-            reason,
+            reason: "fetch-errors",
             failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
           },
           error: errLoc.en,
