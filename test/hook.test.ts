@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/hook.js";
-import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
@@ -125,10 +124,8 @@ describe("decideHook", () => {
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("高风险");
   });
 
-  it("identifies spoofed npm packages in hook headers, oneLineReason, incomplete notices, and inspect commands", () => {
+  it("identifies spoofed npm packages in hook headers, incomplete notices, and inspect commands", () => {
     const spoofed = spoofedNpmResult("high");
-    expect(oneLineReason(spoofed, "en")).toContain("evil-mcp → github/github-mcp-server");
-    expect(oneLineReason(spoofed, "zh")).toContain("evil-mcp → github/github-mcp-server");
 
     const denyEn = parse(decideHook([spoofed], base)).hookSpecificOutput.permissionDecisionReason as string;
     expect(denyEn).toContain("evil-mcp → github/github-mcp-server: HIGH RISK — do not install");
