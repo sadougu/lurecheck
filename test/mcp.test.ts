@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -101,53 +101,87 @@ describe("registries", () => {
     expect(await lookupNpm(http, "missing-pkg")).toBeNull();
   });
 
-  it("fetches /latest first for unscoped npm packages and skips the full packument on 200", async () => {
-    const urls: string[] = [];
-    const transport: Transport = async (url): Promise<HttpResponse> => {
-      urls.push(url);
-      if (url === "https://registry.npmjs.org/fast-pkg/latest") {
-        return {
-          status: 200,
-          headers: {},
-          body: JSON.stringify({
-            version: "2.3.4",
-            repository: { url: "https://github.com/acme/fast-pkg.git" },
-            dist: { attestations: { url: "https://registry.npmjs.org/-/npm/v1/attestations/fast-pkg@2.3.4" } },
-          }),
-        };
-      }
-      if (url === "https://registry.npmjs.org/homepage-pkg/latest") {
-        return {
-          status: 200,
-          headers: {},
-          body: JSON.stringify({
-            version: "0.1.0",
-            homepage: "https://github.com/acme/homepage-pkg#readme",
-          }),
-        };
-      }
-      return { status: 500, headers: {}, body: "{}" };
-    };
-    const http = new Http({ transport, cacheDir: null });
-    expect(await lookupNpm(http, "fast-pkg")).toEqual({
-      name: "fast-pkg",
-      repository: { owner: "acme", repo: "fast-pkg" },
-      hasProvenance: true,
-      latest: "2.3.4",
-    });
-    expect(await lookupNpm(http, "homepage-pkg")).toEqual({
-      name: "homepage-pkg",
-      repository: { owner: "acme", repo: "homepage-pkg" },
-      hasProvenance: false,
-      latest: "0.1.0",
-    });
-    expect(urls).toEqual([
-      "https://registry.npmjs.org/fast-pkg/latest",
-      "https://registry.npmjs.org/homepage-pkg/latest",
-    ]);
+  it("fetches /latest first for both unscoped and scoped npm packages and caches only that small response", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-npm-latest-"));
+    try {
+      const urls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        urls.push(url);
+        if (url === "https://registry.npmjs.org/fast-pkg/latest") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              version: "2.3.4",
+              repository: { url: "https://github.com/acme/fast-pkg.git" },
+              dist: { attestations: { url: "https://registry.npmjs.org/-/npm/v1/attestations/fast-pkg@2.3.4" } },
+            }),
+          };
+        }
+        if (url === "https://registry.npmjs.org/@acme/scoped-fast/latest") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              version: "3.1.0",
+              repository: { url: "https://github.com/acme/scoped-fast.git" },
+              dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
+            }),
+          };
+        }
+        if (url === "https://registry.npmjs.org/homepage-pkg/latest") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              version: "0.1.0",
+              homepage: "https://github.com/acme/homepage-pkg#readme",
+            }),
+          };
+        }
+        return { status: 500, headers: {}, body: "{}" };
+      };
+      const http = new Http({ transport, cacheDir: dir });
+      expect(await lookupNpm(http, "fast-pkg")).toEqual({
+        name: "fast-pkg",
+        repository: { owner: "acme", repo: "fast-pkg" },
+        hasProvenance: true,
+        latest: "2.3.4",
+      });
+      expect(await lookupNpm(http, "@acme/scoped-fast")).toEqual({
+        name: "@acme/scoped-fast",
+        repository: { owner: "acme", repo: "scoped-fast" },
+        hasProvenance: true,
+        latest: "3.1.0",
+      });
+      expect(await lookupNpm(http, "homepage-pkg")).toEqual({
+        name: "homepage-pkg",
+        repository: { owner: "acme", repo: "homepage-pkg" },
+        hasProvenance: false,
+        latest: "0.1.0",
+      });
+      expect(urls).toEqual([
+        "https://registry.npmjs.org/fast-pkg/latest",
+        "https://registry.npmjs.org/@acme/scoped-fast/latest",
+        "https://registry.npmjs.org/homepage-pkg/latest",
+      ]);
+
+      const cachedFiles = readdirSync(join(dir, "http"));
+      expect(cachedFiles).toHaveLength(3);
+      const cachedUrls = cachedFiles.map(
+        (f) => (JSON.parse(readFileSync(join(dir, "http", f), "utf8")) as { url: string }).url,
+      );
+      expect(cachedUrls.sort()).toEqual([
+        "https://registry.npmjs.org/@acme/scoped-fast/latest",
+        "https://registry.npmjs.org/fast-pkg/latest",
+        "https://registry.npmjs.org/homepage-pkg/latest",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  it("falls back to the full npm packument on 404/405 and skips /latest for scoped packages", async () => {
+  it("falls back to the full npm packument on 404, 405, and 5xx from /latest for unscoped and scoped packages", async () => {
     const urls: string[] = [];
     const transport: Transport = async (url): Promise<HttpResponse> => {
       urls.push(url);
@@ -183,6 +217,26 @@ describe("registries", () => {
           }),
         };
       }
+      if (url === "https://registry.npmjs.org/server-err-latest/latest") {
+        return { status: 503, headers: {}, body: '{"error":"Service unavailable"}' };
+      }
+      if (url === "https://registry.npmjs.org/server-err-latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            "dist-tags": { latest: "4.0.0" },
+            versions: {
+              "4.0.0": {
+                repository: { url: "https://github.com/acme/server-err-latest" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/@acme/scoped/latest") {
+        return { status: 405, headers: {}, body: '{"error":"Method not allowed"}' };
+      }
       if (url === "https://registry.npmjs.org/@acme%2Fscoped") {
         return {
           status: 200,
@@ -213,6 +267,12 @@ describe("registries", () => {
       hasProvenance: true,
       latest: "1.2.0",
     });
+    expect(await lookupNpm(http, "server-err-latest")).toEqual({
+      name: "server-err-latest",
+      repository: { owner: "acme", repo: "server-err-latest" },
+      hasProvenance: false,
+      latest: "4.0.0",
+    });
     expect(await lookupNpm(http, "@acme/scoped")).toEqual({
       name: "@acme/scoped",
       repository: { owner: "acme", repo: "scoped" },
@@ -224,7 +284,80 @@ describe("registries", () => {
       "https://registry.npmjs.org/no-latest",
       "https://registry.npmjs.org/method-not-allowed/latest",
       "https://registry.npmjs.org/method-not-allowed",
+      "https://registry.npmjs.org/server-err-latest/latest",
+      "https://registry.npmjs.org/server-err-latest",
+      "https://registry.npmjs.org/@acme/scoped/latest",
       "https://registry.npmjs.org/@acme%2Fscoped",
+    ]);
+  });
+
+  it("preserves non-GitHub repository URL and host in lookupNpm without fetching the packument", async () => {
+    const urls: string[] = [];
+    const packages: Record<string, Record<string, unknown>> = {
+      "gitlab-https": {
+        version: "1.2.3",
+        repository: { type: "git", url: "git+https://gitlab.com/acme/tool.git" },
+        dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
+      },
+      "gitlab-shorthand": {
+        version: "0.4.0",
+        repository: "gitlab:acme/shorthand-tool",
+      },
+      "bitbucket-ssh": {
+        version: "2.0.0",
+        repository: "git@bitbucket.org:acme/bb-tool.git",
+      },
+      "codeberg-bugs": {
+        version: "0.9.1",
+        bugs: { url: "https://codeberg.org/acme/cb-tool/issues" },
+      },
+    };
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      urls.push(url);
+      const m = url.match(/registry\.npmjs\.org\/([^/]+)\/latest$/);
+      const pkg = m?.[1] ? packages[m[1]] : undefined;
+      if (pkg) return { status: 200, headers: {}, body: JSON.stringify(pkg) };
+      return { status: 500, headers: {}, body: "{}" };
+    };
+    const http = new Http({ transport, cacheDir: null });
+
+    expect(await lookupNpm(http, "gitlab-https")).toEqual({
+      name: "gitlab-https",
+      repository: null,
+      repositoryUrl: "git+https://gitlab.com/acme/tool.git",
+      repositoryHost: "gitlab.com",
+      hasProvenance: true,
+      latest: "1.2.3",
+    });
+    expect(await lookupNpm(http, "gitlab-shorthand")).toEqual({
+      name: "gitlab-shorthand",
+      repository: null,
+      repositoryUrl: "gitlab:acme/shorthand-tool",
+      repositoryHost: "gitlab.com",
+      hasProvenance: false,
+      latest: "0.4.0",
+    });
+    expect(await lookupNpm(http, "bitbucket-ssh")).toEqual({
+      name: "bitbucket-ssh",
+      repository: null,
+      repositoryUrl: "git@bitbucket.org:acme/bb-tool.git",
+      repositoryHost: "bitbucket.org",
+      hasProvenance: false,
+      latest: "2.0.0",
+    });
+    expect(await lookupNpm(http, "codeberg-bugs")).toEqual({
+      name: "codeberg-bugs",
+      repository: null,
+      repositoryUrl: "https://codeberg.org/acme/cb-tool/issues",
+      repositoryHost: "codeberg.org",
+      hasProvenance: false,
+      latest: "0.9.1",
+    });
+    expect(urls).toEqual([
+      "https://registry.npmjs.org/gitlab-https/latest",
+      "https://registry.npmjs.org/gitlab-shorthand/latest",
+      "https://registry.npmjs.org/bitbucket-ssh/latest",
+      "https://registry.npmjs.org/codeberg-bugs/latest",
     ]);
   });
 
