@@ -1,10 +1,11 @@
 import {
   detectLang,
   extractTargets,
-  extractTargetsFromArgv,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-BNFOSAZN.mjs";
+} from "./chunk-XNKSSKMG.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -25,7 +26,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-4YQ6GIW3.mjs";
+} from "./chunk-Z2YLPPNM.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -451,6 +452,21 @@ function dedupeTargetList(targets) {
   }
   return out;
 }
+function dedupeUncheckedTargets(unchecked, checked) {
+  const seen = /* @__PURE__ */ new Set();
+  for (const t of checked) {
+    seen.add(targetKey(sanitizeTarget(t)));
+  }
+  const out = [];
+  for (const t of unchecked) {
+    const clean = sanitizeTarget(t);
+    const key = targetKey(clean);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
 function pickSafeServerSpec(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw;
@@ -471,8 +487,6 @@ function pickSafeServerSpec(raw) {
   return spec.command || spec.url ? spec : null;
 }
 var UNSUPPORTED_LAUNCHERS = {
-  uv: /^--with\b/,
-  // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/
@@ -487,9 +501,12 @@ function usesUnsupportedLauncher(argv) {
 }
 function extractTargetsFromServerSpec(spec) {
   const found = [];
+  const unchecked = [];
   if (spec.command) {
     const argv = [spec.command, ...spec.args ?? []];
-    found.push(...extractTargetsFromArgv(argv, { skipCommon: false, limit: 10 }));
+    const detailed = extractTargetsFromArgvDetailed(argv, { skipCommon: false, limit: 10 });
+    found.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
   }
   if (spec.url) {
     const ref = githubRefFromString(spec.url);
@@ -498,11 +515,19 @@ function extractTargetsFromServerSpec(spec) {
     }
   }
   const unique = dedupeTargetList(found);
-  if (unique.length > 0) return { targets: unique };
-  if (spec.command && usesUnsupportedLauncher([spec.command, ...spec.args ?? []])) {
-    return { targets: [], skipReason: "unsupported-source" };
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  if (unique.length > 0) {
+    return { targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
   }
-  return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
+  if (spec.command && usesUnsupportedLauncher([spec.command, ...spec.args ?? []])) {
+    return { targets: [], truncated: false, uncheckedTargets: [], skipReason: "unsupported-source" };
+  }
+  return {
+    targets: [],
+    truncated: false,
+    uncheckedTargets: [],
+    skipReason: spec.url && !spec.command ? "non-github-url" : "local-only"
+  };
 }
 function collectServerMap(map, source, out, namePrefix = "") {
   if (!map || typeof map !== "object" || Array.isArray(map)) return;
@@ -513,8 +538,15 @@ function collectServerMap(map, source, out, namePrefix = "") {
       out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
     }
-    const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    out.push({ source, kind: "mcp-server", name: fullName, targets, ...skipReason ? { skipReason } : {} });
+    const { targets, truncated, uncheckedTargets, skipReason } = extractTargetsFromServerSpec(spec);
+    out.push({
+      source,
+      kind: "mcp-server",
+      name: fullName,
+      targets,
+      ...truncated ? { truncated, uncheckedTargets } : {},
+      ...skipReason ? { skipReason } : {}
+    });
   }
 }
 function parseMcpConfig(parsed, source) {
@@ -571,6 +603,7 @@ var FRONTMATTER_PROVENANCE_KEYS = /* @__PURE__ */ new Set([
 ]);
 function extractTargetsFromFrontmatter(frontmatter) {
   const targets = [];
+  const unchecked = [];
   let name;
   for (const rawLine of frontmatter.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -586,7 +619,9 @@ function extractTargetsFromFrontmatter(frontmatter) {
     }
     if (!FRONTMATTER_PROVENANCE_KEYS.has(key)) continue;
     if (key === "install") {
-      targets.push(...extractTargets(val, { skipCommon: true, limit: 10 }));
+      const detailed = extractTargetsDetailed(val, { skipCommon: true, limit: 10 });
+      targets.push(...detailed.targets);
+      unchecked.push(...detailed.uncheckedTargets);
       continue;
     }
     const ref = githubRefFromString(val);
@@ -604,10 +639,53 @@ function extractTargetsFromFrontmatter(frontmatter) {
       if (t?.kind === "github") targets.push(t);
     }
   }
-  return { name, targets: dedupeTargetList(targets) };
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
+}
+var ALLOWED_FENCE_LANGS = /* @__PURE__ */ new Set(["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"]);
+var OPEN_FENCE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+var CLOSE_FENCE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+function extractFencedCodeBlocks(body) {
+  const blocks = [];
+  let openChar = null;
+  let openLen = 0;
+  let openLang = "";
+  let currentLines = [];
+  for (const line of body.split(/\r?\n/)) {
+    if (openChar === null) {
+      const m = OPEN_FENCE_RE.exec(line);
+      if (!m) continue;
+      const fence = m[1];
+      const char = fence[0];
+      const info = m[2] ?? "";
+      if (char === "`" && info.includes("`")) continue;
+      const firstToken = info.trim().split(/\s+/)[0] ?? "";
+      openChar = char;
+      openLen = fence.length;
+      openLang = firstToken.toLowerCase();
+      currentLines = [];
+      continue;
+    }
+    const closeMatch = CLOSE_FENCE_RE.exec(line);
+    if (closeMatch && closeMatch[1][0] === openChar && closeMatch[1].length >= openLen) {
+      blocks.push({ lang: openLang, content: currentLines.join("\n") });
+      openChar = null;
+      openLen = 0;
+      openLang = "";
+      currentLines = [];
+      continue;
+    }
+    currentLines.push(line);
+  }
+  if (openChar !== null) {
+    blocks.push({ lang: openLang, content: currentLines.join("\n") });
+  }
+  return blocks;
 }
 function parseSkillMarkdown(content) {
   const targets = [];
+  const unchecked = [];
   let name;
   let body = content;
   const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
@@ -615,28 +693,32 @@ function parseSkillMarkdown(content) {
     const fm = extractTargetsFromFrontmatter(fmMatch[1]);
     name = fm.name;
     targets.push(...fm.targets);
+    unchecked.push(...fm.uncheckedTargets);
     body = content.slice(fmMatch[0].length);
   }
-  const fenceRe = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
-  for (const m of body.matchAll(fenceRe)) {
-    const lang = (m[1] ?? "").trim().toLowerCase();
-    if (lang && !["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"].includes(lang)) {
+  for (const { lang, content: block } of extractFencedCodeBlocks(body)) {
+    if (lang && !ALLOWED_FENCE_LANGS.has(lang)) {
       continue;
     }
-    const block = m[2] ?? "";
     const normalized = block.split(/\r?\n/).map((l) => l.replace(/^\s*\$\s+/, "")).join("\n");
-    targets.push(...extractTargets(normalized, { skipCommon: true, limit: 10 }));
+    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, limit: 10 });
+    targets.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
   }
-  return { name, targets: dedupeTargetList(targets) };
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 function parseSkillSource(source) {
   const targets = [];
+  const unchecked = [];
   let skillName;
   if (source.kind === "skill-file") {
     const md = readFileSync(source.path, "utf8");
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
+    unchecked.push(...parsed.uncheckedTargets);
     const gitCfg = join(dirname(source.path), ".git", "config");
     if (existsSync(gitCfg)) {
       try {
@@ -658,14 +740,24 @@ function parseSkillSource(source) {
       const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
+      unchecked.push(...parsed.uncheckedTargets);
     }
   }
   skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   if (unique.length === 0) {
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
   }
-  return [{ source, kind: "skill", name: skillName, targets: unique }];
+  return [
+    {
+      source,
+      kind: "skill",
+      name: skillName,
+      targets: unique,
+      ...uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}
+    }
+  ];
 }
 function readFailure(err) {
   if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
@@ -683,6 +775,7 @@ async function scanLocalConfigs(checker, opts = {}) {
   const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
   const itemsBySource = /* @__PURE__ */ new Map();
   const uniqueTargets = /* @__PURE__ */ new Map();
+  const rawUnchecked = [];
   const unreadable = [];
   for (const src of sources) {
     let items;
@@ -700,8 +793,13 @@ async function scanLocalConfigs(checker, opts = {}) {
         const key = targetKey(t);
         if (!uniqueTargets.has(key)) uniqueTargets.set(key, t);
       }
+      if (item.uncheckedTargets && item.uncheckedTargets.length > 0) {
+        rawUnchecked.push(...item.uncheckedTargets);
+      }
     }
   }
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const truncated = uncheckedTargets.length > 0;
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
   const checkedList = await mapLimited(targetEntries, concurrency, async ([key, target]) => {
@@ -773,13 +871,17 @@ async function scanLocalConfigs(checker, opts = {}) {
       targets: allResults.length,
       uniqueTargets: uniqueTargets.size,
       skipped: allSkipped.length,
+      truncated,
+      uncheckedTargets: uncheckedTargets.length,
       verdicts: verdictCounts,
       worstVerdict
     },
     sources: sourceReports,
     results: allResults,
     skipped: allSkipped,
-    unreadable
+    unreadable,
+    truncated,
+    uncheckedTargets
   };
 }
 
@@ -927,7 +1029,7 @@ async function cmdScan(flags) {
 `);
   }
   const code = report.summary.worstVerdict ? EXIT_CODES[report.summary.worstVerdict] : 0;
-  return code === 0 && report.unreadable.length > 0 ? EXIT_CODES.incomplete : code;
+  return code === 0 && (report.unreadable.length > 0 || report.truncated) ? EXIT_CODES.incomplete : code;
 }
 function cmdParse(args) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -975,11 +1077,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-5ZTFXPEA.mjs");
+      const { runHook } = await import("./hook-M22GL45U.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-KZBS4OXQ.mjs");
+      const { runMcpServer } = await import("./mcp-LQF6LKLL.mjs");
       await runMcpServer();
       return -1;
     }
