@@ -32,6 +32,10 @@ Running `npm install` or `npm ci` inside a git checkout automatically configures
 
 This catches lint, formatting, and TypeScript errors before commits leave a local clone, and complements—rather than replaces—the full Local CI Verification steps above (`npm test`, `npm run build`, and `plugin/dist` drift checks).
 
+## README Translations
+
+`README.md` is the source. Its translations live in `docs/readme/`; update them together with it. Do not put them next to `README.md`: npm packs every `README.*` file in the root, whatever `files` says, and may show one of them on the package page instead of the English one.
+
 ## Formatting and Linting
 
 [Biome](https://biomejs.dev) formats and lints the code; `biome.json` holds the settings. `npm run format` formats files and sorts imports. `npm run lint` checks formatting, import order and lint rules, and treats warnings as errors; CI runs the same command.
