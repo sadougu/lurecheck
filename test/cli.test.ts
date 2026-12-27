@@ -148,6 +148,32 @@ describe("cli", () => {
     expect(err).toHaveBeenLastCalledWith(expect.stringContaining("请至少提供一个检查目标"));
   });
 
+  it("documents hook --agent in top-level help and routes hook --help and --agent validation", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+
+    expect(await main(["--help", "--lang", "en"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+
+    expect(await main(["--help", "--lang", "zh"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+
+    expect(await main(["hook", "--help"])).toBe(0);
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+
+    expect(await main(["hook", "--agent", "invalid"])).toBe(1);
+    expect(stderr).toContain("invalid");
+  });
+
   it("scans explicit MCP config files with recorded fixtures and returns worst exit code", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-scan-"));
     try {

@@ -1,9 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { Readable } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
-import { decideHook, hookTargets, parseAllowlist, runHookOnInput } from "../src/hook.js";
+import {
+  decideHook,
+  decideHookWithStderr,
+  hookTargets,
+  incompleteNotice,
+  parseAllowlist,
+  runHook,
+  runHookOnInput,
+} from "../src/hook.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
@@ -531,6 +540,91 @@ describe("decideHook", () => {
     const cursor = parse(decideHook(withMalicious, { ...base, agent: "cursor", uncheckedTargets: unchecked }));
     expect(cursor.permission).toBe("deny");
     expect(cursor.agentMessage).toContain("other/extra");
+  });
+
+  it("emits cause-specific bilingual incomplete notices across Claude, Cursor, and Codex", () => {
+    const rateLimited = result("incomplete", {
+      target: "acme/tool",
+      repo: "acme/tool",
+      evidence: [],
+      coverage: {
+        complete: false,
+        missing: ["readme", "commits"],
+        reason: "rate-limit",
+        resetAt: "2026-11-18T01:00:00Z",
+      },
+    });
+    const timedOut = result("incomplete", {
+      target: "acme/slow",
+      repo: "acme/slow",
+      evidence: [],
+      coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+    });
+    const missingNpmRepo = result("incomplete", {
+      target: "unlinked-pkg",
+      repo: null,
+      npmPackage: "unlinked-pkg",
+      evidence: [],
+      coverage: { complete: false, missing: ["repository"] },
+    });
+    const otherIncomplete = result("incomplete", {
+      target: "acme/partial",
+      repo: "acme/partial",
+      evidence: [],
+      coverage: { complete: false, missing: ["readme", "tree"], reason: "fetch-errors" },
+    });
+
+    const cases: { res: CheckResult; enExpect: string[]; zhExpect: string[] }[] = [
+      {
+        res: rateLimited,
+        enExpect: ["acme/tool", "GITHUB_TOKEN", "gh auth login", "5,000", "2026-11-18T01:00:00Z"],
+        zhExpect: ["acme/tool", "GITHUB_TOKEN", "gh auth login", "5,000", "2026-11-18T01:00:00Z"],
+      },
+      {
+        res: timedOut,
+        enExpect: ["acme/slow", "timed out", "LURECHECK_HOOK_TIMEOUT_MS"],
+        zhExpect: ["acme/slow", "超时", "LURECHECK_HOOK_TIMEOUT_MS"],
+      },
+      {
+        res: missingNpmRepo,
+        enExpect: ["unlinked-pkg", "npm", "no GitHub repository", "manually"],
+        zhExpect: ["unlinked-pkg", "npm", "GitHub 仓库", "人工检查"],
+      },
+      {
+        res: otherIncomplete,
+        enExpect: ["acme/partial", "Missing checks:", "README", "file tree"],
+        zhExpect: ["acme/partial", "缺少检查项：", "README 文档", "文件目录树"],
+      },
+    ];
+
+    for (const { res, enExpect, zhExpect } of cases) {
+      for (const [lang, expected] of [
+        ["en", enExpect],
+        ["zh", zhExpect],
+      ] as const) {
+        const direct = incompleteNotice(res, lang);
+        expect(direct).not.toContain("\n");
+        for (const token of expected) expect(direct).toContain(token);
+
+        // Claude: additionalContext
+        const claude = parse(decideHook([res], { ...base, agent: "claude", lang }));
+        expect(claude.hookSpecificOutput.permissionDecision).toBeUndefined();
+        expect(claude.hookSpecificOutput.additionalContext).toBe(direct);
+
+        // Cursor: permission "allow" with both userMessage and agentMessage
+        const cursor = parse(decideHook([res], { ...base, agent: "cursor", lang }));
+        expect(cursor).toEqual({
+          permission: "allow",
+          userMessage: direct,
+          agentMessage: direct,
+        });
+
+        // Codex: null stdout (deny-only protocol) + stderr warning
+        expect(decideHook([res], { ...base, agent: "codex", lang })).toBeNull();
+        const codexOut = decideHookWithStderr([res], { ...base, agent: "codex", lang });
+        expect(codexOut).toEqual({ stdout: null, stderr: direct });
+      }
+    }
   });
 });
 
@@ -1251,6 +1345,155 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
+
+  it("surfaces timeout notice via Cursor allow messages and Codex stderr", async () => {
+    const transport: Transport = (_url, _headers, signal) =>
+      new Promise<HttpResponse>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null });
+
+    const cursorDecision = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: "git clone https://github.com/a/b" },
+      { checker, agent: "cursor", timeoutMs: 25, lang: "en" },
+    );
+    expect(cursorDecision.results[0]?.verdict).toBe("incomplete");
+    const cursorOut = parse(cursorDecision.stdout);
+    expect(cursorOut.permission).toBe("allow");
+    expect(cursorOut.userMessage).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+    expect(cursorOut.agentMessage).toBe(cursorOut.userMessage);
+
+    const codexDecision = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "git clone https://github.com/a/b" } },
+      { checker, agent: "codex", timeoutMs: 25, lang: "en" },
+    );
+    expect(codexDecision.results[0]?.verdict).toBe("incomplete");
+    expect(codexDecision.stdout).toBeNull();
+    expect(codexDecision.stderr).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+  });
+});
+
+describe("runHook CLI and Cursor fail-open contract", () => {
+  const originalStdinDescriptor = Object.getOwnPropertyDescriptor(process, "stdin");
+
+  function mockStdin(content: string): void {
+    const stream = Readable.from(content ? [content] : []);
+    Object.defineProperty(stream, "isTTY", { value: false, configurable: true });
+    Object.defineProperty(process, "stdin", { value: stream, configurable: true });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalStdinDescriptor) {
+      Object.defineProperty(process, "stdin", originalStdinDescriptor);
+    }
+    delete process.env.LURECHECK_LANG;
+  });
+
+  it("writes Cursor allow JSON and exits 0 on empty stdin and malformed JSON", async () => {
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+
+    // Empty stdin
+    mockStdin("");
+    expect(await runHook(["--agent", "cursor"])).toBe(0);
+    expect(stdout).toBe('{"permission":"allow"}\n');
+    expect(stderr).toBe("");
+
+    // Malformed JSON
+    stdout = "";
+    stderr = "";
+    mockStdin("{not valid json");
+    expect(await runHook(["--agent", "cursor"])).toBe(0);
+    expect(stdout).toBe('{"permission":"allow"}\n');
+    expect(stderr).toContain("lurecheck hook:");
+
+    // Non-object JSON
+    stdout = "";
+    stderr = "";
+    mockStdin("null");
+    expect(await runHook(["--agent=cursor"])).toBe(0);
+    expect(stdout).toBe('{"permission":"allow"}\n');
+    expect(stderr).toContain("lurecheck hook:");
+
+    // Claude / default stays silent on empty stdin
+    stdout = "";
+    stderr = "";
+    mockStdin("");
+    expect(await runHook(["--agent", "claude"])).toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toBe("");
+  });
+
+  it("prints usage and exits 0 for --help and -h", async () => {
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+
+    process.env.LURECHECK_LANG = "en";
+    expect(await runHook(["--help"])).toBe(0);
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("claude");
+    expect(stdout).toContain("codex");
+    expect(stdout).toContain("cursor");
+    expect(stderr).toBe("");
+
+    stdout = "";
+    process.env.LURECHECK_LANG = "zh";
+    expect(await runHook(["-h"])).toBe(0);
+    expect(stdout).toContain("用法");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+  });
+
+  it("rejects invalid or missing --agent values with exit code 1 and stderr message", async () => {
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+
+    process.env.LURECHECK_LANG = "en";
+    expect(await runHook(["--agent", "invalid"])).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain('invalid --agent "invalid"');
+    expect(stderr).toContain("claude, codex, cursor");
+
+    stderr = "";
+    expect(await runHook(["--agent=cursr"])).toBe(1);
+    expect(stderr).toContain('invalid --agent "cursr"');
+    expect(stderr).toContain("claude, codex, cursor");
+
+    stderr = "";
+    expect(await runHook(["--agent"])).toBe(1);
+    expect(stderr).toContain("--agent requires a value");
+    expect(stderr).toContain("claude, codex, cursor");
+
+    stderr = "";
+    process.env.LURECHECK_LANG = "zh";
+    expect(await runHook(["--agent", "invalid"])).toBe(1);
+    expect(stderr).toContain('不支持的 --agent "invalid"');
+    expect(stderr).toContain("claude、codex、cursor");
   });
 });
 
