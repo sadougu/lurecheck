@@ -2,8 +2,11 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
+  cliInvalidAgentError,
   cliInvalidScopeError,
+  cliInvalidSetupScopeError,
   cliLangError,
+  cliMissingCommandError,
   cliMissingTargetError,
   cliUnknownOptionsError,
   parseLang,
@@ -218,6 +221,187 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
   return failed ? 1 : 0;
 }
 
+interface SetupFlags {
+  json: boolean;
+  lang: Lang | null;
+  langError: LangError | null;
+  scope: string | null;
+  command: string | null;
+  commandMissing: boolean;
+  dryRun: boolean;
+  verify: boolean;
+  help: boolean;
+  unknown: string[];
+  positional: string[];
+}
+
+function parseSetupFlags(args: string[], allowVerify: boolean): SetupFlags {
+  const f: SetupFlags = {
+    json: false,
+    lang: null,
+    langError: null,
+    scope: null,
+    command: null,
+    commandMissing: false,
+    dryRun: false,
+    verify: false,
+    help: false,
+    unknown: [],
+    positional: [],
+  };
+  let restPositional = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (restPositional) {
+      f.positional.push(a);
+    } else if (a === "--") {
+      restPositional = true;
+    } else if (a === "--json") {
+      f.json = true;
+    } else if (a === "--dry-run") {
+      f.dryRun = true;
+    } else if (a === "--verify" && allowVerify) {
+      f.verify = true;
+    } else if (a === "--help" || a === "-h") {
+      f.help = true;
+    } else if (a === "--lang") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
+        f.langError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseLang(next);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: next };
+        }
+      }
+    } else if (a.startsWith("--lang=")) {
+      const raw = a.slice(7);
+      if (!raw.trim()) {
+        f.langError = { kind: "missing" };
+      } else {
+        const parsed = parseLang(raw);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: raw };
+        }
+      }
+    } else if (a === "--scope") {
+      f.scope = args[++i] ?? "";
+    } else if (a.startsWith("--scope=")) {
+      f.scope = a.slice(8);
+    } else if (a === "--command") {
+      const next = args[i + 1];
+      if (!next?.trim() || next.startsWith("-")) {
+        f.commandMissing = true;
+      } else {
+        i++;
+        f.command = next;
+        f.commandMissing = false;
+      }
+    } else if (a.startsWith("--command=")) {
+      const raw = a.slice(10);
+      if (!raw.trim()) {
+        f.commandMissing = true;
+      } else {
+        f.command = raw;
+        f.commandMissing = false;
+      }
+    } else if (a.startsWith("-")) {
+      f.unknown.push(a);
+    } else {
+      f.positional.push(a);
+    }
+  }
+  return f;
+}
+
+async function cmdSetupOrUninstall(action: "setup" | "uninstall", args: string[]): Promise<number> {
+  const flags = parseSetupFlags(args, action === "setup");
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError(action, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(cliUnknownOptionsError(action, flags.unknown, lang));
+    return 1;
+  }
+  if (flags.commandMissing) {
+    console.error(cliMissingCommandError(action, lang));
+    return 1;
+  }
+
+  let scope: "user" | "project" = "user";
+  if (flags.scope !== null) {
+    if (flags.scope !== "user" && flags.scope !== "project") {
+      console.error(cliInvalidSetupScopeError(action, flags.scope, lang));
+      return 1;
+    }
+    scope = flags.scope;
+  }
+
+  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup.js");
+  type Agent = (typeof SUPPORTED_AGENTS)[number];
+  const validAgents = new Set<string>(SUPPORTED_AGENTS);
+
+  const selected: Agent[] = [];
+  const rawTargets = flags.positional.length === 0 ? ["all"] : flags.positional;
+  for (const raw of rawTargets) {
+    const normalized = raw.toLowerCase();
+    if (normalized === "all") {
+      for (const a of SUPPORTED_AGENTS) {
+        if (!selected.includes(a)) selected.push(a);
+      }
+    } else if (validAgents.has(normalized)) {
+      const agent = normalized as Agent;
+      if (!selected.includes(agent)) selected.push(agent);
+    } else {
+      console.error(cliInvalidAgentError(action, raw, lang));
+      return 1;
+    }
+  }
+
+  const report =
+    action === "setup"
+      ? await runSetup({
+          agents: selected,
+          scope,
+          command: flags.command ?? undefined,
+          dryRun: flags.dryRun,
+          verify: flags.verify,
+          lang,
+        })
+      : await runUninstall({
+          agents: selected,
+          scope,
+          command: flags.command ?? undefined,
+          dryRun: flags.dryRun,
+          lang,
+        });
+
+  if (flags.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    const text = `${formatSetupReport(report, lang)}\n`;
+    if (report.ok) {
+      process.stdout.write(text);
+    } else {
+      process.stderr.write(text);
+    }
+  }
+  return report.ok ? 0 : 1;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -225,6 +409,10 @@ export async function main(argv: string[]): Promise<number> {
       return cmdCheck(parseFlags(rest));
     case "scan":
       return cmdScan(parseFlags(rest));
+    case "setup":
+      return cmdSetupOrUninstall("setup", rest);
+    case "uninstall":
+      return cmdSetupOrUninstall("uninstall", rest);
     case "parse":
       return cmdParse(rest);
     case "hook": {

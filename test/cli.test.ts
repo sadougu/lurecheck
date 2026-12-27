@@ -242,4 +242,83 @@ describe("cli", () => {
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it("runs `lurecheck setup` and `lurecheck uninstall` via CLI with --scope project, --dry-run, --verify, and --command", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-setup-"));
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(dir);
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      let errOut = "";
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        errOut += String(chunk);
+        return true;
+      });
+
+      // Dry-run does not touch disk
+      expect(await main(["setup", "cursor", "--scope", "project", "--dry-run"])).toBe(0);
+      expect(out).toContain("would create");
+      expect(out).toContain(".cursor");
+
+      // Setup all with --verify and --command and --json
+      out = "";
+      expect(await main(["setup", "all", "--scope", "project", "--command", "lurecheck", "--verify", "--json"])).toBe(
+        0,
+      );
+      const setupReport = JSON.parse(out) as {
+        ok: boolean;
+        results: { agent: string; status: string; verify?: { ok: boolean } }[];
+      };
+      expect(setupReport.ok).toBe(true);
+      expect(setupReport.results.map((r) => [r.agent, r.status, r.verify?.ok])).toEqual([
+        ["claude", "created", true],
+        ["cursor", "created", true],
+        ["codex", "created", true],
+      ]);
+
+      // Uninstall all
+      out = "";
+      expect(await main(["uninstall", "all", "--scope", "project", "--json"])).toBe(0);
+      const uninstallReport = JSON.parse(out) as { ok: boolean; results: { status: string }[] };
+      expect(uninstallReport.ok).toBe(true);
+      expect(uninstallReport.results.map((r) => r.status)).toEqual(["removed", "removed", "removed"]);
+
+      // Malformed config returns exit code 1 and writes error to stderr
+      writeFileSync(join(dir, ".cursor", "hooks.json"), "{ broken");
+      errOut = "";
+      expect(await main(["setup", "cursor", "--scope", "project"])).toBe(1);
+      expect(errOut).toContain("Malformed config");
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates setup and uninstall arguments, unsupported agents, scopes, and help text", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await main(["setup", "--help"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck setup"));
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck uninstall"));
+
+    expect(await main(["uninstall", "--lang", "zh", "--help"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck setup"));
+
+    expect(await main(["setup", "windsurf"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unsupported agent "windsurf"'));
+
+    expect(await main(["setup", "cursor", "--scope", "all"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid --scope "all"'));
+
+    expect(await main(["setup", "cursor", "--command"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--command"));
+
+    expect(await main(["uninstall", "cursor", "--verify"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--verify"));
+  });
 });

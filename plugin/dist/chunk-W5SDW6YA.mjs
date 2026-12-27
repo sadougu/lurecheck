@@ -1,10 +1,15 @@
 import {
+  ConfigSyntaxError,
+  parseJsonConfig,
+  parseTomlConfig
+} from "./chunk-XDQDC2GX.mjs";
+import {
   detectLang,
   extractTargets,
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-SADLV6X4.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -14,8 +19,11 @@ import {
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliHelpText,
+  cliInvalidAgentError,
   cliInvalidScopeError,
+  cliInvalidSetupScopeError,
   cliLangError,
+  cliMissingCommandError,
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
@@ -25,222 +33,12 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-NFPQEQCF.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, extname, join, resolve } from "path";
-
-// src/config-parse.ts
-var ConfigSyntaxError = class extends Error {
-  constructor(line) {
-    super(line === null ? "syntax error" : `syntax error at line ${line}`);
-    this.line = line;
-    this.name = "ConfigSyntaxError";
-  }
-  line;
-};
-function stripJsonExtras(s) {
-  const out = s.split("");
-  let last = -1;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '"') {
-      for (i++; i < s.length && s[i] !== '"'; i++) if (s[i] === "\\") i++;
-      last = i;
-    } else if (c === "/" && (s[i + 1] === "/" || s[i + 1] === "*")) {
-      const line = s[i + 1] === "/";
-      const found = s.indexOf(line ? "\n" : "*/", i + 2);
-      const end = found === -1 ? s.length : line ? found : found + 2;
-      for (; i < end; i++) if (s[i] !== "\n") out[i] = " ";
-      i--;
-    } else if (!/\s/.test(c)) {
-      if ((c === "]" || c === "}") && out[last] === ",") out[last] = " ";
-      last = i;
-    }
-  }
-  return out.join("");
-}
-function parseJsonConfig(content) {
-  const text = content.replace(/^\ufeff/, "");
-  try {
-    return JSON.parse(text);
-  } catch {
-    try {
-      return JSON.parse(stripJsonExtras(text));
-    } catch (err) {
-      const at = /position (\d+)/.exec(err instanceof Error ? err.message : "")?.[1];
-      throw new ConfigSyntaxError(at ? text.slice(0, Number(at)).split("\n").length : null);
-    }
-  }
-}
-var TOML_ESCAPES = {
-  b: "\b",
-  t: "	",
-  n: "\n",
-  f: "\f",
-  r: "\r",
-  e: "\x1B",
-  '"': '"',
-  "\\": "\\"
-};
-var TOML_MAX_DEPTH = 50;
-var TomlReader = class {
-  constructor(s) {
-    this.s = s;
-  }
-  s;
-  i = 0;
-  read() {
-    const root = /* @__PURE__ */ Object.create(null);
-    let table = root;
-    for (this.skipBlank(); this.i < this.s.length; this.skipBlank()) {
-      if (this.take("[[")) {
-        const path = this.key();
-        this.expect("]]");
-        const parent = this.descend(root, path.slice(0, -1));
-        const name = path[path.length - 1];
-        if (!Array.isArray(parent[name])) parent[name] = [];
-        table = /* @__PURE__ */ Object.create(null);
-        parent[name].push(table);
-      } else if (this.take("[")) {
-        const path = this.key();
-        this.expect("]");
-        table = this.descend(root, path);
-      } else {
-        this.pair(table, 0);
-      }
-      this.skipSpace();
-      if (this.i < this.s.length && !/[\r\n#]/.test(this.s[this.i])) this.fail();
-    }
-    return root;
-  }
-  fail() {
-    throw new ConfigSyntaxError(this.s.slice(0, this.i).split("\n").length);
-  }
-  take(token) {
-    if (!this.s.startsWith(token, this.i)) return false;
-    this.i += token.length;
-    return true;
-  }
-  expect(token) {
-    this.skipSpace();
-    if (!this.take(token)) this.fail();
-  }
-  skipSpace() {
-    while (this.s[this.i] === " " || this.s[this.i] === "	") this.i++;
-  }
-  skipBlank() {
-    for (; this.i < this.s.length; this.i++) {
-      if (this.s[this.i] === "#") {
-        const end = this.s.indexOf("\n", this.i);
-        this.i = end === -1 ? this.s.length : end;
-      }
-      if (this.i < this.s.length && !/\s/.test(this.s[this.i])) return;
-    }
-  }
-  descend(from, path) {
-    let t = from;
-    for (const part of path) {
-      let next = t[part];
-      if (Array.isArray(next)) next = next[next.length - 1];
-      if (next === void 0) next = t[part] = /* @__PURE__ */ Object.create(null);
-      if (next === null || typeof next !== "object") this.fail();
-      t = next;
-    }
-    return t;
-  }
-  key() {
-    const path = [];
-    do {
-      this.skipSpace();
-      const c = this.s[this.i];
-      if (c === '"' || c === "'") {
-        path.push(this.string());
-      } else {
-        const start = this.i;
-        while (/[\w-]/.test(this.s[this.i] ?? "")) this.i++;
-        if (this.i === start) this.fail();
-        path.push(this.s.slice(start, this.i));
-      }
-      this.skipSpace();
-    } while (this.take("."));
-    return path;
-  }
-  pair(table, depth) {
-    const path = this.key();
-    this.expect("=");
-    this.skipSpace();
-    this.descend(table, path.slice(0, -1))[path[path.length - 1]] = this.value(depth);
-  }
-  value(depth) {
-    if (depth > TOML_MAX_DEPTH) this.fail();
-    const c = this.s[this.i];
-    if (c === '"' || c === "'") return this.string();
-    if (this.take("[")) {
-      const items = [];
-      for (this.skipBlank(); !this.take("]"); this.skipBlank()) {
-        items.push(this.value(depth + 1));
-        this.skipBlank();
-        if (!this.take(",") && this.s[this.i] !== "]") this.fail();
-      }
-      return items;
-    }
-    if (this.take("{")) {
-      const table = /* @__PURE__ */ Object.create(null);
-      for (this.skipBlank(); !this.take("}"); this.skipBlank()) {
-        this.pair(table, depth + 1);
-        this.skipBlank();
-        if (!this.take(",") && this.s[this.i] !== "}") this.fail();
-      }
-      return table;
-    }
-    const start = this.i;
-    while (this.i < this.s.length && !/[,\]}\r\n#]/.test(this.s[this.i])) this.i++;
-    const raw = this.s.slice(start, this.i).trim();
-    if (!raw) this.fail();
-    return raw;
-  }
-  string() {
-    const quote = this.s[this.i];
-    const multiline = this.s.startsWith(quote.repeat(3), this.i);
-    const close = multiline ? quote.repeat(3) : quote;
-    this.i += close.length;
-    if (multiline && !this.take("\n")) this.take("\r\n");
-    let out = "";
-    while (!this.s.startsWith(close, this.i)) {
-      const c = this.s[this.i];
-      if (c === void 0 || c === "\n" && !multiline) this.fail();
-      this.i++;
-      out += c === "\\" && quote === '"' ? this.escape() : c;
-    }
-    this.i += close.length;
-    for (; multiline && this.s[this.i] === quote; this.i++) out += quote;
-    return out;
-  }
-  escape() {
-    const c = this.s[this.i++] ?? this.fail();
-    const known = TOML_ESCAPES[c];
-    if (known !== void 0) return known;
-    if (c === "u" || c === "U") {
-      const start = this.i;
-      this.i += c === "u" ? 4 : 8;
-      const hex = this.s.slice(start, this.i);
-      const code = /^[0-9a-f]+$/i.test(hex) ? parseInt(hex, 16) : Infinity;
-      if (code > 1114111) this.fail();
-      return String.fromCodePoint(code);
-    }
-    if (!/\s/.test(c)) this.fail();
-    while (/\s/.test(this.s[this.i] ?? "")) this.i++;
-    return "";
-  }
-};
-function parseTomlConfig(content) {
-  return new TomlReader(content.replace(/^\ufeff/, "")).read();
-}
-
-// src/scan.ts
 var ScanPathError = class extends Error {
   constructor(message) {
     super(message);
@@ -965,6 +763,164 @@ async function cmdUpdateIoc(args) {
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
+function parseSetupFlags(args, allowVerify) {
+  const f = {
+    json: false,
+    lang: null,
+    langError: null,
+    scope: null,
+    command: null,
+    commandMissing: false,
+    dryRun: false,
+    verify: false,
+    help: false,
+    unknown: [],
+    positional: []
+  };
+  let restPositional = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (restPositional) {
+      f.positional.push(a);
+    } else if (a === "--") {
+      restPositional = true;
+    } else if (a === "--json") {
+      f.json = true;
+    } else if (a === "--dry-run") {
+      f.dryRun = true;
+    } else if (a === "--verify" && allowVerify) {
+      f.verify = true;
+    } else if (a === "--help" || a === "-h") {
+      f.help = true;
+    } else if (a === "--lang") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
+        f.langError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseLang(next);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: next };
+        }
+      }
+    } else if (a.startsWith("--lang=")) {
+      const raw = a.slice(7);
+      if (!raw.trim()) {
+        f.langError = { kind: "missing" };
+      } else {
+        const parsed = parseLang(raw);
+        if (parsed) {
+          f.lang = parsed;
+          f.langError = null;
+        } else {
+          f.langError = { kind: "unsupported", value: raw };
+        }
+      }
+    } else if (a === "--scope") {
+      f.scope = args[++i] ?? "";
+    } else if (a.startsWith("--scope=")) {
+      f.scope = a.slice(8);
+    } else if (a === "--command") {
+      const next = args[i + 1];
+      if (!next?.trim() || next.startsWith("-")) {
+        f.commandMissing = true;
+      } else {
+        i++;
+        f.command = next;
+        f.commandMissing = false;
+      }
+    } else if (a.startsWith("--command=")) {
+      const raw = a.slice(10);
+      if (!raw.trim()) {
+        f.commandMissing = true;
+      } else {
+        f.command = raw;
+        f.commandMissing = false;
+      }
+    } else if (a.startsWith("-")) {
+      f.unknown.push(a);
+    } else {
+      f.positional.push(a);
+    }
+  }
+  return f;
+}
+async function cmdSetupOrUninstall(action, args) {
+  const flags = parseSetupFlags(args, action === "setup");
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError(action, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  if (flags.unknown.length > 0) {
+    console.error(cliUnknownOptionsError(action, flags.unknown, lang));
+    return 1;
+  }
+  if (flags.commandMissing) {
+    console.error(cliMissingCommandError(action, lang));
+    return 1;
+  }
+  let scope = "user";
+  if (flags.scope !== null) {
+    if (flags.scope !== "user" && flags.scope !== "project") {
+      console.error(cliInvalidSetupScopeError(action, flags.scope, lang));
+      return 1;
+    }
+    scope = flags.scope;
+  }
+  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup-J7IR5IIO.mjs");
+  const validAgents = new Set(SUPPORTED_AGENTS);
+  const selected = [];
+  const rawTargets = flags.positional.length === 0 ? ["all"] : flags.positional;
+  for (const raw of rawTargets) {
+    const normalized = raw.toLowerCase();
+    if (normalized === "all") {
+      for (const a of SUPPORTED_AGENTS) {
+        if (!selected.includes(a)) selected.push(a);
+      }
+    } else if (validAgents.has(normalized)) {
+      const agent = normalized;
+      if (!selected.includes(agent)) selected.push(agent);
+    } else {
+      console.error(cliInvalidAgentError(action, raw, lang));
+      return 1;
+    }
+  }
+  const report = action === "setup" ? await runSetup({
+    agents: selected,
+    scope,
+    command: flags.command ?? void 0,
+    dryRun: flags.dryRun,
+    verify: flags.verify,
+    lang
+  }) : await runUninstall({
+    agents: selected,
+    scope,
+    command: flags.command ?? void 0,
+    dryRun: flags.dryRun,
+    lang
+  });
+  if (flags.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}
+`);
+  } else {
+    const text = `${formatSetupReport(report, lang)}
+`;
+    if (report.ok) {
+      process.stdout.write(text);
+    } else {
+      process.stderr.write(text);
+    }
+  }
+  return report.ok ? 0 : 1;
+}
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -972,14 +928,18 @@ async function main(argv) {
       return cmdCheck(parseFlags(rest));
     case "scan":
       return cmdScan(parseFlags(rest));
+    case "setup":
+      return cmdSetupOrUninstall("setup", rest);
+    case "uninstall":
+      return cmdSetupOrUninstall("uninstall", rest);
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-7XBEZ7FG.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-SDD5AU7X.mjs");
       await runMcpServer();
       return -1;
     }

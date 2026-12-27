@@ -133,12 +133,38 @@ Exposed tools:
 - `rank_candidates` — check up to 8 candidates concurrently and order them from most to least trustworthy
 - `scan_local_config` — audit local MCP configs and installed skill directories without exposing secrets
 
-### Codex CLI & Cursor *(experimental)*
+### Hook Setup for Claude Code, Cursor & Codex CLI
 
-Both share the same `lurecheck hook` entry point (check your agent's hook docs for exact config syntax):
+Use `lurecheck setup` to register `lurecheck hook` automatically with atomic backups and idempotent JSON merging, or `lurecheck uninstall` to remove only `lurecheck`-managed entries while leaving all other hooks untouched:
 
-- **Codex CLI** (`PreToolUse` on Bash; supports deny-only so `review` passes through): `npx -y lurecheck hook --agent codex`
-- **Cursor** (`.cursor/hooks.json`, `beforeShellExecution`; returns `allow`, `ask`, or `deny`): `npx -y lurecheck hook --agent cursor`
+```bash
+# Configure a single agent (default scope: user)
+npx lurecheck setup cursor
+npx lurecheck setup codex
+npx lurecheck setup claude
+
+# Configure all supported agents and run an offline synthetic hook verification
+npx lurecheck setup all --verify
+
+# Preview exact planned changes without touching disk
+npx lurecheck setup cursor --dry-run
+
+# Write repository-local configs (e.g. .cursor/hooks.json, .codex/hooks.json, .claude/settings.json)
+npx lurecheck setup cursor --scope project
+
+# Override the default `npx -y lurecheck` command for a global or local binary
+npx lurecheck setup all --command lurecheck
+
+# Remove only lurecheck-managed hook entries
+npx lurecheck uninstall cursor
+npx lurecheck uninstall all --scope project
+```
+
+Supported hook targets and config files:
+
+- **Claude Code** (`~/.claude/settings.json` or `.claude/settings.json`, `PreToolUse` on `Bash` and `WebFetch`): `npx -y lurecheck hook --agent claude`
+- **Codex CLI** (`~/.codex/hooks.json` / `$CODEX_HOME/hooks.json` or `.codex/hooks.json`, `PreToolUse` on `Bash`; supports deny-only so `review` passes through): `npx -y lurecheck hook --agent codex`
+- **Cursor** (`~/.cursor/hooks.json` or `.cursor/hooks.json`, `beforeShellExecution`; returns `allow`, `ask`, or `deny`): `npx -y lurecheck hook --agent cursor`
 
 ---
 
@@ -147,6 +173,8 @@ Both share the same `lurecheck hook` entry point (check your agent's hook docs f
 ```bash
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck setup [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--verify] [--json] [--lang en|zh]
+lurecheck uninstall [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"   # list repos/packages a command would fetch or install
 lurecheck hook [--agent claude|codex|cursor]
 lurecheck mcp                       # run the MCP server over stdio

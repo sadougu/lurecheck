@@ -1113,6 +1113,10 @@ function cliHelpText(version, lang) {
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck setup [claude|cursor|codex|all] [--scope user|project] [--command <\u547D\u4EE4>] [--dry-run] [--verify] [--json] [--lang en|zh]
+      \u81EA\u52A8\u914D\u7F6E Agent \u94A9\u5B50\uFF08\u9ED8\u8BA4\u8303\u56F4\uFF1Auser\uFF1B\u81EA\u52A8\u5907\u4EFD\u539F\u914D\u7F6E\u5E76\u5E42\u7B49\u5408\u5E76\uFF09
+  lurecheck uninstall [claude|cursor|codex|all] [--scope user|project] [--command <\u547D\u4EE4>] [--dry-run] [--json] [--lang en|zh]
+      \u4EC5\u79FB\u9664\u7531 lurecheck \u7BA1\u7406\u7684 Agent \u94A9\u5B50\u6761\u76EE\uFF0C\u4FDD\u7559\u5176\u4ED6\u94A9\u5B50\u4E0E\u8BBE\u7F6E
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook                        Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
@@ -1128,6 +1132,10 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck setup [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--verify] [--json] [--lang en|zh]
+      register lurecheck hook for Claude Code, Cursor, Codex CLI, or all (default scope: user)
+  lurecheck uninstall [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--json] [--lang en|zh]
+      remove only lurecheck-managed hook entries while preserving all other hooks
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook                        agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
@@ -1144,6 +1152,15 @@ function cliMissingTargetError(lang) {
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliInvalidSetupScopeError(command, value, lang) {
+  return lang === "zh" ? `lurecheck ${command}: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user \u6216 project\uFF09` : `lurecheck ${command}: invalid --scope "${value}" (expected user or project)`;
+}
+function cliInvalidAgentError(command, value, lang) {
+  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684 Agent "${value}"\uFF08\u652F\u6301\uFF1Aclaude\u3001cursor\u3001codex \u6216 all\uFF09` : `lurecheck ${command}: unsupported agent "${value}" (expected claude, cursor, codex, or all)`;
+}
+function cliMissingCommandError(command, lang) {
+  return lang === "zh" ? `lurecheck ${command}: --command \u9700\u8981\u6307\u5B9A\u975E\u7A7A\u547D\u4EE4\uFF0C\u4F8B\u5982 --command "lurecheck"` : `lurecheck ${command}: --command requires a non-empty command value, e.g. --command "lurecheck"`;
 }
 function cliLangError(command, value, lang) {
   if (value === null) {
@@ -3173,6 +3190,9 @@ export {
   cliUnknownOptionsError,
   cliMissingTargetError,
   cliInvalidScopeError,
+  cliInvalidSetupScopeError,
+  cliInvalidAgentError,
+  cliMissingCommandError,
   cliLangError,
   emptyScoreBreakdown,
   deriveScoreBreakdown,

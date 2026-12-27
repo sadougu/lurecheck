@@ -158,6 +158,10 @@ export function cliHelpText(version: string, lang: Lang): string {
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
+  lurecheck setup [claude|cursor|codex|all] [--scope user|project] [--command <命令>] [--dry-run] [--verify] [--json] [--lang en|zh]
+      自动配置 Agent 钩子（默认范围：user；自动备份原配置并幂等合并）
+  lurecheck uninstall [claude|cursor|codex|all] [--scope user|project] [--command <命令>] [--dry-run] [--json] [--lang en|zh]
+      仅移除由 lurecheck 管理的 Agent 钩子条目，保留其他钩子与设置
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
   lurecheck hook                        Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
@@ -173,6 +177,10 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck setup [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--verify] [--json] [--lang en|zh]
+      register lurecheck hook for Claude Code, Cursor, Codex CLI, or all (default scope: user)
+  lurecheck uninstall [claude|cursor|codex|all] [--scope user|project] [--command <cmd>] [--dry-run] [--json] [--lang en|zh]
+      remove only lurecheck-managed hook entries while preserving all other hooks
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook                        agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
@@ -198,6 +206,24 @@ export function cliInvalidScopeError(value: string, lang: Lang): string {
   return lang === "zh"
     ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
     : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+export function cliInvalidSetupScopeError(command: "setup" | "uninstall", value: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck ${command}: --scope 的值 "${value}" 无效（应为 user 或 project）`
+    : `lurecheck ${command}: invalid --scope "${value}" (expected user or project)`;
+}
+
+export function cliInvalidAgentError(command: "setup" | "uninstall", value: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck ${command}: 不支持的 Agent "${value}"（支持：claude、cursor、codex 或 all）`
+    : `lurecheck ${command}: unsupported agent "${value}" (expected claude, cursor, codex, or all)`;
+}
+
+export function cliMissingCommandError(command: "setup" | "uninstall", lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck ${command}: --command 需要指定非空命令，例如 --command "lurecheck"`
+    : `lurecheck ${command}: --command requires a non-empty command value, e.g. --command "lurecheck"`;
 }
 
 /** `value` is null when `--lang` came without one. */

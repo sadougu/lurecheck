@@ -4,7 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-SADLV6X4.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -14,7 +14,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-NFPQEQCF.mjs";
 
 // src/hook.ts
 function rawCommandOf(input) {
@@ -287,10 +287,11 @@ async function runHook(argv = process.argv.slice(3)) {
   }
   return 0;
 }
+
 export {
-  decideHook,
   hookTargets,
   parseAllowlist,
-  runHook,
-  runHookOnInput
+  decideHook,
+  runHookOnInput,
+  runHook
 };
