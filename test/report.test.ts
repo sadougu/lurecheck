@@ -650,6 +650,61 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     expect(err.error).toContain("PyPI");
     expect(err.error).not.toContain("TypeError");
   });
+
+  it("falls back to stale PyPI cache when offline", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-stale-"));
+    try {
+      const repoMock = makeRepoTransport({
+        onUrl: (url) => {
+          if (url === "https://pypi.org/pypi/demo/json") {
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({
+                info: {
+                  name: "demo",
+                  version: "1.0.0",
+                  project_urls: { Source: "https://github.com/acme/demo" },
+                },
+              }),
+            };
+          }
+          return null;
+        },
+      });
+      const warm = new Checker({
+        transport: repoMock.transport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
+      expect((await warm.check("pypi:demo")).verdict).toBe("no-lure-signals");
+
+      // Age cache to 7 hours (expired past PyPI 6h TTL and GitHub 15m TTL, within 24h maxStaleMs).
+      ageCacheFiles(dir, 7 * 60 * 60 * 1000);
+
+      const failTransport: Transport = async () => {
+        throw new TypeError("fetch failed");
+      };
+      const offline = new Checker({
+        transport: failTransport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
+      const rStale = await offline.check("pypi:demo");
+      expect(rStale.verdict).toBe("incomplete");
+      expect(rStale.pypiPackage).toBe("demo");
+      expect(rStale.stale).toBe(true);
+      expect(rStale.coverage.stale).toBe(true);
+      expect(rStale.coverage.staleFetchedAt).toBeDefined();
+      expect(formatResult(rStale, "en")).toContain("stale cache");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("score breakdown and localized presentation layer", () => {
