@@ -1268,6 +1268,18 @@ var IOC_SOURCES = [
 ];
 var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
 var LOCAL_SOURCE = "local";
+function parseIocCsvLines(text) {
+  const refs = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+    const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+    if (!first) continue;
+    const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+    if (ref) refs.push(ref);
+  }
+  return refs;
+}
 var IocStore = class _IocStore {
   entries = /* @__PURE__ */ new Map();
   loaded = [];
@@ -1281,20 +1293,18 @@ var IocStore = class _IocStore {
     store.loaded.push(sourceId);
     return store;
   }
-  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
+  /** Loads every public source (cached for 24h by default, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
     const store = new _IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
+    const ttlMs = opts.ttlMs ?? IOC_TTL_MS;
     await Promise.all(
       sources.map(async (src) => {
+        let result;
         try {
-          const { response, stale, fetchedAt } = await http.get(
-            src.url,
-            { Accept: "text/plain" },
-            IOC_TTL_MS,
-            opts.signal,
-            { staleIfError: true }
-          );
+          const { response, stale, fetchedAt } = await http.get(src.url, { Accept: "text/plain" }, ttlMs, opts.signal, {
+            staleIfError: true
+          });
           if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
           store.addLines(response.body, src.attribution);
           if (stale) {
@@ -1305,9 +1315,16 @@ var IocStore = class _IocStore {
           } else {
             store.loaded.push(src.id);
           }
-        } catch {
+          result = { source: src, ok: true, stale: Boolean(stale) };
+        } catch (err) {
           store.failed.push(src.id);
+          result = {
+            source: src,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          };
         }
+        opts.onSourceResult?.(result);
       })
     );
     const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
@@ -1321,19 +1338,9 @@ var IocStore = class _IocStore {
     }
     return store;
   }
-  /**
-   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
-   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
-   * leniently here: a line dropped for its format is a blocked repository let through.
-   */
   addLines(text, source) {
-    for (const line of text.split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
-      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
-      if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
-      if (ref) this.entries.set(refKey(ref), source);
+    for (const ref of parseIocCsvLines(text)) {
+      this.entries.set(refKey(ref), source);
     }
   }
   /** Public sources that could not be loaded, not even from an expired cache. */
@@ -3179,6 +3186,7 @@ export {
   EXIT_CODES,
   VERDICT_RANK,
   IOC_SOURCES,
+  parseIocCsvLines,
   IocStore,
   checkerOptionsFromEnv,
   Checker

@@ -12,8 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Checker } from "../src/check.js";
 import { discoverToken } from "../src/github/client.js";
 import { defaultCacheDir, Http } from "../src/github/http.js";
-import { IOC_SOURCES } from "../src/sources/ioc.js";
-import { githubRefFromString } from "../src/target.js";
+import { IOC_SOURCES, parseIocCsvLines } from "../src/sources/ioc.js";
 import type { CheckResult } from "../src/types.js";
 
 interface Sample {
@@ -41,12 +40,7 @@ async function sample(): Promise<void> {
   const nLures = Number(arg("lures", "200"));
   const http = new Http({ cacheDir: defaultCacheDir() });
   const { response } = await http.get(IOC_SOURCES[0]!.url, { Accept: "text/plain" }, 24 * 3600_000);
-  const iocRepos = response.body
-    .split("\n")
-    .slice(1)
-    .map((l) => githubRefFromString(l.split(",")[0] ?? ""))
-    .filter((r): r is NonNullable<typeof r> => r !== null)
-    .map((r) => `${r.owner}/${r.repo}`);
+  const iocRepos = parseIocCsvLines(response.body).map((r) => `${r.owner}/${r.repo}`);
   const legitFile = arg("legit-file");
   const legit = legitFile
     ? readFileSync(legitFile, "utf8")

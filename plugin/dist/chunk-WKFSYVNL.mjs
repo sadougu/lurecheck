@@ -4,7 +4,7 @@ import {
   extractTargetsFromArgv,
   formatResult,
   formatScanReport
-} from "./chunk-T62ADRR6.mjs";
+} from "./chunk-K4E4YVKH.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -25,7 +25,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-HN4AOXI3.mjs";
+} from "./chunk-S2JG6LUM.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -947,19 +947,15 @@ async function cmdUpdateIoc(args) {
   }
   const http = new Http({ cacheDir: defaultCacheDir() });
   let failed = 0;
-  for (const src of IOC_SOURCES) {
-    try {
-      const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
-      if (response.status !== 200) {
+  const store = await IocStore.load(http, {
+    ttlMs: 0,
+    onSourceResult: ({ source, ok, error }) => {
+      if (!ok) {
         failed++;
-        console.error(`\u2716 ${src.id}: HTTP ${response.status}`);
+        console.error(`\u2716 ${source.id}: ${error ?? "unknown error"}`);
       }
-    } catch (err) {
-      failed++;
-      console.error(`\u2716 ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
-  const store = await IocStore.load(http);
+  });
   const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
   console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
@@ -975,11 +971,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-VN2VHHIK.mjs");
+      const { runHook } = await import("./hook-6PRQA6HN.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-3A5IH6L6.mjs");
+      const { runMcpServer } = await import("./mcp-SFFUTH7C.mjs");
       await runMcpServer();
       return -1;
     }

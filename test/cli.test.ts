@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
+import { IOC_SOURCES } from "../src/sources/ioc.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
@@ -221,7 +222,7 @@ describe("cli", () => {
     expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
   });
 
-  it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {
+  it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails and fetches each source once", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-"));
     const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
     process.env.LURECHECK_CACHE_DIR = cacheDir;
@@ -233,9 +234,36 @@ describe("cli", () => {
     try {
       const code = await main(["update-ioc"]);
       expect(code).toBe(1);
-      expect(err).toHaveBeenCalledWith(expect.stringContaining("HTTP 503"));
+      expect(err).toHaveBeenCalledWith(`✖ ${IOC_SOURCES[0]!.id}: HTTP 503`);
       expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC entries: 0"));
-      expect(fetchSpy).toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(IOC_SOURCES.length);
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes IOC feeds in a single pass on `lurecheck update-ioc` and prints counts and attributions", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-ok-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async () => new Response("repository,zip_sha256\nevil/lure-1,aaa\nevil/lure-2,bbb\n", { status: 200 }),
+      );
+    try {
+      const code = await main(["update-ioc"]);
+      expect(code).toBe(0);
+      expect(err).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(IOC_SOURCES.length);
+      expect(log).toHaveBeenCalledWith(`IOC entries: 2 from ${IOC_SOURCES.map((s) => s.id).join(", ")}`);
+      for (const src of IOC_SOURCES) {
+        expect(log).toHaveBeenCalledWith(`  · ${src.attribution}`);
+      }
     } finally {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
