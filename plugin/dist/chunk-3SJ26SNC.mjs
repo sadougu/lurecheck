@@ -475,6 +475,313 @@ var Http = class {
   }
 };
 
+// src/util.ts
+function levenshtein(a, b) {
+  const s = a.toLowerCase();
+  const t = b.toLowerCase();
+  if (s === t) return 0;
+  const prev = Array.from({ length: t.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= s.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= t.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (s[i - 1] === t[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[t.length];
+}
+var AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
+function looksLikeAgentArtifact(meta) {
+  const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
+  return AGENT_WORDS.test(text);
+}
+function daysBetween(a, b) {
+  return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
+}
+async function mapLimited(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const concurrency = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      out[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+var STRUCTURED_ESCAPE_RE = (
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g
+);
+var SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
+var INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
+var LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
+var CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
+var MAX_ESCAPE_PASSES = 4;
+function sanitizeInlineText(input, maxLen = 160) {
+  if (!input) return "";
+  let out = input;
+  for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
+    const next = out.replace(STRUCTURED_ESCAPE_RE, "");
+    if (next === out) break;
+    out = next;
+  }
+  out = out.replace(SIMPLE_ESCAPE_RE, "").replace(INVISIBLE_RE, "").replace(LINE_BREAK_OR_TAB_RE, " ").replace(CONTROL_CHAR_RE, "").replace(/\s+/g, " ").trim();
+  if (Number.isFinite(maxLen) && maxLen > 0) {
+    const chars = Array.from(out);
+    if (chars.length > maxLen) {
+      return maxLen <= 1 ? "\u2026" : `${chars.slice(0, maxLen - 1).join("").trimEnd()}\u2026`;
+    }
+  }
+  return out;
+}
+
+// src/i18n.ts
+var SUPPORTED_LANGS = ["en", "zh"];
+function parseLang(raw) {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "en" || v.startsWith("en-") || v.startsWith("en_")) return "en";
+  if (v === "zh" || v.startsWith("zh-") || v.startsWith("zh_")) return "zh";
+  return null;
+}
+var COLLECTOR_LABELS = {
+  meta: { en: "repository metadata", zh: "\u4ED3\u5E93\u5143\u6570\u636E" },
+  readme: { en: "README", zh: "README \u6587\u6863" },
+  commits: { en: "commit history", zh: "\u63D0\u4EA4\u5386\u53F2" },
+  tree: { en: "file tree", zh: "\u6587\u4EF6\u76EE\u5F55\u6811" },
+  releases: { en: "releases", zh: "\u53D1\u5E03\u7248\u672C" },
+  starHistory: { en: "star history", zh: "\u661F\u6807\u5386\u53F2" },
+  owner: { en: "owner profile", zh: "\u4F5C\u8005\u8D44\u6599" },
+  impersonation: { en: "impersonation check", zh: "\u4EFF\u5192\u68C0\u6D4B" },
+  mcpRegistry: { en: "MCP Registry", zh: "\u5B98\u65B9 MCP Registry" },
+  npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
+  npmLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
+  pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
+  repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
+  timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
+};
+function formatCollectorName(key, lang) {
+  return COLLECTOR_LABELS[key]?.[lang] ?? key;
+}
+var OBFUSCATED_INSTALL_LABELS = {
+  "base64-pipe-shell": {
+    en: "a base64-encoded command piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u901A\u8FC7\u7BA1\u9053\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "base64-herestring-shell": {
+    en: "a base64-encoded here-string piped into a shell",
+    zh: "\u5C06 base64 \u89E3\u7801\u540E\u7684 here-string \u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "download-base64-shell": {
+    en: "a downloaded base64 payload piped into a shell",
+    zh: "\u4E0B\u8F7D base64 \u7F16\u7801\u5185\u5BB9\u5E76\u89E3\u7801\u540E\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
+  },
+  "powershell-encoded": {
+    en: "an encoded PowerShell command",
+    zh: "\u7ECF\u8FC7\u7F16\u7801\u7684 PowerShell \u547D\u4EE4"
+  }
+};
+var RUN_ANYWAY_LABELS = {
+  "run-anyway": {
+    en: 'clicking "More info" / "Run anyway"',
+    zh: '\u70B9\u51FB"\u66F4\u591A\u4FE1\u606F"/"\u4ECD\u8981\u8FD0\u884C"'
+  },
+  smartscreen: {
+    en: "ignoring Windows SmartScreen warnings",
+    zh: "\u5FFD\u7565 Windows SmartScreen \u5B89\u5168\u63D0\u793A"
+  },
+  "disable-av": {
+    en: "disabling antivirus or firewall protection",
+    zh: "\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u9632\u706B\u5899"
+  },
+  "av-exclusion": {
+    en: "adding an antivirus exclusion or allowlist entry",
+    zh: "\u5C06\u6587\u4EF6\u6216\u76EE\u5F55\u52A0\u5165\u6740\u6BD2\u8F6F\u4EF6\u767D\u540D\u5355/\u6392\u9664\u9879"
+  },
+  "no-tech-skill": {
+    en: 'claiming "no technical knowledge needed"',
+    zh: '\u5BA3\u79F0"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"'
+  },
+  "archive-password": {
+    en: "providing a password to unlock a downloaded archive",
+    zh: "\u63D0\u4F9B\u5BC6\u7801\u6765\u89E3\u538B\u4E0B\u8F7D\u7684\u538B\u7F29\u5305"
+  },
+  "double-click-exe": {
+    en: "double-clicking a downloaded executable or script",
+    zh: "\u53CC\u51FB\u8FD0\u884C\u4E0B\u8F7D\u7684\u53EF\u6267\u884C\u6587\u4EF6\u6216\u811A\u672C"
+  }
+};
+function formatPatternList(ids, labels, lang) {
+  const sep = lang === "zh" ? "\u3001" : ", ";
+  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
+}
+function localizedInvalidTargetError(raw) {
+  return {
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+  };
+}
+function localizedLookupError(ecosystem, name, reason, status) {
+  switch (reason) {
+    case "timeout":
+      return {
+        en: `Timed out while looking up ${ecosystem} package "${name}". Check your network connection and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u8D85\u65F6\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002`
+      };
+    case "server-error":
+      return {
+        en: `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\uFF0C${ecosystem} \u670D\u52A1\u5668\u8FD4\u56DE\u4E86 HTTP ${status ?? "5xx"} \u9519\u8BEF\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    case "rate-limit":
+      return {
+        en: `${ecosystem} registry rate-limited the lookup for "${name}". Wait a moment and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u89E6\u53D1\u4E86\u9650\u6D41\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
+      };
+    default:
+      return {
+        en: `Network error while looking up ${ecosystem} package "${name}". Check your internet connection or proxy settings and retry.`,
+        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u53D1\u751F\u7F51\u7EDC\u9519\u8BEF\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002`
+      };
+  }
+}
+function localizedPackageNotFound(ecosystem) {
+  return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
+}
+function localizedPackageWithoutRepo(ecosystem) {
+  return {
+    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
+    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
+function localizedNpmWithoutRepo(opts) {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "\u672A\u77E5";
+  const provEn = opts.hasProvenance ? "yes" : "no";
+  const provZh = opts.hasProvenance ? "\u6709" : "\u65E0";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
+  return {
+    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
+function localizeCheckError(r, lang) {
+  return r.errorLocalized?.[lang] ?? r.error;
+}
+function cliHelpText(version, lang) {
+  if (lang === "zh") {
+    return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
+
+\u7528\u6CD5
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
+  lurecheck hook [--agent claude|codex|cursor]
+      Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
+  lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
+  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+
+\u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
+GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
+  }
+  return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
+
+Usage
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck hook [--agent claude|codex|cursor]
+      agent hook: reads the hook JSON on stdin
+  lurecheck mcp                         run the MCP server (stdio)
+  lurecheck update-ioc                  refresh the public malicious-repo lists
+
+Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
+GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function hookHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+
+\u8BF4\u660E
+  \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 Agent \u7684 PreToolUse / beforeShellExecution hook JSON\uFF0C\u68C0\u67E5\u547D\u4EE4\u6216 URL \u4E2D\u7684\u76EE\u6807\u6765\u6E90\u3002
+  \u68C0\u67E5\u51FA\u9519\u3001\u8D85\u65F6\u6216\u6570\u636E\u4E0D\u5168\u65F6\u4FDD\u6301 fail-open\uFF08\u4E0D\u963B\u585E\u547D\u4EE4\uFF09\u3002
+
+\u9009\u9879
+  --agent <name>   \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex \u6216 cursor\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
+  --plugin         \u4EE5 Claude Code \u63D2\u4EF6\u6A21\u5F0F\u8F93\u51FA\u6392\u67E5\u5EFA\u8BAE
+  -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
+
+\u73AF\u5883\u53D8\u91CF
+  GITHUB_TOKEN / GH_TOKEN     \u63D0\u9AD8 GitHub API \u989D\u5EA6\uFF0860 \u2192 5,000 \u6B21/\u5C0F\u65F6\uFF09
+  LURECHECK_HOOK_TIMEOUT_MS   \u94A9\u5B50\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 15000\uFF09
+  LURECHECK_HIGH_ACTION       \u9AD8\u98CE\u9669\u5904\u7406\u65B9\u5F0F\uFF1Adeny\uFF08\u9ED8\u8BA4\uFF09\u6216 ask
+  LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u9AD8\u98CE\u9669\u751F\u6548\uFF09`;
+  }
+  return `Usage
+  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+
+Description
+  Reads agent PreToolUse / beforeShellExecution hook JSON from stdin and checks target provenance.
+  Stays fail-open on runtime errors, timeouts, or incomplete checks.
+
+Options
+  --agent <name>   Agent protocol: claude, codex, or cursor (auto-detected by default)
+  --plugin         Format inspection hints for Claude Code plugin mode
+  -h, --help       Show this help message
+
+Environment
+  GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 \u2192 5,000 requests/hour)
+  LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
+  LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
+  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
+}
+function cliInvalidAgentError(value, validAgents, lang) {
+  if (value === null) {
+    return lang === "zh" ? `lurecheck hook: --agent \u9700\u8981\u6307\u5B9A Agent \u540D\u79F0\uFF08\u53EF\u9009\uFF1A${validAgents.join("\u3001")}\uFF09\u3002` : `lurecheck hook: --agent requires a value (valid agents: ${validAgents.join(", ")}).`;
+  }
+  return lang === "zh" ? `lurecheck hook: \u4E0D\u652F\u6301\u7684 --agent "${value}"\uFF08\u53EF\u9009\uFF1A${validAgents.join("\u3001")}\uFF09\u3002` : `lurecheck hook: invalid --agent "${value}" (valid agents: ${validAgents.join(", ")}).`;
+}
+function cliUnknownOptionsError(command, unknown, lang) {
+  return lang === "zh" ? `lurecheck ${command}: \u672A\u77E5\u9009\u9879\uFF1A${unknown.join(", ")}` : `lurecheck ${command}: unknown option(s): ${unknown.join(", ")}`;
+}
+function cliMissingTargetError(lang) {
+  return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliInvalidScopeError(value, lang) {
+  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliLangError(command, value, lang) {
+  if (value === null) {
+    return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+  }
+  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+
 // src/target.ts
 var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 var REPO = "[A-Za-z0-9._-]{1,100}";
@@ -637,76 +944,1176 @@ function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
 
-// src/util.ts
-function levenshtein(a, b) {
-  const s = a.toLowerCase();
-  const t = b.toLowerCase();
-  if (s === t) return 0;
-  const prev = Array.from({ length: t.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= s.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= t.length; j++) {
-      const tmp = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (s[i - 1] === t[j - 1] ? 0 : 1));
-      diag = tmp;
-    }
-  }
-  return prev[t.length];
-}
-var AGENT_WORDS = /\b(mcp|skills?|claude|codex|cursor rules|copilot|gemini cli|openclaw|ai agents?|coding agents?|agent skills?)\b/i;
-function looksLikeAgentArtifact(meta) {
-  const text = `${meta.name.replace(/[-_]/g, " ")} ${meta.description} ${meta.topics.join(" ").replace(/-/g, " ")}`;
-  return AGENT_WORDS.test(text);
-}
-function daysBetween(a, b) {
-  return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
-}
-async function mapLimited(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const concurrency = Math.min(Math.max(1, limit), items.length);
-  const workers = Array.from({ length: concurrency }, async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
-}
-function safeDecodeURIComponent(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-var STRUCTURED_ESCAPE_RE = (
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
-  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x80-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g
+// src/parse-command.ts
+var COMMON_NPM = /* @__PURE__ */ new Set([
+  "typescript",
+  "tsc",
+  "tsx",
+  "ts-node",
+  "vite",
+  "vitest",
+  "jest",
+  "eslint",
+  "prettier",
+  "biome",
+  "@biomejs/biome",
+  "create-vite",
+  "create-next-app",
+  "create-react-app",
+  "create-t3-app",
+  "next",
+  "nuxi",
+  "astro",
+  "nodemon",
+  "serve",
+  "http-server",
+  "npm-check-updates",
+  "playwright",
+  "@playwright/test",
+  "wrangler",
+  "vercel",
+  "netlify-cli",
+  "turbo",
+  "nx",
+  "prisma",
+  "drizzle-kit",
+  "shadcn",
+  "shadcn-ui",
+  "@anthropic-ai/claude-code",
+  "@openai/codex",
+  "@google/gemini-cli",
+  "@modelcontextprotocol/inspector",
+  "pnpm",
+  "yarn",
+  "npm",
+  "corepack",
+  "rimraf",
+  "concurrently",
+  "cross-env",
+  "tailwindcss",
+  "@tailwindcss/cli",
+  "esbuild",
+  "tsup",
+  "rollup",
+  "webpack",
+  "webpack-cli",
+  "storybook",
+  "lerna",
+  "changeset",
+  "@changesets/cli",
+  "semantic-release",
+  "husky",
+  "lint-staged",
+  "degit",
+  "giget",
+  "skills",
+  "lurecheck"
+]);
+var COMMON_PYPI = /* @__PURE__ */ new Set([
+  "pytest",
+  "ruff",
+  "black",
+  "mypy",
+  "flake8",
+  "pylint",
+  "isort",
+  "pyright",
+  "basedpyright",
+  "bandit",
+  "pre-commit",
+  "tox",
+  "nox",
+  "coverage",
+  "pip",
+  "setuptools",
+  "wheel",
+  "build",
+  "twine",
+  "virtualenv",
+  "pipenv",
+  "poetry",
+  "pdm",
+  "hatch",
+  "flit",
+  "uv",
+  "pipx",
+  "ipython",
+  "jupyter",
+  "jupyterlab",
+  "notebook",
+  "httpie",
+  "cookiecutter",
+  "mkdocs",
+  "sphinx",
+  "ansible",
+  "awscli",
+  "alembic",
+  "uvicorn",
+  "gunicorn",
+  "celery",
+  "flask",
+  "django",
+  "fastapi",
+  "requests",
+  "httpx",
+  "numpy",
+  "pandas",
+  "scipy",
+  "pydantic",
+  "rich",
+  "click",
+  "typer",
+  "pyyaml",
+  "cryptography",
+  "boto3",
+  "sqlalchemy",
+  "psycopg2",
+  "psycopg2-binary",
+  "redis"
+]);
+var INSTALL_VERBS = /* @__PURE__ */ new Set([
+  "git",
+  "gh",
+  "curl",
+  "wget",
+  "iwr",
+  "irm",
+  "invoke-webrequest",
+  "invoke-restmethod",
+  "pip",
+  "pipx",
+  "uv",
+  "uvx",
+  "npx",
+  "npm",
+  "pnpm",
+  "pnpx",
+  "yarn",
+  "bun",
+  "bunx",
+  "deno",
+  "go",
+  "cargo",
+  "claude",
+  "codex",
+  "gemini",
+  "brew",
+  "degit",
+  "giget",
+  "aria2c",
+  "powershell",
+  "pwsh"
+]);
+var WRAPPERS = /* @__PURE__ */ new Set([
+  "sudo",
+  "env",
+  "time",
+  "nohup",
+  "command",
+  "exec",
+  "nice",
+  "doas",
+  "timeout",
+  "stdbuf",
+  "caffeinate"
+]);
+var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh", "cmd"]);
+var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
+var WRAPPER_VALUE_FLAGS = {
+  sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
+  env: /* @__PURE__ */ new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  nice: /* @__PURE__ */ new Set(["-n", "--adjustment"]),
+  doas: /* @__PURE__ */ new Set(["-u", "-C"]),
+  timeout: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]),
+  stdbuf: /* @__PURE__ */ new Set(["-i", "-o", "-e"])
+};
+var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "--registry",
+  "--cache",
+  "--prefix",
+  "--userconfig",
+  "--workspace",
+  "-w",
+  "-C",
+  "--cwd",
+  "--dir",
+  "--config",
+  "--node-options",
+  "--shell",
+  "--location",
+  "--filter",
+  "-F"
+]);
+var words = (s) => new Set(s.trim().split(/\s+/));
+var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
+var SKILLS_VALUE_FLAGS = words(
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config"
 );
-var SIMPLE_ESCAPE_RE = /\x1b[ -/]*[@-~]/g;
-var INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
-var LINE_BREAK_OR_TAB_RE = /[\r\n\t\u0085\u2028\u2029]/g;
-var CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
-var MAX_ESCAPE_PASSES = 4;
-function sanitizeInlineText(input, maxLen = 160) {
-  if (!input) return "";
-  let out = input;
-  for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
-    const next = out.replace(STRUCTURED_ESCAPE_RE, "");
-    if (next === out) break;
-    out = next;
+var DEGIT_VALUE_FLAGS = words("-m --mode");
+var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var RUNNER_TOOL_DESCRIPTORS = {
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+};
+var PM_INSTALL_SUBS = words("install i add a isntall global");
+var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...RUNNER_VALUE_FLAGS,
+  ...words(
+    "--scope --init-author-name --init-author-email --init-author-url --init-license --init-module --init-type --init-version"
+  )
+]);
+var PACKAGE_MANAGER_DESCRIPTORS = {
+  npm: {
+    runnerSubcommands: words("exec x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create init innit"),
+    createValueFlags: NPM_CREATE_VALUE_FLAGS
+  },
+  pnpm: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  yarn: {
+    runnerSubcommands: words("dlx"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
+  },
+  bun: {
+    runnerSubcommands: words("x"),
+    installSubcommands: PM_INSTALL_SUBS,
+    createSubcommands: words("create"),
+    createValueFlags: RUNNER_VALUE_FLAGS
   }
-  out = out.replace(SIMPLE_ESCAPE_RE, "").replace(INVISIBLE_RE, "").replace(LINE_BREAK_OR_TAB_RE, " ").replace(CONTROL_CHAR_RE, "").replace(/\s+/g, " ").trim();
-  if (Number.isFinite(maxLen) && maxLen > 0) {
-    const chars = Array.from(out);
-    if (chars.length > maxLen) {
-      return maxLen <= 1 ? "\u2026" : `${chars.slice(0, maxLen - 1).join("").trimEnd()}\u2026`;
+};
+var GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+var GH_SUBCOMMAND_RULES = [
+  {
+    match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => /^ext(ensions?)?$/.test(sub0 ?? "") && sub1 === "install",
+    valueFlags: GH_EXT_VALUE_FLAGS,
+    extract: "positional"
+  },
+  {
+    match: (sub0, sub1) => sub0 === "release" && sub1 === "download" || sub0 === "run" && sub1 === "download" || sub0 === "pr" && sub1 === "checkout",
+    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    extract: "repo-flag"
+  }
+];
+var NPM_NON_FETCH = words(
+  "test t tst run run-script start stop restart publish unpublish info view show list ls ll la why explain outdated version whoami login logout config search docs repo bugs help"
+);
+var NON_FETCH_SUBCOMMANDS = {
+  git: words(
+    "commit log push status diff show tag branch grep blame annotate notes stash rebase merge cherry-pick revert reset add rm mv describe shortlog rev-parse rev-list reflog bisect switch checkout restore clean gc help version format-patch request-pull send-email cat-file ls-files ls-tree"
+  ),
+  gh: /* @__PURE__ */ new Set([
+    ...words(
+      "issue api search browse auth label status project secret variable alias config completion help workflow cache ruleset org ssh-key gpg-key"
+    ),
+    ...phrases("pr", "create comment edit view list review close merge diff ready reopen status checks lock unlock"),
+    ...phrases("repo", "view list edit delete archive unarchive rename set-default"),
+    ...phrases("release", "create view list edit delete upload delete-asset"),
+    ...phrases("run", "view list watch rerun cancel delete")
+  ]),
+  npm: NPM_NON_FETCH,
+  pnpm: NPM_NON_FETCH,
+  yarn: NPM_NON_FETCH,
+  bun: NPM_NON_FETCH,
+  pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
+  pipx: words("list uninstall environment help"),
+  uv: /* @__PURE__ */ new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
+  go: words("test vet fmt doc list version env clean help"),
+  cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
+  brew: words("info search list ls home desc uninstall remove rm untap log cat doctor config deps uses outdated help"),
+  deno: words("fmt lint doc info task help")
+};
+var GLOBAL_VALUE_FLAGS = {
+  git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
+  gh: GH_GLOBAL_VALUE_FLAGS,
+  go: words("-C"),
+  cargo: words("-C --config --color --manifest-path")
+};
+var AGENT_CLIS = /* @__PURE__ */ new Set(["claude", "codex", "gemini"]);
+var AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+var CURL_DATA_FLAGS = words(
+  "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out"
+);
+var CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+var WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
+var PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
+var DATA_FLAGS = {
+  curl: CURL_DATA_FLAGS,
+  wget: WGET_DATA_FLAGS,
+  aria2c: WGET_DATA_FLAGS,
+  iwr: PS_WEB_DATA_FLAGS,
+  irm: PS_WEB_DATA_FLAGS,
+  "invoke-webrequest": PS_WEB_DATA_FLAGS,
+  "invoke-restmethod": PS_WEB_DATA_FLAGS
+};
+var PYTHON = /^(?:python|pypy|py)[\d.]*[tw]?$/;
+var PYTHON_INSTALL_MODULES = /* @__PURE__ */ new Set(["pip", "pipx", "uv"]);
+var WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:task)?async)?$/i;
+var SEGMENT_BREAK = /* @__PURE__ */ new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
+var MAX_SUBST_DEPTH = 6;
+function scanBacktick(command, start, inDoubleQuote) {
+  let inner = "";
+  for (let j = start + 1; j < command.length; j++) {
+    const ch = command[j];
+    if (ch === "`") return { commands: inner, raw: inner, end: j };
+    if (ch === "\\" && j + 1 < command.length) {
+      const next = command[++j];
+      const escapes = next === "\\" || next === "$" || next === "`" || inDoubleQuote && next === '"';
+      inner += escapes ? next : ch + next;
+    } else {
+      inner += ch;
     }
   }
+  return null;
+}
+var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
+var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+function heredocEnd(command, from, delimiter, stripTabs) {
+  for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
+    const eol = command.indexOf("\n", at + 1);
+    const line = command.slice(at + 1, eol === -1 ? command.length : eol).replace(/\r$/, "");
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) return at;
+  }
+  return -1;
+}
+function scanDollarParen(command, start, depth) {
+  let parenDepth = 1;
+  let innerQuote = null;
+  let commands = "";
+  let copied = start + 2;
+  let lineStart = start + 2;
+  const heredocs = [];
+  for (let j = start + 2; j < command.length; j++) {
+    const ch = command[j];
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      continue;
+    }
+    if (ch === "\\") {
+      j++;
+      continue;
+    }
+    if (ch === "`") {
+      const sub = scanBacktick(command, j, innerQuote !== null);
+      if (!sub) return null;
+      j = sub.end;
+      continue;
+    }
+    if (innerQuote) {
+      if (ch === '"') {
+        innerQuote = null;
+      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, j, depth + 1);
+        if (!sub) return null;
+        j = sub.end;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      innerQuote = ch;
+    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]))) {
+      const eol = command.indexOf("\n", j);
+      if (eol === -1) return null;
+      j = eol - 1;
+    } else if (ch === "<" && command[j + 1] === "<") {
+      if (command[j + 2] === "<") {
+        j += 2;
+        continue;
+      }
+      HEREDOC.lastIndex = j;
+      const m = HEREDOC.exec(command);
+      if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
+      j += m ? m[0].length - 1 : 1;
+    } else if (ch === "\n") {
+      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const bodyStart = j;
+      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+        const end = heredocEnd(command, j, delimiter, stripTabs);
+        if (end === -1) return null;
+        const eol = command.indexOf("\n", end + 1);
+        if (eol === -1) return null;
+        j = eol;
+      }
+      if (isData) {
+        commands += command.slice(copied, bodyStart);
+        copied = j;
+      }
+      lineStart = j + 1;
+    } else if (ch === "(") {
+      parenDepth++;
+    } else if (ch === ")" && --parenDepth === 0) {
+      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+    }
+  }
+  return null;
+}
+function tokenize(command) {
+  return tokenizeInternal(command, 0);
+}
+function tokenizeInternal(command, depth) {
+  const segments = [];
+  let pendingSegments = [];
+  let cur = [];
+  let tok = "";
+  let inTok = false;
+  let quote = null;
+  const push = () => {
+    if (inTok) cur.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  const endSegment = () => {
+    push();
+    if (cur.length) segments.push(cur);
+    cur = [];
+    if (pendingSegments.length) {
+      segments.push(...pendingSegments);
+      pendingSegments = [];
+    }
+  };
+  let unclosed = false;
+  const substitution = (at, inDoubleQuote) => {
+    const isBacktick = command[at] === "`";
+    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || command[at] === "$" && command[at + 1] === "(")) {
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (!sub) {
+      unclosed = true;
+      return null;
+    }
+    const script = inDoubleQuote ? sub.commands : sub.raw;
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    return sub.end;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) {
+        quote = null;
+      } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
+        tok += command[++i];
+      } else {
+        const end = quote === '"' ? substitution(i, true) : null;
+        tok += end === null ? c : command.slice(i, end + 1);
+        i = end ?? i;
+      }
+      continue;
+    }
+    if (c === "#" && !inTok) {
+      while (i < command.length && command[i] !== "\n") i++;
+      endSegment();
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === "\\" && i + 1 < command.length) {
+      const next = command[++i];
+      if (next === "\r" && command[i + 1] === "\n") {
+        i++;
+      } else if (next !== "\n" && next !== "\r") {
+        tok += next;
+        inTok = true;
+      }
+    } else if (c === " " || c === "	") {
+      push();
+    } else if (SEGMENT_BREAK.has(c)) {
+      endSegment();
+    } else if (c === ">" || c === "<") {
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        push();
+      }
+      if (c === "<" && command.slice(i, i + 3) === "<<<") {
+        cur.push("<<<");
+        i += 2;
+        continue;
+      }
+      if (c === "<" && command[i + 1] === "<") {
+        i++;
+        continue;
+      }
+      while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&"))
+        i++;
+      while (i + 1 < command.length && (command[i + 1] === " " || command[i + 1] === "	")) i++;
+      let rq = null;
+      while (i + 1 < command.length) {
+        const nc = command[i + 1];
+        if (rq) {
+          i++;
+          if (nc === rq) {
+            rq = null;
+          } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
+            i++;
+          } else if (rq === '"') {
+            i = substitution(i, true) ?? i;
+          }
+        } else if (nc === "'" || nc === '"') {
+          rq = nc;
+          i++;
+        } else if (nc === "\\") {
+          i++;
+          if (i + 1 < command.length) i++;
+        } else if (nc === "$" || nc === "`") {
+          const end = substitution(i + 1, false);
+          if (end === null && nc === "`") break;
+          i = end ?? i + 1;
+        } else if (nc === " " || nc === "	" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
+          break;
+        } else {
+          i++;
+        }
+      }
+    } else if (c === "$" && command[i + 1] === "(") {
+      endSegment();
+      i++;
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  endSegment();
+  return segments;
+}
+function basename2(p) {
+  const name = (p.split(/[\\/]/).pop() ?? p).toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  return /^pip-?\d[\d.]*$/.test(name) ? "pip" : name;
+}
+function stripVersion(spec) {
+  const aliasMatch = /^.+@npm:(.+)$/i.exec(spec);
+  const effective = aliasMatch ? aliasMatch[1] : spec;
+  if (effective.startsWith("@")) {
+    const at2 = effective.indexOf("@", 1);
+    return at2 === -1 ? effective : effective.slice(0, at2);
+  }
+  const at = effective.indexOf("@");
+  return at === -1 ? effective : effective.slice(0, at);
+}
+function unwrapAliasTarget(spec) {
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  if (at <= 0 || at === spec.length - 1) return null;
+  return spec.slice(at + 1);
+}
+function githubRefFromPackageSpec(spec) {
+  const direct = githubShortRefFromString(spec) ?? githubRefFromString(spec);
+  if (direct) return direct;
+  const aliasTarget = unwrapAliasTarget(spec);
+  if (!aliasTarget) return null;
+  return githubShortRefFromString(aliasTarget) ?? githubRefFromString(aliasTarget);
+}
+function isLocalPath(s) {
+  return /^(\.{1,2}(\/|$)|\/|~|[A-Za-z]:\\|file:)/.test(s) || /\.(tgz|tar\.gz)$/.test(s);
+}
+function isExplicitGithubSpec(spec) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return false;
+  return githubRefFromPackageSpec(spec) !== null;
+}
+function packageTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromPackageSpec(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = stripVersion(spec).toLowerCase();
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+    return;
+  out.push({ kind: "npm", name, raw: spec });
+}
+function createPackageTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const shortRef = githubShortRefFromString(spec);
+  if (shortRef) {
+    out.push({ kind: "github", ref: shortRef, raw: spec });
+    return;
+  }
+  const ref = githubRefFromString(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const stripped = stripVersion(spec).toLowerCase();
+  let normalized;
+  if (stripped.startsWith("@")) {
+    const slash = stripped.indexOf("/");
+    if (slash === -1) {
+      normalized = `${stripped}/create`;
+    } else {
+      const scope = stripped.slice(0, slash);
+      const pkg = stripped.slice(slash + 1);
+      if (!pkg) return;
+      normalized = pkg === "create" || pkg.startsWith("create-") ? `${scope}/${pkg}` : `${scope}/create-${pkg}`;
+    }
+  } else {
+    normalized = stripped.startsWith("create-") ? stripped : `create-${stripped}`;
+  }
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(normalized)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(normalized) || normalized.startsWith("@modelcontextprotocol/server-") || normalized.startsWith("@types/"))) {
+    return;
+  }
+  out.push({ kind: "npm", name: normalized, raw: spec });
+}
+function extractRunnerToolTarget(toolName, args, out) {
+  const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
+  if (!desc) return;
+  const pos = positionalArgs(args, desc.valueFlags);
+  if (desc.subcommands) {
+    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
+    const spec2 = pos[1 + desc.targetIndex];
+    if (spec2) packageTarget(spec2, out, { skipCommon: false });
+    return;
+  }
+  const spec = pos[desc.targetIndex];
+  if (spec) packageTarget(spec, out, { skipCommon: false });
+}
+var PIP_VALUE_FLAGS = words(
+  "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
+);
+var UV_TOOL_VALUE_FLAGS = words(
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable --with-executables-from -C --config-setting --env-file --bin-dir --tool-dir"
+);
+var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...UV_TOOL_VALUE_FLAGS,
+  ...words(
+    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package --refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color --allow-insecure-host"
+  )
+]);
+var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
+function parsePypiSpec(spec) {
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed.startsWith("-") || isLocalPath(trimmed)) return null;
+  if (/:\/\//.test(trimmed) || /^git\+/i.test(trimmed)) return null;
+  if (/\.(whl|zip|egg|tar\.gz|tar\.bz2|tgz)$/i.test(trimmed) || /[\\/]/.test(trimmed)) return null;
+  const head = trimmed.split(";")[0].trim().replace(/\[[^\]]*\]$/, "").replace(/(?:\[[^\]]*\])?\s*(?:===?|!=|~=|<=?|>=?|@).*$/, "").trim();
+  if (!PYPI_NAME_RE.test(head)) return null;
+  return normalizePypiName(head);
+}
+function pypiTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  const ref = githubRefFromString(spec);
+  if (ref) {
+    out.push({ kind: "github", ref, raw: spec });
+    return;
+  }
+  const name = parsePypiSpec(spec);
+  if (!name) return;
+  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  out.push({ kind: "pypi", name, raw: spec });
+}
+function splitWithSpecs(val) {
+  return val.split(/,(?![<>=!~])/).map((s) => s.trim()).filter(Boolean);
+}
+function consumeUvWith(args, i, out, opts) {
+  const a = args[i];
+  let spec = null;
+  let next = i;
+  if (a === "--with" || a === "-w") {
+    if (args[i + 1]) spec = args[++next];
+    else return i;
+  } else if (a.startsWith("--with=")) {
+    spec = a.slice(7);
+  } else if (a.startsWith("-w=")) {
+    spec = a.slice(3);
+  } else if (a.startsWith("-w") && a.length > 2) {
+    spec = a.slice(2);
+  } else {
+    return null;
+  }
+  if (spec) {
+    for (const s of splitWithSpecs(spec)) pypiTarget(s, out, opts);
+  }
+  return next;
+}
+function extractUvTool(args, out, opts) {
+  let hasFrom = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--from") {
+      hasFrom = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (a.startsWith("--from=")) {
+      hasFrom = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else {
+      const consumed = consumeUvWith(args, i, out, opts);
+      if (consumed !== null) {
+        i = consumed;
+      } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a === "--") {
+        i++;
+        break;
+      } else if (!a.startsWith("-")) {
+        break;
+      }
+    }
+  }
+  if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+}
+function extractUvRun(args, out, opts) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const consumed = consumeUvWith(args, i, out, opts);
+    if (consumed !== null) {
+      i = consumed;
+    } else if (a === "<<<" || UV_RUN_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--" || !a.startsWith("-")) {
+      break;
+    }
+  }
+}
+function extractPipInstall(args, out, opts) {
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (afterDoubleDash) {
+      pypiTarget(a, out, opts);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  }
+}
+function extractPipx(subcmd, args, out, opts) {
+  let hasSpec = false;
+  let editable = false;
+  const names = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (subcmd === "run" && a === "--spec") {
+      hasSpec = true;
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "run" && a.startsWith("--spec=")) {
+      hasSpec = true;
+      pypiTarget(a.slice(7), out, opts);
+    } else if (subcmd === "install" && a === "--preinstall") {
+      if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+      editable = true;
+    } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (!a.startsWith("-")) {
+      names.push(a);
+      if (subcmd === "run") break;
+    }
+  }
+  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
+}
+function runnerPackage(args) {
+  const explicit = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-p" || a === "--package") {
+      if (args[i + 1]) explicit.push(args[++i]);
+    } else if (a.startsWith("--package=")) {
+      explicit.push(a.slice(10));
+    } else if (a.startsWith("-p=")) {
+      explicit.push(a.slice(3));
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--") {
+      i++;
+      break;
+    } else if (!a.startsWith("-")) {
+      break;
+    }
+  }
+  return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
+}
+function stripWrappers(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const cur = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cur)) {
+      i++;
+      continue;
+    }
+    const w = basename2(cur);
+    if (!WRAPPERS.has(w)) break;
+    i++;
+    const valFlags = WRAPPER_VALUE_FLAGS[w];
+    while (i < tokens.length && tokens[i].startsWith("-")) {
+      const f = tokens[i];
+      i++;
+      if (f === "--") break;
+      if (valFlags?.has(f) && i < tokens.length) i++;
+    }
+    if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i])) i++;
+  }
+  return tokens.slice(i);
+}
+function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  const out = [];
+  let afterDoubleDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (afterDoubleDash) {
+      out.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) out.push(a);
+  }
   return out;
+}
+function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) return { value: a, index: i };
+  }
+  return null;
+}
+function mayFetch(verb, args) {
+  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
+  if (!nonFetch) return true;
+  const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  let path = "";
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (valueFlags.has(a)) {
+      i++;
+    } else if (a.startsWith("-")) {
+      if (!a.includes("=")) return true;
+    } else if (!(verb === "cargo" && a.startsWith("+"))) {
+      if (nonFetch.has(path ? `${path} ${a}` : a)) return false;
+      if (path) return true;
+      path = a;
+    }
+  }
+  return true;
+}
+function dataFlagValue(verb, arg) {
+  const flags = DATA_FLAGS[verb];
+  if (!flags || !arg.startsWith("-")) return null;
+  const name = flags === PS_WEB_DATA_FLAGS ? arg.toLowerCase() : arg;
+  if (flags.has(name)) return "next";
+  const cut = name.search(/[=:]/);
+  if (cut > 0 && flags.has(name.slice(0, cut))) return "inline";
+  if (verb === "curl" && /^-[A-Za-z]{2}/.test(arg)) {
+    const at = [...arg].findIndex((c, i) => i > 0 && CURL_SHORT_VALUE.has(c));
+    if (at > 0 && flags.has(`-${arg[at]}`)) return at === arg.length - 1 ? "next" : "inline";
+  }
+  return null;
+}
+function pushGithubUrls(verb, args, out) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    const ref = githubRefFromString(a);
+    if (ref) out.push({ kind: "github", ref, raw: a });
+  }
+}
+function pythonModule(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--check-hash-based-pycs") {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-") || a === "-" || a === "--") return null;
+    if (/^-(?:-|\d|V:)/.test(a)) continue;
+    const at = a.search(/[cmWX]/);
+    if (at === -1) continue;
+    const inline = a.slice(at + 1);
+    if (a[at] === "c") return null;
+    if (a[at] === "m") return inline ? [inline, ...args.slice(i + 1)] : args.slice(i + 1);
+    if (!inline) i++;
+  }
+  return null;
+}
+function analyzeScript(script, out, opts, depth = 0) {
+  const segments = tokenize(script);
+  segments.forEach((seg, i) => {
+    analyzeSegment(seg, out, opts, depth);
+    if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1])) return;
+    const url = segments[i + 1]?.[0];
+    const ref = url ? githubRefFromString(url) : null;
+    if (ref) out.push({ kind: "github", ref, raw: url });
+  });
+}
+function analyzeSegment(tokens, out, opts, depth = 0) {
+  const t = stripWrappers(tokens);
+  if (!t.length) return;
+  const verb = basename2(t[0]);
+  const args = t.slice(1);
+  if (verb === "eval" && depth < 3) {
+    const scriptArgs = args[0] === "--" ? args.slice(1) : args;
+    const script = scriptArgs.join(" ").trim();
+    if (script) analyzeScript(script, out, opts, depth + 1);
+    return;
+  }
+  if (verb === "cmd" && depth < 3) {
+    const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    return;
+  }
+  if (SHELLS.has(verb) && depth < 3) {
+    const isPs = verb === "powershell" || verb === "pwsh";
+    let psValueFlag = false;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "<<<") {
+        if (args[i + 1]) analyzeScript(args[i + 1], out, opts, depth + 1);
+        return;
+      }
+      if (a === "--") break;
+      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
+      if (isCmdFlag) {
+        let next = i + 1;
+        if (!isPs && args[next] === "--") next++;
+        if (args[next]) {
+          const script = isPs ? args.slice(next).join(" ") : args[next];
+          analyzeScript(script, out, opts, depth + 1);
+        }
+        if (psValueFlag) break;
+        return;
+      }
+      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+        psValueFlag = true;
+        i++;
+        continue;
+      }
+      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
+        i++;
+        continue;
+      }
+      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
+    }
+    const hsIdx = args.indexOf("<<<");
+    if (hsIdx !== -1 && args[hsIdx + 1]) {
+      analyzeScript(args[hsIdx + 1], out, opts, depth + 1);
+      return;
+    }
+  }
+  if (PYTHON.test(verb)) {
+    const module = pythonModule(args);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, depth);
+    return;
+  }
+  if (!INSTALL_VERBS.has(verb)) return;
+  if (!mayFetch(verb, args)) return;
+  pushGithubUrls(verb, args, out);
+  const sub = positionalArgs(args);
+  if (verb === "gh") {
+    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const specs = [];
+    for (const rule of GH_SUBCOMMAND_RULES) {
+      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (rule.extract === "positional") {
+        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
+        specs.push(rulePos[2]);
+      } else {
+        args.forEach((a, i) => {
+          if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
+          else if (/^(-R|--repo)=/.test(a)) specs.push(a.slice(a.indexOf("=") + 1));
+        });
+      }
+    }
+    for (const spec of specs) {
+      const tg = spec ? parseTarget(spec) : null;
+      if (tg?.kind === "github") out.push(tg);
+    }
+  }
+  if (verb === "brew" && (sub[0] === "tap" || sub[0] === "install" || sub[0] === "reinstall")) {
+    for (const s of sub.slice(1)) {
+      const m = s.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(\/[^/]+)?$/);
+      if (!m || m[1].toLowerCase() === "homebrew") continue;
+      if (sub[0] !== "tap" && !m[3]) continue;
+      const repo = m[2].startsWith("homebrew-") ? m[2] : `homebrew-${m[2]}`;
+      const ref = refFromMatch(m[1], repo);
+      if (ref) out.push({ kind: "github", ref, raw: s });
+    }
+  }
+  if (verb === "degit" || verb === "giget") {
+    extractRunnerToolTarget(verb, args, out);
+  }
+  if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
+    for (const a of args) {
+      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
+    }
+  }
+  if (verb === "uvx") {
+    extractUvTool(args, out, opts);
+    return;
+  }
+  if (verb === "uv") {
+    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS);
+    if (first?.value === "tool") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS);
+      if (second?.value === "run" || second?.value === "install") {
+        extractUvTool(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "run") {
+      extractUvRun(args.slice(first.index + 1), out, opts);
+      return;
+    }
+    if (first?.value === "pip") {
+      const rest = args.slice(first.index + 1);
+      const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
+      if (second?.value === "install" && !opts.skipCommon) {
+        extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+  }
+  if (verb === "pip") {
+    const first = findFirstPositional(args, PIP_VALUE_FLAGS);
+    if (first?.value === "install" && !opts.skipCommon) {
+      extractPipInstall(args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+  if (verb === "pipx") {
+    const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
+    if (first?.value === "run" || first?.value === "install") {
+      extractPipx(first.value, args.slice(first.index + 1), out, opts);
+      return;
+    }
+  }
+  const firstPos = findFirstPositional(args);
+  const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : pm && firstPos && pm.runnerSubcommands.has(firstPos.value) ? args.slice(firstPos.index + 1) : null;
+  if (runner) {
+    const { pkg, rest, explicit } = runnerPackage(runner);
+    for (const e of explicit) packageTarget(e, out, opts);
+    if (pkg) {
+      const name = stripVersion(pkg).toLowerCase();
+      extractRunnerToolTarget(name, rest, out);
+      if (!explicit.length) packageTarget(pkg, out, opts);
+    }
+    return;
+  }
+  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
+    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+    if (createTarget) createPackageTarget(createTarget.value, out, opts);
+    return;
+  }
+  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
+    const ddIdx = args.indexOf("--");
+    const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
+    const locIdx = flagArgs.indexOf("--location");
+    const global = sub[0] === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
+    const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
+    for (const p of pkgs) {
+      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
+      packageTarget(p, out, opts);
+    }
+    return;
+  }
+  if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
+    const mcpFlags = /* @__PURE__ */ new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
+    const mcpSub = positionalArgs(args, mcpFlags);
+    const dd = args.indexOf("--");
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
+      if (dd !== -1) {
+        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+      } else {
+        const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
+        const start = nameIdx !== -1 ? nameIdx + 1 : 2;
+        const cmdIdx = args.findIndex(
+          (a, idx) => idx >= start && (INSTALL_VERBS.has(basename2(a)) || WRAPPERS.has(basename2(a)) || SHELLS.has(basename2(a)))
+        );
+        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+      }
+    }
+    if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
+      for (const a of args) {
+        if (!a.trim().startsWith("{")) continue;
+        try {
+          const parsed = JSON.parse(a);
+          if (typeof parsed.command === "string") {
+            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
+            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+          }
+        } catch {
+        }
+      }
+    }
+    if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
+      packageTarget(mcpSub[3], out, { skipCommon: false });
+    }
+  }
+}
+function dedupeTargetsDetailed(out, limit) {
+  const seen = /* @__PURE__ */ new Set();
+  const unique = [];
+  for (const t of out) {
+    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(t);
+  }
+  const cap = Math.max(0, limit);
+  const targets = unique.slice(0, cap);
+  const uncheckedTargets = unique.slice(cap);
+  return {
+    targets,
+    truncated: uncheckedTargets.length > 0,
+    totalCount: unique.length,
+    uncheckedTargets
+  };
+}
+function extractTargetsDetailed(command, opts = {}) {
+  const out = [];
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+function extractTargetsFromArgvDetailed(argv, opts = {}) {
+  const out = [];
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
+  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+}
+function extractTargets(command, opts = {}) {
+  return extractTargetsDetailed(command, opts).targets;
 }
 
 // src/github/client.ts
@@ -991,240 +2398,6 @@ var GitHubClient = class _GitHubClient {
   }
 };
 
-// src/i18n.ts
-var SUPPORTED_LANGS = ["en", "zh"];
-function parseLang(raw) {
-  if (!raw) return null;
-  const v = raw.trim().toLowerCase();
-  if (v === "en" || v.startsWith("en-") || v.startsWith("en_")) return "en";
-  if (v === "zh" || v.startsWith("zh-") || v.startsWith("zh_")) return "zh";
-  return null;
-}
-var COLLECTOR_LABELS = {
-  meta: { en: "repository metadata", zh: "\u4ED3\u5E93\u5143\u6570\u636E" },
-  readme: { en: "README", zh: "README \u6587\u6863" },
-  commits: { en: "commit history", zh: "\u63D0\u4EA4\u5386\u53F2" },
-  tree: { en: "file tree", zh: "\u6587\u4EF6\u76EE\u5F55\u6811" },
-  releases: { en: "releases", zh: "\u53D1\u5E03\u7248\u672C" },
-  starHistory: { en: "star history", zh: "\u661F\u6807\u5386\u53F2" },
-  owner: { en: "owner profile", zh: "\u4F5C\u8005\u8D44\u6599" },
-  impersonation: { en: "impersonation check", zh: "\u4EFF\u5192\u68C0\u6D4B" },
-  mcpRegistry: { en: "MCP Registry", zh: "\u5B98\u65B9 MCP Registry" },
-  npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
-  pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
-  ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
-  repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
-  timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
-};
-function formatCollectorName(key, lang) {
-  return COLLECTOR_LABELS[key]?.[lang] ?? key;
-}
-var OBFUSCATED_INSTALL_LABELS = {
-  "base64-pipe-shell": {
-    en: "a base64-encoded command piped into a shell",
-    zh: "\u5C06 base64 \u89E3\u7801\u540E\u901A\u8FC7\u7BA1\u9053\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
-  },
-  "base64-herestring-shell": {
-    en: "a base64-encoded here-string piped into a shell",
-    zh: "\u5C06 base64 \u89E3\u7801\u540E\u7684 here-string \u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
-  },
-  "download-base64-shell": {
-    en: "a downloaded base64 payload piped into a shell",
-    zh: "\u4E0B\u8F7D base64 \u7F16\u7801\u5185\u5BB9\u5E76\u89E3\u7801\u540E\u4EA4\u7ED9 shell \u6267\u884C\u7684\u547D\u4EE4"
-  },
-  "powershell-encoded": {
-    en: "an encoded PowerShell command",
-    zh: "\u7ECF\u8FC7\u7F16\u7801\u7684 PowerShell \u547D\u4EE4"
-  }
-};
-var RUN_ANYWAY_LABELS = {
-  "run-anyway": {
-    en: 'clicking "More info" / "Run anyway"',
-    zh: '\u70B9\u51FB"\u66F4\u591A\u4FE1\u606F"/"\u4ECD\u8981\u8FD0\u884C"'
-  },
-  smartscreen: {
-    en: "ignoring Windows SmartScreen warnings",
-    zh: "\u5FFD\u7565 Windows SmartScreen \u5B89\u5168\u63D0\u793A"
-  },
-  "disable-av": {
-    en: "disabling antivirus or firewall protection",
-    zh: "\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u9632\u706B\u5899"
-  },
-  "av-exclusion": {
-    en: "adding an antivirus exclusion or allowlist entry",
-    zh: "\u5C06\u6587\u4EF6\u6216\u76EE\u5F55\u52A0\u5165\u6740\u6BD2\u8F6F\u4EF6\u767D\u540D\u5355/\u6392\u9664\u9879"
-  },
-  "no-tech-skill": {
-    en: 'claiming "no technical knowledge needed"',
-    zh: '\u5BA3\u79F0"\u4E0D\u9700\u8981\u4EFB\u4F55\u6280\u672F\u77E5\u8BC6"'
-  },
-  "archive-password": {
-    en: "providing a password to unlock a downloaded archive",
-    zh: "\u63D0\u4F9B\u5BC6\u7801\u6765\u89E3\u538B\u4E0B\u8F7D\u7684\u538B\u7F29\u5305"
-  },
-  "double-click-exe": {
-    en: "double-clicking a downloaded executable or script",
-    zh: "\u53CC\u51FB\u8FD0\u884C\u4E0B\u8F7D\u7684\u53EF\u6267\u884C\u6587\u4EF6\u6216\u811A\u672C"
-  }
-};
-function formatPatternList(ids, labels, lang) {
-  const sep = lang === "zh" ? "\u3001" : ", ";
-  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
-}
-function localizedInvalidTargetError(raw) {
-  return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
-  };
-}
-function localizedLookupError(ecosystem, name, reason, status) {
-  switch (reason) {
-    case "timeout":
-      return {
-        en: `Timed out while looking up ${ecosystem} package "${name}". Check your network connection and retry.`,
-        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u8D85\u65F6\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\u3002`
-      };
-    case "server-error":
-      return {
-        en: `${ecosystem} registry returned HTTP ${status ?? "5xx"} while looking up "${name}". Wait a moment and retry.`,
-        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\uFF0C${ecosystem} \u670D\u52A1\u5668\u8FD4\u56DE\u4E86 HTTP ${status ?? "5xx"} \u9519\u8BEF\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
-      };
-    case "rate-limit":
-      return {
-        en: `${ecosystem} registry rate-limited the lookup for "${name}". Wait a moment and retry.`,
-        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u89E6\u53D1\u4E86\u9650\u6D41\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`
-      };
-    default:
-      return {
-        en: `Network error while looking up ${ecosystem} package "${name}". Check your internet connection or proxy settings and retry.`,
-        zh: `\u67E5\u8BE2 ${ecosystem} \u5305 "${name}" \u65F6\u53D1\u751F\u7F51\u7EDC\u9519\u8BEF\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002`
-      };
-  }
-}
-function localizedPackageNotFound(ecosystem) {
-  return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
-}
-function localizedPackageWithoutRepo(ecosystem) {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
-function localizedNpmWithoutRepo(opts) {
-  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
-  const latestEn = latest || "unknown";
-  const latestZh = latest || "\u672A\u77E5";
-  const provEn = opts.hasProvenance ? "yes" : "no";
-  const provZh = opts.hasProvenance ? "\u6709" : "\u65E0";
-  if (opts.host) {
-    const host = sanitizeInlineText(opts.host, 120);
-    return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-    };
-  }
-  return {
-    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-    zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
-function localizeCheckError(r, lang) {
-  return r.errorLocalized?.[lang] ?? r.error;
-}
-function cliHelpText(version, lang) {
-  if (lang === "zh") {
-    return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
-
-\u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
-  lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
-  lurecheck hook [--agent claude|codex|cursor]
-      Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
-  lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
-  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
-
-\u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
-GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
-  }
-  return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
-
-Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
-  lurecheck hook [--agent claude|codex|cursor]
-      agent hook: reads the hook JSON on stdin
-  lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
-
-Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
-GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
-}
-function hookHelpText(lang) {
-  if (lang === "zh") {
-    return `\u7528\u6CD5
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
-
-\u8BF4\u660E
-  \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 Agent \u7684 PreToolUse / beforeShellExecution hook JSON\uFF0C\u68C0\u67E5\u547D\u4EE4\u6216 URL \u4E2D\u7684\u76EE\u6807\u6765\u6E90\u3002
-  \u68C0\u67E5\u51FA\u9519\u3001\u8D85\u65F6\u6216\u6570\u636E\u4E0D\u5168\u65F6\u4FDD\u6301 fail-open\uFF08\u4E0D\u963B\u585E\u547D\u4EE4\uFF09\u3002
-
-\u9009\u9879
-  --agent <name>   \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex \u6216 cursor\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
-  --plugin         \u4EE5 Claude Code \u63D2\u4EF6\u6A21\u5F0F\u8F93\u51FA\u6392\u67E5\u5EFA\u8BAE
-  -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
-
-\u73AF\u5883\u53D8\u91CF
-  GITHUB_TOKEN / GH_TOKEN     \u63D0\u9AD8 GitHub API \u989D\u5EA6\uFF0860 \u2192 5,000 \u6B21/\u5C0F\u65F6\uFF09
-  LURECHECK_HOOK_TIMEOUT_MS   \u94A9\u5B50\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 15000\uFF09
-  LURECHECK_HIGH_ACTION       \u9AD8\u98CE\u9669\u5904\u7406\u65B9\u5F0F\uFF1Adeny\uFF08\u9ED8\u8BA4\uFF09\u6216 ask
-  LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u9AD8\u98CE\u9669\u751F\u6548\uFF09`;
-  }
-  return `Usage
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
-
-Description
-  Reads agent PreToolUse / beforeShellExecution hook JSON from stdin and checks target provenance.
-  Stays fail-open on runtime errors, timeouts, or incomplete checks.
-
-Options
-  --agent <name>   Agent protocol: claude, codex, or cursor (auto-detected by default)
-  --plugin         Format inspection hints for Claude Code plugin mode
-  -h, --help       Show this help message
-
-Environment
-  GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 \u2192 5,000 requests/hour)
-  LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
-  LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
-  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
-}
-function cliInvalidAgentError(value, validAgents, lang) {
-  if (value === null) {
-    return lang === "zh" ? `lurecheck hook: --agent \u9700\u8981\u6307\u5B9A Agent \u540D\u79F0\uFF08\u53EF\u9009\uFF1A${validAgents.join("\u3001")}\uFF09\u3002` : `lurecheck hook: --agent requires a value (valid agents: ${validAgents.join(", ")}).`;
-  }
-  return lang === "zh" ? `lurecheck hook: \u4E0D\u652F\u6301\u7684 --agent "${value}"\uFF08\u53EF\u9009\uFF1A${validAgents.join("\u3001")}\uFF09\u3002` : `lurecheck hook: invalid --agent "${value}" (valid agents: ${validAgents.join(", ")}).`;
-}
-function cliUnknownOptionsError(command, unknown, lang) {
-  return lang === "zh" ? `lurecheck ${command}: \u672A\u77E5\u9009\u9879\uFF1A${unknown.join(", ")}` : `lurecheck ${command}: unknown option(s): ${unknown.join(", ")}`;
-}
-function cliMissingTargetError(lang) {
-  return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
-}
-function cliInvalidScopeError(value, lang) {
-  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
-}
-function cliLangError(command, value, lang) {
-  if (value === null) {
-    return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
-  }
-  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
-}
-
 // src/score.ts
 var HIGH_THRESHOLD = 60;
 var REVIEW_THRESHOLD = 30;
@@ -1425,464 +2598,6 @@ var IocStore = class _IocStore {
     return source ? { source } : null;
   }
 };
-
-// src/sources/registries.ts
-var MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
-var DAY = 24 * 60 * 60 * 1e3;
-function registryError(registry, { status, ...rest }) {
-  const message = `${registry} HTTP ${status}`;
-  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
-  if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
-  return new Error(message);
-}
-async function lookupMcpRegistry(http, ref, signal, onStale) {
-  const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
-  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
-  if (response.status !== 200) throw registryError("MCP registry", response);
-  const data = JSON.parse(response.body);
-  const want = refKey(ref);
-  const names = [];
-  for (const entry of data.servers ?? []) {
-    const repoUrl = entry.server?.repository?.url ?? entry.repository?.url;
-    const name = entry.server?.name ?? entry.name;
-    if (!repoUrl || !name) continue;
-    const r = githubRefFromString(repoUrl);
-    if (r && refKey(r) === want && !names.includes(name)) names.push(name);
-  }
-  return { listed: names.length > 0, names };
-}
-function isDomainNamespace(serverName) {
-  const ns = serverName.split("/")[0] ?? "";
-  return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
-}
-var NON_GITHUB_SHORTHAND_HOSTS = {
-  gitlab: "gitlab.com",
-  bitbucket: "bitbucket.org",
-  sourcehut: "git.sr.ht",
-  gist: "gist.github.com"
-};
-var GITHUB_HOSTS = /* @__PURE__ */ new Set(["github.com", "raw.githubusercontent.com", "codeload.github.com"]);
-var REPO_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "git:", "ssh:"]);
-var SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
-var SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
-var SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
-function extractNonGithubRepo(raw) {
-  const shorthand = raw.match(SHORTHAND_HOST_RE);
-  if (shorthand?.[1]) {
-    const host = NON_GITHUB_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
-    return host ? { url: raw, host } : null;
-  }
-  const normalized = raw.replace(/^git\+/i, "").replace(SCP_GENERIC_COLON, "$1/");
-  try {
-    const parsed = new URL(normalized);
-    if (!REPO_URL_PROTOCOLS.has(parsed.protocol)) return null;
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
-    if (!host || GITHUB_HOSTS.has(host)) return null;
-    return { url: raw, host };
-  } catch {
-  }
-  const scp = raw.match(SCP_SSH_RE);
-  if (scp?.[1]) {
-    const host = scp[1].toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
-    if (!host || GITHUB_HOSTS.has(host)) return null;
-    return { url: raw, host };
-  }
-  return null;
-}
-function parseRepoField(raw) {
-  const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
-  if (!repoUrl) return null;
-  const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
-  if (github) return { github };
-  const nonGithub = extractNonGithubRepo(repoUrl);
-  if (nonGithub) return { github: null, url: nonGithub.url, host: nonGithub.host };
-  return null;
-}
-function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
-  const repo = parseRepoField(repoRaw);
-  const bugs = parseRepoField(bugsRaw);
-  const homepage = parseRepoField(homepageRaw);
-  const github = repo?.github ?? bugs?.github ?? homepage?.github ?? null;
-  if (github) return { repository: github };
-  const external = repo ?? bugs;
-  return {
-    repository: null,
-    ...external?.url ? { repositoryUrl: external.url } : {},
-    ...external?.host ? { repositoryHost: external.host } : {}
-  };
-}
-function extractProvenance(version) {
-  const att = version?.dist?.attestations;
-  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
-}
-async function lookupNpm(http, name, signal, onStale) {
-  const isScoped = name.startsWith("@");
-  const packumentPath = isScoped ? name.replace("/", "%2F") : name;
-  const fetchUrl = async (url) => {
-    const { response: response2, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
-    if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
-    return response2;
-  };
-  const latestRes = await fetchUrl(`https://registry.npmjs.org/${name}/latest`);
-  if (latestRes.status === 200) {
-    let version2 = null;
-    try {
-      version2 = JSON.parse(latestRes.body);
-    } catch {
-      version2 = null;
-    }
-    if (version2) {
-      const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
-      if (repoFields2.repository || repoFields2.repositoryHost) {
-        return {
-          name,
-          ...repoFields2,
-          hasProvenance: extractProvenance(version2),
-          latest: version2.version ?? null
-        };
-      }
-    }
-  }
-  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
-  if (response.status === 404) return null;
-  if (response.status !== 200) throw registryError("npm registry", response);
-  const data = JSON.parse(response.body);
-  const latest = data["dist-tags"]?.latest ?? null;
-  const version = latest ? data.versions?.[latest] : void 0;
-  const repoFields = extractNpmRepoFields(
-    version?.repository ?? data.repository,
-    version?.bugs ?? data.bugs,
-    version?.homepage ?? data.homepage
-  );
-  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
-}
-var PYPI_URL_PRIORITY = [
-  "source",
-  "source code",
-  "repository",
-  "code",
-  "github",
-  "homepage",
-  "home",
-  "bug tracker",
-  "issues",
-  "tracker"
-];
-function extractPypiRepo(info) {
-  if (!info) return null;
-  const urls = info.project_urls;
-  if (urls && typeof urls === "object") {
-    const entries = [];
-    for (const [k, v] of Object.entries(urls)) {
-      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
-    }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
-        }
-      }
-    }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
-    }
-  }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
-  }
-  return null;
-}
-async function lookupPypi(http, name, signal, onStale) {
-  const normalized = normalizePypiName(name);
-  const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
-  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
-  if (response.status === 404) return null;
-  if (response.status !== 200) throw registryError("PyPI registry", response);
-  const data = JSON.parse(response.body);
-  return {
-    name: normalized,
-    repository: extractPypiRepo(data.info),
-    latest: data.info?.version ?? null
-  };
-}
-
-// src/collect.ts
-var MAX_README_BYTES = 512 * 1024;
-function parseMeta(j) {
-  return {
-    fullName: j.full_name,
-    owner: j.owner?.login ?? String(j.full_name).split("/")[0],
-    ownerType: j.owner?.type ?? "User",
-    name: j.name,
-    description: j.description ?? "",
-    fork: Boolean(j.fork),
-    parent: j.parent?.full_name ?? null,
-    archived: Boolean(j.archived),
-    stars: j.stargazers_count ?? 0,
-    forks: j.forks_count ?? 0,
-    watchers: typeof j.subscribers_count === "number" ? j.subscribers_count : null,
-    openIssues: j.open_issues_count ?? 0,
-    hasIssues: j.has_issues !== false,
-    topics: Array.isArray(j.topics) ? j.topics : [],
-    createdAt: j.created_at,
-    defaultBranch: j.default_branch ?? "HEAD"
-  };
-}
-function parseOwner(j) {
-  return {
-    login: j.login,
-    type: j.type ?? "User",
-    createdAt: j.created_at ?? null,
-    followers: typeof j.followers === "number" ? j.followers : null,
-    publicRepos: typeof j.public_repos === "number" ? j.public_repos : null,
-    isVerified: typeof j.is_verified === "boolean" ? j.is_verified : null,
-    blog: j.blog || null
-  };
-}
-function parseStarHistory(weeks) {
-  const out = [];
-  for (const w of weeks) {
-    const start = Number(w.week);
-    const days = Array.isArray(w.days) ? w.days : [];
-    days.forEach((count, i) => {
-      out.push({ date: new Date((start + i * 86400) * 1e3).toISOString().slice(0, 10), count: Number(count) || 0 });
-    });
-  }
-  return out.sort((a, b) => a.date.localeCompare(b.date));
-}
-function parseCommits(list) {
-  return list.map((c) => ({
-    sha: c.sha,
-    authorLogin: c.author?.login ?? null,
-    authorName: c.commit?.author?.name ?? null,
-    message: String(c.commit?.message ?? "").split("\n")[0] ?? ""
-  }));
-}
-function parseReleases(list) {
-  return list.map((r) => ({
-    draft: Boolean(r.draft),
-    assets: (r.assets ?? []).map((a) => ({
-      name: a.name,
-      uploader: a.uploader?.login ?? null
-    }))
-  }));
-}
-function parseTree(j) {
-  return {
-    truncated: Boolean(j.truncated),
-    files: (j.tree ?? []).filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size ?? 0 }))
-  };
-}
-function isBot(login) {
-  return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
-}
-async function nullIfBlocked(probe) {
-  try {
-    return await probe;
-  } catch (err) {
-    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable"))
-      return null;
-    throw err;
-  }
-}
-async function findImpersonation(gh, meta, commits) {
-  if (meta.fork || meta.stars >= 5e4) return null;
-  const self = meta.fullName.toLowerCase();
-  const ownerL = meta.owner.toLowerCase();
-  const foreign = commits?.find(
-    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin)
-  );
-  if (foreign?.authorLogin) {
-    const orig = await nullIfBlocked(gh.json(`/repos/${foreign.authorLogin}/${meta.name}`));
-    if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await nullIfBlocked(
-        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha")
-      );
-      if (commit) {
-        return {
-          original: orig.full_name,
-          originalStars: orig.stargazers_count,
-          method: "copied-history",
-          copiedSha: foreign.sha,
-          ownerDistance: levenshtein(String(orig.owner?.login ?? ""), meta.owner)
-        };
-      }
-    }
-  }
-  if (meta.stars < 2e3 && meta.name.length >= 4) {
-    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
-    const s = await gh.json(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
-    const hit = (s?.items ?? []).find(
-      (i) => String(i.name).toLowerCase() === meta.name.toLowerCase() && String(i.full_name).toLowerCase() !== self && (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20)
-    );
-    if (hit) {
-      if (foreign) {
-        try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
-          if (commit) {
-            return {
-              original: hit.full_name,
-              originalStars: hit.stargazers_count,
-              method: "copied-history",
-              copiedSha: foreign.sha,
-              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
-            };
-          }
-        } catch {
-        }
-      }
-      return {
-        original: hit.full_name,
-        originalStars: hit.stargazers_count,
-        method: "same-name",
-        ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
-      };
-    }
-  }
-  return null;
-}
-async function collectRepo(ref, deps) {
-  const { gh } = deps;
-  const data = { ref, missing: [], rateLimited: false, notFound: false };
-  const failures = [];
-  let extraStale = false;
-  let extraStaleFetchedAt = null;
-  const iocDisabled = deps.iocDisabled ?? deps.ioc === null;
-  const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
-  const applyIoc = (store, ...refs) => {
-    data.ioc = null;
-    for (const r of refs) {
-      const hit = store?.lookup(r);
-      if (hit) {
-        data.ioc = hit;
-        break;
-      }
-    }
-    if (iocDisabled) return;
-    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
-      data.missing.push("ioc");
-    } else if (store.stale.length > 0) {
-      data.iocStale = true;
-      if (store.staleFetchedAt) {
-        data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
-      }
-    }
-  };
-  const recordExtraStale = (fetchedAt) => {
-    extraStale = true;
-    if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
-      extraStaleFetchedAt = fetchedAt;
-    }
-  };
-  const finalize = () => {
-    if (failures.length > 0) data.failures = failures;
-    if (gh.tokenInvalid) data.tokenInvalid = true;
-    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
-      data.resetAt = new Date(gh.coreResetAt).toISOString();
-    }
-    const stale = gh.stale || extraStale;
-    if (stale) {
-      data.stale = true;
-      const oldest = gh.staleFetchedAt !== null && extraStaleFetchedAt !== null ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt) : gh.staleFetchedAt ?? extraStaleFetchedAt;
-      if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
-    }
-    if (!gh.hasActiveToken) data.unauthenticated = true;
-    return data;
-  };
-  const note = (name, err) => {
-    data.missing.push(name);
-    const classified = classifyError(err);
-    failures.push({
-      collector: name,
-      reason: classified.reason,
-      ...classified.status !== void 0 ? { status: classified.status } : {}
-    });
-    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
-  };
-  let metaJson;
-  try {
-    metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
-  } catch (err) {
-    note("meta", err);
-    applyIoc(await iocPromise, ref);
-    return finalize();
-  }
-  if (!metaJson) {
-    data.notFound = true;
-    applyIoc(await iocPromise, ref);
-    return finalize();
-  }
-  const meta = parseMeta(metaJson);
-  data.meta = meta;
-  const canonicalRef = { owner: meta.owner, repo: meta.name };
-  const base = `/repos/${meta.fullName}`;
-  const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
-  const createdMs = Date.parse(meta.createdAt);
-  const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
-  const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
-  const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
-  const runTask = async (name, fn) => {
-    try {
-      await fn();
-    } catch (err) {
-      note(name, err);
-    }
-  };
-  const parallelTasks = [
-    iocPromise.then((store) => {
-      applyIoc(store, ref, canonicalRef);
-    }),
-    runTask("readme", async () => {
-      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
-      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
-    }),
-    runTask("commits", async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
-      data.commits = list ? parseCommits(list) : [];
-    }).then(() => {
-      if (gh.signal?.aborted) {
-        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
-        return;
-      }
-      return runTask("impersonation", async () => {
-        data.impersonation = await findImpersonation(gh, meta, data.commits);
-      });
-    }),
-    runTask("tree", async () => {
-      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
-      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    }),
-    runTask("releases", async () => {
-      const list = await gh.json(`${base}/releases?per_page=5`);
-      data.releases = list ? parseReleases(list) : [];
-    }),
-    ...needsStarHistory ? [
-      runTask("starHistory", async () => {
-        const weeks = await gh.json(`${base}/stargazers/history?per_page=30`);
-        if (!weeks) throw new Error("star history unavailable");
-        data.starHistory = parseStarHistory(weeks);
-        data.starHistoryComplete = true;
-      })
-    ] : [],
-    runTask("owner", async () => {
-      const o = await gh.json(ownerPath);
-      if (o) data.owner = parseOwner(o);
-      else throw new Error("owner unavailable");
-    }),
-    ...needsMcpRegistry ? [
-      runTask("mcpRegistry", async () => {
-        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
-      })
-    ] : []
-  ];
-  await Promise.all(parallelTasks);
-  return finalize();
-}
 
 // src/readme.ts
 var LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
@@ -2205,6 +2920,190 @@ function fakeMetricBadges(markdown) {
     if (FAKE_METRIC_LABEL.test(label) && value) out.push(sanitizeInlineText(`${label}/${value}`));
   }
   return out;
+}
+
+// src/sources/registries.ts
+var MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
+var DAY = 24 * 60 * 60 * 1e3;
+function registryError(registry, { status, ...rest }) {
+  const message = `${registry} HTTP ${status}`;
+  if (isRateLimitResponse({ status, ...rest })) return new HttpStatusError(status, "rate-limit", message);
+  if (status >= 500 && status < 600) return new HttpStatusError(status, "server-error", message);
+  return new Error(message);
+}
+async function lookupMcpRegistry(http, ref, signal, onStale) {
+  const url = `${MCP_REGISTRY}?search=${encodeURIComponent(ref.repo)}&limit=50`;
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY, signal);
+  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+  if (response.status !== 200) throw registryError("MCP registry", response);
+  const data = JSON.parse(response.body);
+  const want = refKey(ref);
+  const names = [];
+  for (const entry of data.servers ?? []) {
+    const repoUrl = entry.server?.repository?.url ?? entry.repository?.url;
+    const name = entry.server?.name ?? entry.name;
+    if (!repoUrl || !name) continue;
+    const r = githubRefFromString(repoUrl);
+    if (r && refKey(r) === want && !names.includes(name)) names.push(name);
+  }
+  return { listed: names.length > 0, names };
+}
+function isDomainNamespace(serverName) {
+  const ns = serverName.split("/")[0] ?? "";
+  return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
+}
+var NON_GITHUB_SHORTHAND_HOSTS = {
+  gitlab: "gitlab.com",
+  bitbucket: "bitbucket.org",
+  sourcehut: "git.sr.ht",
+  gist: "gist.github.com"
+};
+var GITHUB_HOSTS = /* @__PURE__ */ new Set(["github.com", "raw.githubusercontent.com", "codeload.github.com"]);
+var REPO_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "git:", "ssh:"]);
+var SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
+var SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
+var SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
+function extractNonGithubRepo(raw) {
+  const shorthand = raw.match(SHORTHAND_HOST_RE);
+  if (shorthand?.[1]) {
+    const host = NON_GITHUB_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
+    return host ? { url: raw, host } : null;
+  }
+  const normalized = raw.replace(/^git\+/i, "").replace(SCP_GENERIC_COLON, "$1/");
+  try {
+    const parsed = new URL(normalized);
+    if (!REPO_URL_PROTOCOLS.has(parsed.protocol)) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+    if (!host || GITHUB_HOSTS.has(host)) return null;
+    return { url: raw, host };
+  } catch {
+  }
+  const scp = raw.match(SCP_SSH_RE);
+  if (scp?.[1]) {
+    const host = scp[1].toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+    if (!host || GITHUB_HOSTS.has(host)) return null;
+    return { url: raw, host };
+  }
+  return null;
+}
+function parseRepoField(raw) {
+  const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
+  if (!repoUrl) return null;
+  const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
+  if (github) return { github };
+  const nonGithub = extractNonGithubRepo(repoUrl);
+  if (nonGithub) return { github: null, url: nonGithub.url, host: nonGithub.host };
+  return null;
+}
+function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
+  const repo = parseRepoField(repoRaw);
+  const bugs = parseRepoField(bugsRaw);
+  const homepage = parseRepoField(homepageRaw);
+  const github = repo?.github ?? bugs?.github ?? homepage?.github ?? null;
+  if (github) return { repository: github };
+  const external = repo ?? bugs;
+  return {
+    repository: null,
+    ...external?.url ? { repositoryUrl: external.url } : {},
+    ...external?.host ? { repositoryHost: external.host } : {}
+  };
+}
+function extractProvenance(version) {
+  const att = version?.dist?.attestations;
+  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+}
+async function lookupNpm(http, name, signal, onStale) {
+  const isScoped = name.startsWith("@");
+  const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const fetchUrl = async (url) => {
+    const { response: response2, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+    if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+    return response2;
+  };
+  const latestRes = await fetchUrl(`https://registry.npmjs.org/${name}/latest`);
+  if (latestRes.status === 200) {
+    let version2 = null;
+    try {
+      version2 = JSON.parse(latestRes.body);
+    } catch {
+      version2 = null;
+    }
+    if (version2) {
+      const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
+      if (repoFields2.repository || repoFields2.repositoryHost) {
+        return {
+          name,
+          ...repoFields2,
+          hasProvenance: extractProvenance(version2),
+          latest: version2.version ?? null
+        };
+      }
+    }
+  }
+  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("npm registry", response);
+  const data = JSON.parse(response.body);
+  const latest = data["dist-tags"]?.latest ?? null;
+  const version = latest ? data.versions?.[latest] : void 0;
+  const repoFields = extractNpmRepoFields(
+    version?.repository ?? data.repository,
+    version?.bugs ?? data.bugs,
+    version?.homepage ?? data.homepage
+  );
+  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
+}
+var PYPI_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "homepage",
+  "home",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+function extractPypiRepo(info) {
+  if (!info) return null;
+  const urls = info.project_urls;
+  if (urls && typeof urls === "object") {
+    const entries = [];
+    for (const [k, v] of Object.entries(urls)) {
+      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+    }
+    for (const key of PYPI_URL_PRIORITY) {
+      for (const [k, v] of entries) {
+        if (k === key) {
+          const ref = githubRefFromString(v);
+          if (ref) return ref;
+        }
+      }
+    }
+    for (const [, v] of entries) {
+      const ref = githubRefFromString(v);
+      if (ref) return ref;
+    }
+  }
+  if (typeof info.home_page === "string" && info.home_page.trim()) {
+    return githubRefFromString(info.home_page);
+  }
+  return null;
+}
+async function lookupPypi(http, name, signal, onStale) {
+  const normalized = normalizePypiName(name);
+  const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw registryError("PyPI registry", response);
+  const data = JSON.parse(response.body);
+  return {
+    name: normalized,
+    repository: extractPypiRepo(data.info),
+    latest: data.info?.version ?? null
+  };
 }
 
 // src/rules.ts
@@ -2651,32 +3550,159 @@ function readmeHasScopedVariant(readmeL, unscoped) {
     readmeL
   );
 }
-var npmRepositoryMismatch = (ctx) => {
-  const npm = ctx.data.npm;
-  if (!npm || npm.hasProvenance) return null;
-  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
-  const pkg = npm.name.toLowerCase();
+var SAMPLE_DIRS = /(^|\/)(templates?|demos?|playgrounds?|sandbox(es)?|e2e|bench(marks?)?|__mocks__|[\w-]+-tests)\//i;
+var isSamplePath = (path) => IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path);
+var isManifestPath = (path) => /(^|\/)package\.json$/i.test(path);
+var MAX_NPM_LINK_FILES = 3;
+function splitNpmName(name) {
+  const pkg = name.toLowerCase();
   const slash = pkg.indexOf("/");
   const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
-  const unscoped = slash !== -1 ? pkg.slice(slash + 1) : pkg;
-  const owner = ctx.meta.owner.toLowerCase();
-  const repoName = ctx.meta.name.toLowerCase();
-  const readmeL = ctx.data.readme.toLowerCase();
+  return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
+}
+function readmeInstallsNpm(readme, wanted) {
+  const isScope = wanted.endsWith("/");
+  const end = isScope ? "" : "(?![a-z0-9_-]|\\.(?!svg|png)[a-z0-9_-])";
+  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(wanted)}${end}`, "i");
+  return readme.split("\n").some((line) => {
+    if (!line.toLowerCase().includes(wanted)) return false;
+    if (link.test(line)) return true;
+    const command = line.replace(/^\s*[$>]\s+/, "");
+    return extractTargets(command, { skipCommon: false }).some((t) => {
+      const name = t.kind === "npm" ? t.name.toLowerCase() : "";
+      return isScope ? name.startsWith(wanted) : name === wanted;
+    });
+  });
+}
+function readmeUsesOwnerScope(readme, owner) {
+  return !/npm\.pkg\.github\.com/i.test(readme) && readmeInstallsNpm(readme, `@${owner.toLowerCase()}/`);
+}
+function readmeImports(readme, name) {
+  const quoted = escapeRegExp(name);
+  const example = `(\\brequire\\(\\s*|\\bfrom\\s+|\\bimport\\s+)["']${quoted}["'/]|"${quoted}"\\s*:\\s*"[\\^~]?[\\dx*]`;
+  return new RegExp(example, "i").test(readme);
+}
+function readmeOrPathsNameNpm(npm, meta, readme, tree) {
+  const { pkg, scope, unscoped } = splitNpmName(npm.name);
+  const owner = meta.owner.toLowerCase();
+  const repoName = meta.name.toLowerCase();
+  const readmeL = readme.toLowerCase();
   const scopeMatchesOwner = scope === null || scope === owner;
   const matchesReadme = readmeHasToken(readmeL, pkg, scope === null);
   const readmeIndicatesScopedOnly = scope === null && !matchesReadme && (readmeHasScopedVariant(readmeL, unscoped) || readmeHasToken(readmeL, `@${owner}/${repoName}`));
   const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
   const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
-  const matchesTree = allowRepoOrTreeMatch && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && ctx.data.tree.files.some((f) => {
+  const matchesTree = allowRepoOrTreeMatch && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     if (parts[parts.length - 1] !== "package.json") return false;
     if (parts.length === 2) return parts[0] === unscoped;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && parts[1] === unscoped;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  if (matchesName || matchesReadme || matchesTree) {
+    const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
+    return named ? "named" : "word";
+  }
+  return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
+}
+var wordsOf = (value) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+function npmLinkFiles(data) {
+  const { npm, meta, readme, tree } = data;
+  if (!npm || npm.hasProvenance || !meta || readme === void 0 || !tree) return [];
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  if (mention === "named") return [];
+  const { scope, unscoped } = splitNpmName(npm.name);
+  const nameWords = /* @__PURE__ */ new Set([...wordsOf(scope ?? ""), ...wordsOf(unscoped)]);
+  const lastWord = wordsOf(unscoped).at(-1);
+  const likeness = (dir) => {
+    const words2 = new Set(wordsOf(dir));
+    const shared = [...words2].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== void 0 && words2.has(lastWord) ? 1 : 0);
+  };
+  const byDir = /* @__PURE__ */ new Map();
+  let root = null;
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1).toLowerCase();
+    const isManifest = file === "package.json";
+    if (!isManifest && !(scope !== null && file === "readme.md")) continue;
+    if (parts.length === 1) {
+      if (isManifest) root = path;
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    if (isManifest || !byDir.has(dir)) byDir.set(dir, { path, score });
+  }
+  const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  const files = [...root ? [root] : [], ...nested.map((f) => f.path)];
+  if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
+  const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
+  if (!own) return files.slice(0, 2);
+  return root ? [own, root] : [own];
+}
+var NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
+var NPM_NAME2 = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+function publishedName(manifestText) {
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    return null;
+  }
+  if (typeof manifest?.name !== "string") return null;
+  const registry = manifest.publishConfig?.registry;
+  if (manifest.private === true || typeof registry === "string" && !NPM_REGISTRY.test(registry)) return null;
+  return manifest.name.toLowerCase();
+}
+function fileVouchesForNpm(npm, owner, file) {
+  const { pkg, scope } = splitNpmName(npm.name);
+  if (!isManifestPath(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
+  const name = publishedName(file.text);
+  return name !== null && (name === pkg || scope === owner && name.startsWith(`@${owner}/`));
+}
+function otherNameInRepo(foo, tree, files) {
+  const packages = tree.files.filter((f) => isManifestPath(f.path) && !isSamplePath(f.path));
+  const isOnlyPackage = packages.length === 1 && !tree.truncated;
+  for (const file of files) {
+    const name = isManifestPath(file.path) ? publishedName(file.text) : null;
+    if (!name || !NPM_NAME2.test(name)) continue;
+    if (name.endsWith(`/${foo}`) || isOnlyPackage && packages[0].path === file.path) return name;
+  }
+  return null;
+}
+var npmRepositoryMismatch = (ctx) => {
+  const npm = ctx.data.npm;
+  if (!npm || npm.hasProvenance) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
+  if (mention === "named") return null;
+  const owner = ctx.meta.owner.toLowerCase();
+  const files = ctx.data.npmLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForNpm(npm, owner, f))) return null;
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  if (mention === "word") {
+    const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
+    if (!otherName) return null;
+    const otherDisplay = sanitizeInlineText(otherName);
+    return ev(
+      "NPM_REPOSITORY_MISMATCH",
+      "signal",
+      40,
+      {
+        en: `npm package "${pkgDisplay}" has no provenance, and ${fullNameDisplay} names its package "${otherDisplay}"`,
+        zh: `npm \u5305 "${pkgDisplay}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u800C ${fullNameDisplay} \u91CC\u7684\u5305\u540D\u662F "${otherDisplay}"`
+      },
+      {
+        en: `"${pkgDisplay}" may be an older name of the same package, or somebody else may have taken the name, so that repository's reputation does not verify it. If you want the package that ${fullNameDisplay} publishes now, check "${otherDisplay}" instead.`,
+        zh: `"${pkgDisplay}" \u53EF\u80FD\u662F\u540C\u4E00\u4E2A\u5305\u7684\u65E7\u540D\u5B57\uFF0C\u4E5F\u53EF\u80FD\u662F\u522B\u4EBA\u62A2\u5148\u5360\u7528\u7684\u540D\u5B57\uFF0C\u56E0\u6B64\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002\u5982\u679C\u60F3\u8981\u7684\u662F ${fullNameDisplay} \u73B0\u5728\u53D1\u5E03\u7684\u5305\uFF0C\u8BF7\u6539\u4E3A\u68C0\u67E5 "${otherDisplay}"\u3002`
+      },
+      { npmPackage: npm.name, claimedRepo: ctx.meta.fullName, repositoryPackage: otherName }
+    );
+  }
   return ev(
     "NPM_REPOSITORY_MISMATCH",
     "signal",
@@ -3023,6 +4049,303 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
   return out;
 }
 
+// src/collect.ts
+var MAX_README_BYTES = 512 * 1024;
+function parseMeta(j) {
+  return {
+    fullName: j.full_name,
+    owner: j.owner?.login ?? String(j.full_name).split("/")[0],
+    ownerType: j.owner?.type ?? "User",
+    name: j.name,
+    description: j.description ?? "",
+    fork: Boolean(j.fork),
+    parent: j.parent?.full_name ?? null,
+    archived: Boolean(j.archived),
+    stars: j.stargazers_count ?? 0,
+    forks: j.forks_count ?? 0,
+    watchers: typeof j.subscribers_count === "number" ? j.subscribers_count : null,
+    openIssues: j.open_issues_count ?? 0,
+    hasIssues: j.has_issues !== false,
+    topics: Array.isArray(j.topics) ? j.topics : [],
+    createdAt: j.created_at,
+    defaultBranch: j.default_branch ?? "HEAD"
+  };
+}
+function parseOwner(j) {
+  return {
+    login: j.login,
+    type: j.type ?? "User",
+    createdAt: j.created_at ?? null,
+    followers: typeof j.followers === "number" ? j.followers : null,
+    publicRepos: typeof j.public_repos === "number" ? j.public_repos : null,
+    isVerified: typeof j.is_verified === "boolean" ? j.is_verified : null,
+    blog: j.blog || null
+  };
+}
+function parseStarHistory(weeks) {
+  const out = [];
+  for (const w of weeks) {
+    const start = Number(w.week);
+    const days = Array.isArray(w.days) ? w.days : [];
+    days.forEach((count, i) => {
+      out.push({ date: new Date((start + i * 86400) * 1e3).toISOString().slice(0, 10), count: Number(count) || 0 });
+    });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+function parseCommits(list) {
+  return list.map((c) => ({
+    sha: c.sha,
+    authorLogin: c.author?.login ?? null,
+    authorName: c.commit?.author?.name ?? null,
+    message: String(c.commit?.message ?? "").split("\n")[0] ?? ""
+  }));
+}
+function parseReleases(list) {
+  return list.map((r) => ({
+    draft: Boolean(r.draft),
+    assets: (r.assets ?? []).map((a) => ({
+      name: a.name,
+      uploader: a.uploader?.login ?? null
+    }))
+  }));
+}
+function parseTree(j) {
+  return {
+    truncated: Boolean(j.truncated),
+    files: (j.tree ?? []).filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size ?? 0 }))
+  };
+}
+function isBot(login) {
+  return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
+}
+async function nullIfBlocked(probe) {
+  try {
+    return await probe;
+  } catch (err) {
+    if (err instanceof HttpStatusError && (err.reason === "forbidden" || err.reason === "legal-unavailable"))
+      return null;
+    throw err;
+  }
+}
+async function findImpersonation(gh, meta, commits) {
+  if (meta.fork || meta.stars >= 5e4) return null;
+  const self = meta.fullName.toLowerCase();
+  const ownerL = meta.owner.toLowerCase();
+  const foreign = commits?.find(
+    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin)
+  );
+  if (foreign?.authorLogin) {
+    const orig = await nullIfBlocked(gh.json(`/repos/${foreign.authorLogin}/${meta.name}`));
+    if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
+      const commit = await nullIfBlocked(
+        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha")
+      );
+      if (commit) {
+        return {
+          original: orig.full_name,
+          originalStars: orig.stargazers_count,
+          method: "copied-history",
+          copiedSha: foreign.sha,
+          ownerDistance: levenshtein(String(orig.owner?.login ?? ""), meta.owner)
+        };
+      }
+    }
+  }
+  if (meta.stars < 2e3 && meta.name.length >= 4) {
+    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
+    const s = await gh.json(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    const hit = (s?.items ?? []).find(
+      (i) => String(i.name).toLowerCase() === meta.name.toLowerCase() && String(i.full_name).toLowerCase() !== self && (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20)
+    );
+    if (hit) {
+      if (foreign) {
+        try {
+          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
+          if (commit) {
+            return {
+              original: hit.full_name,
+              originalStars: hit.stargazers_count,
+              method: "copied-history",
+              copiedSha: foreign.sha,
+              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
+            };
+          }
+        } catch {
+        }
+      }
+      return {
+        original: hit.full_name,
+        originalStars: hit.stargazers_count,
+        method: "same-name",
+        ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
+      };
+    }
+  }
+  return null;
+}
+async function collectRepo(ref, deps) {
+  const { gh } = deps;
+  const data = {
+    ref,
+    ...deps.npm ? { npm: deps.npm } : {},
+    missing: [],
+    rateLimited: false,
+    notFound: false
+  };
+  const failures = [];
+  let extraStale = false;
+  let extraStaleFetchedAt = null;
+  const iocDisabled = deps.iocDisabled ?? deps.ioc === null;
+  const iocPromise = Promise.resolve(deps.ioc).catch(() => null);
+  const applyIoc = (store, ...refs) => {
+    data.ioc = null;
+    for (const r of refs) {
+      const hit = store?.lookup(r);
+      if (hit) {
+        data.ioc = hit;
+        break;
+      }
+    }
+    if (iocDisabled) return;
+    if (!store || store.missingPublic || store.loaded.length + store.stale.length === 0) {
+      data.missing.push("ioc");
+    } else if (store.stale.length > 0) {
+      data.iocStale = true;
+      if (store.staleFetchedAt) {
+        data.iocStaleFetchedAt = new Date(store.staleFetchedAt).toISOString();
+      }
+    }
+  };
+  const recordExtraStale = (fetchedAt) => {
+    extraStale = true;
+    if (extraStaleFetchedAt === null || fetchedAt < extraStaleFetchedAt) {
+      extraStaleFetchedAt = fetchedAt;
+    }
+  };
+  const finalize = () => {
+    if (failures.length > 0) data.failures = failures;
+    if (gh.tokenInvalid) data.tokenInvalid = true;
+    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
+      data.resetAt = new Date(gh.coreResetAt).toISOString();
+    }
+    const stale = gh.stale || extraStale;
+    if (stale) {
+      data.stale = true;
+      const oldest = gh.staleFetchedAt !== null && extraStaleFetchedAt !== null ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt) : gh.staleFetchedAt ?? extraStaleFetchedAt;
+      if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
+    }
+    if (!gh.hasActiveToken) data.unauthenticated = true;
+    return data;
+  };
+  const note = (name, err) => {
+    data.missing.push(name);
+    const classified = classifyError(err);
+    failures.push({
+      collector: name,
+      reason: classified.reason,
+      ...classified.status !== void 0 ? { status: classified.status } : {}
+    });
+    if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
+  };
+  let metaJson;
+  try {
+    metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
+  } catch (err) {
+    note("meta", err);
+    applyIoc(await iocPromise, ref);
+    return finalize();
+  }
+  if (!metaJson) {
+    data.notFound = true;
+    applyIoc(await iocPromise, ref);
+    return finalize();
+  }
+  const meta = parseMeta(metaJson);
+  data.meta = meta;
+  const canonicalRef = { owner: meta.owner, repo: meta.name };
+  const base = `/repos/${meta.fullName}`;
+  const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+  const createdMs = Date.parse(meta.createdAt);
+  const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
+  const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
+  const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
+  const runTask = async (name, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      note(name, err);
+    }
+  };
+  const parallelTasks = [
+    iocPromise.then((store) => {
+      applyIoc(store, ref, canonicalRef);
+    }),
+    runTask("readme", async () => {
+      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+    }),
+    runTask("commits", async () => {
+      const list = await gh.json(`${base}/commits?per_page=100`);
+      data.commits = list ? parseCommits(list) : [];
+    }).then(() => {
+      if (gh.signal?.aborted) {
+        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+        return;
+      }
+      return runTask("impersonation", async () => {
+        data.impersonation = await findImpersonation(gh, meta, data.commits);
+      });
+    }),
+    runTask("tree", async () => {
+      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
+      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+    }),
+    runTask("releases", async () => {
+      const list = await gh.json(`${base}/releases?per_page=5`);
+      data.releases = list ? parseReleases(list) : [];
+    }),
+    ...needsStarHistory ? [
+      runTask("starHistory", async () => {
+        const weeks = await gh.json(`${base}/stargazers/history?per_page=30`);
+        if (!weeks) throw new Error("star history unavailable");
+        data.starHistory = parseStarHistory(weeks);
+        data.starHistoryComplete = true;
+      })
+    ] : [],
+    runTask("owner", async () => {
+      const o = await gh.json(ownerPath);
+      if (o) data.owner = parseOwner(o);
+      else throw new Error("owner unavailable");
+    }),
+    ...needsMcpRegistry ? [
+      runTask("mcpRegistry", async () => {
+        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
+      })
+    ] : []
+  ];
+  await Promise.all(parallelTasks);
+  const linkFiles = npmLinkFiles(data);
+  if (linkFiles.length > 0) {
+    await runTask("npmLinkFiles", async () => {
+      const reads = await Promise.allSettled(
+        linkFiles.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        })
+      );
+      data.npmLinkFiles = reads.flatMap(
+        (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
+    });
+  }
+  return finalize();
+}
+
 // src/check.ts
 function checkerOptionsFromEnv(env = process.env) {
   const record = env.LURECHECK_RECORD_DIR || null;
@@ -3255,9 +4578,9 @@ var Checker = class {
       ioc: iocPromise,
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
-      now: this.now()
+      now: this.now(),
+      npm: npmInfo
     });
-    if (npmInfo) data.npm = npmInfo;
     if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
@@ -3296,17 +4619,8 @@ export {
   __toESM,
   defaultCacheDir,
   Http,
-  refFromMatch,
-  githubWebUrlRef,
-  githubRefFromString,
-  PYPI_NAME_RE,
-  normalizePypiName,
-  githubShortRefFromString,
-  parseTarget,
-  refKey,
   mapLimited,
   sanitizeInlineText,
-  discoverToken,
   parseLang,
   formatCollectorName,
   localizeCheckError,
@@ -3317,6 +4631,14 @@ export {
   cliMissingTargetError,
   cliInvalidScopeError,
   cliLangError,
+  githubWebUrlRef,
+  githubRefFromString,
+  parseTarget,
+  refKey,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
+  extractTargets,
+  discoverToken,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
   EXIT_CODES,
