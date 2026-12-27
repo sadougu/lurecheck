@@ -626,8 +626,17 @@ const UV_TOOL_VALUE_FLAGS = words(
   "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links " +
     "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
     "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
-    "-C --config-setting --env-file --bin-dir --tool-dir",
+    "--with-executables-from -C --config-setting --env-file --bin-dir --tool-dir",
 );
+
+const UV_RUN_VALUE_FLAGS = new Set([
+  ...UV_TOOL_VALUE_FLAGS,
+  ...words(
+    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package " +
+      "--refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color " +
+      "--allow-insecure-host",
+  ),
+]);
 
 const PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 
@@ -669,6 +678,28 @@ function splitWithSpecs(val: string): string[] {
     .filter(Boolean);
 }
 
+function consumeUvWith(args: string[], i: number, out: Target[], opts: { skipCommon: boolean }): number | null {
+  const a = args[i]!;
+  let spec: string | null = null;
+  let next = i;
+  if (a === "--with" || a === "-w") {
+    if (args[i + 1]) spec = args[++next]!;
+    else return i;
+  } else if (a.startsWith("--with=")) {
+    spec = a.slice(7);
+  } else if (a.startsWith("-w=")) {
+    spec = a.slice(3);
+  } else if (a.startsWith("-w") && a.length > 2) {
+    spec = a.slice(2);
+  } else {
+    return null;
+  }
+  if (spec) {
+    for (const s of splitWithSpecs(spec)) pypiTarget(s, out, opts);
+  }
+  return next;
+}
+
 function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
   let hasFrom = false;
   let i = 0;
@@ -680,22 +711,35 @@ function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolea
     } else if (a.startsWith("--from=")) {
       hasFrom = true;
       pypiTarget(a.slice(7), out, opts);
-    } else if (a === "--with") {
-      if (args[i + 1]) {
-        for (const s of splitWithSpecs(args[++i]!)) pypiTarget(s, out, opts);
+    } else {
+      const consumed = consumeUvWith(args, i, out, opts);
+      if (consumed !== null) {
+        i = consumed;
+      } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a === "--") {
+        i++;
+        break;
+      } else if (!a.startsWith("-")) {
+        break;
       }
-    } else if (a.startsWith("--with=")) {
-      for (const s of splitWithSpecs(a.slice(7))) pypiTarget(s, out, opts);
-    } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
-      i++;
-    } else if (a === "--") {
-      i++;
-      break;
-    } else if (!a.startsWith("-")) {
-      break;
     }
   }
   if (!hasFrom && args[i]) pypiTarget(args[i]!, out, opts);
+}
+
+function extractUvRun(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const consumed = consumeUvWith(args, i, out, opts);
+    if (consumed !== null) {
+      i = consumed;
+    } else if (a === "<<<" || UV_RUN_VALUE_FLAGS.has(a)) {
+      i++;
+    } else if (a === "--" || !a.startsWith("-")) {
+      break;
+    }
+  }
 }
 
 function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
@@ -1047,6 +1091,10 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
       if (second?.value === "run" || second?.value === "install") {
         extractUvTool(rest.slice(second.index + 1), out, opts);
       }
+      return;
+    }
+    if (first?.value === "run") {
+      extractUvRun(args.slice(first.index + 1), out, opts);
       return;
     }
     if (first?.value === "pip") {

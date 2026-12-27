@@ -332,7 +332,6 @@ function pickSafeServerSpec(raw: unknown): SafeServerSpec | null {
 
 /** Launchers that fetch what they run from a place lurecheck has no check for (container registries, .NET tools). */
 const UNSUPPORTED_LAUNCHERS: Record<string, RegExp> = {
-  uv: /^--with\b/, // `uv run --with x`; `uv tool` and `uvx` packages are checked
   docker: /^(run|pull)$/,
   podman: /^(run|pull)$/,
   dnx: /^/,
