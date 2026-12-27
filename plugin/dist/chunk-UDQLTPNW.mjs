@@ -34,9 +34,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/github/http.ts
 import { createHash } from "crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { homedir } from "os";
-import { join } from "path";
+import { basename, join } from "path";
 var DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1e3;
 var DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
 var DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
@@ -449,10 +449,19 @@ var Http = class {
     let tmp = null;
     try {
       const dir = join(this.cacheDir, "http");
-      await mkdir(dir, { recursive: true });
+      await mkdir(this.cacheDir, { recursive: true, mode: 448 });
+      await mkdir(dir, { recursive: true, mode: 448 });
+      if (process.platform !== "win32") {
+        if (basename(this.cacheDir) === "lurecheck") {
+          await chmod(this.cacheDir, 448).catch(() => {
+          });
+        }
+        await chmod(dir, 448).catch(() => {
+        });
+      }
       const file = join(dir, `${cacheKey}.json`);
       tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-      await writeFile(tmp, JSON.stringify(entry));
+      await writeFile(tmp, JSON.stringify(entry), { mode: 384 });
       await rename(tmp, file);
       tmp = null;
     } catch {
@@ -1101,6 +1110,24 @@ function localizedPackageWithoutRepo(ecosystem) {
     zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
+function localizedNpmWithoutRepo(opts) {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "\u672A\u77E5";
+  const provEn = opts.hasProvenance ? "yes" : "no";
+  const provZh = opts.hasProvenance ? "\u6709" : "\u65E0";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
+  return {
+    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
 function localizeCheckError(r, lang) {
   return r.errorLocalized?.[lang] ?? r.error;
 }
@@ -1390,10 +1417,61 @@ function isDomainNamespace(serverName) {
   const ns = serverName.split("/")[0] ?? "";
   return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
 }
+var NON_GITHUB_SHORTHAND_HOSTS = {
+  gitlab: "gitlab.com",
+  bitbucket: "bitbucket.org",
+  sourcehut: "git.sr.ht",
+  gist: "gist.github.com"
+};
+var GITHUB_HOSTS = /* @__PURE__ */ new Set(["github.com", "raw.githubusercontent.com", "codeload.github.com"]);
+var REPO_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "git:", "ssh:"]);
+var SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
+var SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
+var SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
+function extractNonGithubRepo(raw) {
+  const shorthand = raw.match(SHORTHAND_HOST_RE);
+  if (shorthand?.[1]) {
+    const host = NON_GITHUB_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
+    return host ? { url: raw, host } : null;
+  }
+  const normalized = raw.replace(/^git\+/i, "").replace(SCP_GENERIC_COLON, "$1/");
+  try {
+    const parsed = new URL(normalized);
+    if (!REPO_URL_PROTOCOLS.has(parsed.protocol)) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+    if (!host || GITHUB_HOSTS.has(host)) return null;
+    return { url: raw, host };
+  } catch {
+  }
+  const scp = raw.match(SCP_SSH_RE);
+  if (scp?.[1]) {
+    const host = scp[1].toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+    if (!host || GITHUB_HOSTS.has(host)) return null;
+    return { url: raw, host };
+  }
+  return null;
+}
 function parseRepoField(raw) {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  return githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
+  const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
+  if (github) return { github };
+  const nonGithub = extractNonGithubRepo(repoUrl);
+  if (nonGithub) return { github: null, url: nonGithub.url, host: nonGithub.host };
+  return null;
+}
+function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
+  const repo = parseRepoField(repoRaw);
+  const bugs = parseRepoField(bugsRaw);
+  const homepage = parseRepoField(homepageRaw);
+  const github = repo?.github ?? bugs?.github ?? homepage?.github ?? null;
+  if (github) return { repository: github };
+  const external = repo ?? bugs;
+  return {
+    repository: null,
+    ...external?.url ? { repositoryUrl: external.url } : {},
+    ...external?.host ? { repositoryHost: external.host } : {}
+  };
 }
 function extractProvenance(version) {
   const att = version?.dist?.attestations;
@@ -1401,42 +1479,44 @@ function extractProvenance(version) {
 }
 async function lookupNpm(http, name, signal, onStale) {
   const isScoped = name.startsWith("@");
-  const path = isScoped ? name.replace("/", "%2F") : name;
-  const fetchMeta = async (suffix = "") => {
-    const { response: response2, stale, fetchedAt } = await http.get(
-      `https://registry.npmjs.org/${path}${suffix}`,
-      { Accept: "application/json" },
-      DAY / 4,
-      signal
-    );
+  const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const fetchUrl = async (url) => {
+    const { response: response2, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
     return response2;
   };
-  if (!isScoped) {
-    const response2 = await fetchMeta("/latest");
-    if (response2.status === 200) {
-      const version2 = JSON.parse(response2.body);
-      const repository2 = parseRepoField(version2.repository) ?? parseRepoField(version2.bugs) ?? parseRepoField(version2.homepage);
-      if (repository2) {
+  const latestRes = await fetchUrl(`https://registry.npmjs.org/${name}/latest`);
+  if (latestRes.status === 200) {
+    let version2 = null;
+    try {
+      version2 = JSON.parse(latestRes.body);
+    } catch {
+      version2 = null;
+    }
+    if (version2) {
+      const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
+      if (repoFields2.repository || repoFields2.repositoryHost) {
         return {
           name,
-          repository: repository2,
+          ...repoFields2,
           hasProvenance: extractProvenance(version2),
           latest: version2.version ?? null
         };
       }
-    } else if (response2.status !== 404 && response2.status !== 405) {
-      throw registryError("npm registry", response2);
     }
   }
-  const response = await fetchMeta();
+  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("npm registry", response);
   const data = JSON.parse(response.body);
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : void 0;
-  const repository = parseRepoField(version?.repository ?? data.repository) ?? parseRepoField(version?.bugs ?? data.bugs) ?? parseRepoField(version?.homepage ?? data.homepage);
-  return { name, repository, hasProvenance: extractProvenance(version), latest };
+  const repoFields = extractNpmRepoFields(
+    version?.repository ?? data.repository,
+    version?.bugs ?? data.bugs,
+    version?.homepage ?? data.homepage
+  );
+  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
 }
 var PYPI_URL_PRIORITY = [
   "source",
@@ -3005,12 +3085,12 @@ var Checker = class {
           ...base,
           repo: null,
           npmPackage: target.name,
-          verdict: "error",
+          verdict: "incomplete",
           failureReason: reason,
           coverage: {
             complete: false,
             missing: ["npm"],
-            reason,
+            reason: "fetch-errors",
             failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
           },
           error: errLoc.en,
@@ -3036,13 +3116,21 @@ var Checker = class {
         };
       }
       if (!npmInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("npm");
+        const errLoc = localizedNpmWithoutRepo({
+          host: npmInfo.repositoryHost,
+          latest: npmInfo.latest,
+          hasProvenance: npmInfo.hasProvenance
+        });
         return {
           ...base,
           repo: null,
           npmPackage: target.name,
           verdict: "incomplete",
           ...npmStaleIso ? { stale: true } : {},
+          ...npmInfo.repositoryHost ? { repositoryHost: npmInfo.repositoryHost } : {},
+          ...npmInfo.repositoryUrl ? { repositoryUrl: npmInfo.repositoryUrl } : {},
+          latestVersion: npmInfo.latest,
+          hasProvenance: npmInfo.hasProvenance,
           coverage: {
             complete: false,
             missing: ["repository"],
@@ -3065,12 +3153,12 @@ var Checker = class {
           ...base,
           repo: null,
           pypiPackage: target.name,
-          verdict: "error",
+          verdict: "incomplete",
           failureReason: reason,
           coverage: {
             complete: false,
             missing: ["pypi"],
-            reason,
+            reason: "fetch-errors",
             failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
           },
           error: errLoc.en,
