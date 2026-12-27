@@ -841,13 +841,6 @@ var GitHubClient = class _GitHubClient {
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
   }
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget) {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
-  }
   async activeToken() {
     if (this.state.tokenInvalid) return null;
     if (this.state.tokenResolved) return this.state.token;
