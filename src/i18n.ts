@@ -24,6 +24,7 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   impersonation: { en: "impersonation check", zh: "仿冒检测" },
   mcpRegistry: { en: "MCP Registry", zh: "官方 MCP Registry" },
   npm: { en: "npm registry", zh: "npm 仓库" },
+  npmLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
   ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },

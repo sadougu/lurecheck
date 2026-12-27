@@ -279,8 +279,8 @@ export class Checker {
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
+      npm: npmInfo,
     });
-    if (npmInfo) data.npm = npmInfo;
     if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
