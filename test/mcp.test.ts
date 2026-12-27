@@ -1167,4 +1167,40 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       expect(errItem?.error).toContain("Not a GitHub repository, npm package or PyPI package");
     });
   });
+
+  it("surfaces truncated and uncheckedTargets in scan_local_config structuredContent and warning text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-scan-trunc-"));
+    try {
+      const elevenRepos = Array.from(
+        { length: 11 },
+        (_, i) => `git clone https://github.com/acme/repo${String(i + 1).padStart(2, "0")}.git`,
+      ).join("\n");
+      const skillPath = join(dir, "SKILL.md");
+      writeFileSync(skillPath, `---\nname: trunc-skill\n---\n\n~~~bash\n${elevenRepos}\n~~~\n`, "utf8");
+
+      await withClient(async (client) => {
+        const res = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [skillPath], lang: "en" },
+        });
+        expect(res.isError).toBeFalsy();
+        const content = res.content as Array<{ type: string; text: string }>;
+        expect(content[0]?.text).toContain("WARNING:");
+        expect(content[0]?.text).toContain("acme/repo11");
+
+        const sc = res.structuredContent as {
+          summary: { targets: number; truncated: boolean; uncheckedTargets: number };
+          truncated: boolean;
+          uncheckedTargets: string[];
+        };
+        expect(sc.summary.targets).toBe(10);
+        expect(sc.summary.truncated).toBe(true);
+        expect(sc.summary.uncheckedTargets).toBe(1);
+        expect(sc.truncated).toBe(true);
+        expect(sc.uncheckedTargets).toEqual(["acme/repo11"]);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

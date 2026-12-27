@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
 import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
-import { extractTargets, extractTargetsFromArgv } from "./parse-command.js";
+import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { VERDICT_RANK } from "./score.js";
 import { githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
@@ -57,6 +57,8 @@ interface ExtractedItem {
   kind: ScanEntryKind;
   name: string;
   targets: Target[];
+  truncated?: boolean;
+  uncheckedTargets?: Target[];
   skipReason?: SkipReason;
 }
 
@@ -298,6 +300,22 @@ function dedupeTargetList(targets: Target[]): Target[] {
   return out;
 }
 
+function dedupeUncheckedTargets(unchecked: Target[], checked: Iterable<Target>): Target[] {
+  const seen = new Set<string>();
+  for (const t of checked) {
+    seen.add(targetKey(sanitizeTarget(t)));
+  }
+  const out: Target[] = [];
+  for (const t of unchecked) {
+    const clean = sanitizeTarget(t);
+    const key = targetKey(clean);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 // ---- MCP server config parsing (JSON & Codex TOML) -------------------------
 
 interface SafeServerSpec {
@@ -347,11 +365,19 @@ function usesUnsupportedLauncher(argv: string[]): boolean {
   });
 }
 
-function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]; skipReason?: SkipReason } {
+function extractTargetsFromServerSpec(spec: SafeServerSpec): {
+  targets: Target[];
+  truncated: boolean;
+  uncheckedTargets: Target[];
+  skipReason?: SkipReason;
+} {
   const found: Target[] = [];
+  const unchecked: Target[] = [];
   if (spec.command) {
     const argv = [spec.command, ...(spec.args ?? [])];
-    found.push(...extractTargetsFromArgv(argv, { skipCommon: false, limit: 10 }));
+    const detailed = extractTargetsFromArgvDetailed(argv, { skipCommon: false, limit: 10 });
+    found.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
   }
   if (spec.url) {
     const ref = githubRefFromString(spec.url);
@@ -360,11 +386,19 @@ function extractTargetsFromServerSpec(spec: SafeServerSpec): { targets: Target[]
     }
   }
   const unique = dedupeTargetList(found);
-  if (unique.length > 0) return { targets: unique };
-  if (spec.command && usesUnsupportedLauncher([spec.command, ...(spec.args ?? [])])) {
-    return { targets: [], skipReason: "unsupported-source" };
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  if (unique.length > 0) {
+    return { targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
   }
-  return { targets: [], skipReason: spec.url && !spec.command ? "non-github-url" : "local-only" };
+  if (spec.command && usesUnsupportedLauncher([spec.command, ...(spec.args ?? [])])) {
+    return { targets: [], truncated: false, uncheckedTargets: [], skipReason: "unsupported-source" };
+  }
+  return {
+    targets: [],
+    truncated: false,
+    uncheckedTargets: [],
+    skipReason: spec.url && !spec.command ? "non-github-url" : "local-only",
+  };
 }
 
 function collectServerMap(map: unknown, source: DiscoveredSource, out: ExtractedItem[], namePrefix = ""): void {
@@ -376,8 +410,15 @@ function collectServerMap(map: unknown, source: DiscoveredSource, out: Extracted
       out.push({ source, kind: "mcp-server", name: fullName, targets: [], skipReason: "local-only" });
       continue;
     }
-    const { targets, skipReason } = extractTargetsFromServerSpec(spec);
-    out.push({ source, kind: "mcp-server", name: fullName, targets, ...(skipReason ? { skipReason } : {}) });
+    const { targets, truncated, uncheckedTargets, skipReason } = extractTargetsFromServerSpec(spec);
+    out.push({
+      source,
+      kind: "mcp-server",
+      name: fullName,
+      targets,
+      ...(truncated ? { truncated, uncheckedTargets } : {}),
+      ...(skipReason ? { skipReason } : {}),
+    });
   }
 }
 
@@ -443,8 +484,14 @@ const FRONTMATTER_PROVENANCE_KEYS = new Set([
   "install",
 ]);
 
-function extractTargetsFromFrontmatter(frontmatter: string): { name?: string; targets: Target[] } {
+function extractTargetsFromFrontmatter(frontmatter: string): {
+  name?: string;
+  targets: Target[];
+  truncated: boolean;
+  uncheckedTargets: Target[];
+} {
   const targets: Target[] = [];
+  const unchecked: Target[] = [];
   let name: string | undefined;
 
   for (const rawLine of frontmatter.split(/\r?\n/)) {
@@ -464,7 +511,9 @@ function extractTargetsFromFrontmatter(frontmatter: string): { name?: string; ta
     if (!FRONTMATTER_PROVENANCE_KEYS.has(key)) continue;
 
     if (key === "install") {
-      targets.push(...extractTargets(val, { skipCommon: true, limit: 10 }));
+      const detailed = extractTargetsDetailed(val, { skipCommon: true, limit: 10 });
+      targets.push(...detailed.targets);
+      unchecked.push(...detailed.uncheckedTargets);
       continue;
     }
 
@@ -486,12 +535,71 @@ function extractTargetsFromFrontmatter(frontmatter: string): { name?: string; ta
     }
   }
 
-  return { name, targets: dedupeTargetList(targets) };
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
+}
+
+const ALLOWED_FENCE_LANGS = new Set(["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"]);
+// Any indentation: a fence inside a (nested) list item is indented by more than CommonMark's three top-level spaces.
+const OPEN_FENCE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+/** Scans Markdown line-by-line for CommonMark fenced code blocks (backtick or tilde, length >= 3). */
+function extractFencedCodeBlocks(body: string): Array<{ lang: string; content: string }> {
+  const blocks: Array<{ lang: string; content: string }> = [];
+  let openChar: "`" | "~" | null = null;
+  let openLen = 0;
+  let openLang = "";
+  let currentLines: string[] = [];
+
+  for (const line of body.split(/\r?\n/)) {
+    if (openChar === null) {
+      const m = OPEN_FENCE_RE.exec(line);
+      if (!m) continue;
+      const fence = m[1]!;
+      const char = fence[0] as "`" | "~";
+      const info = m[2] ?? "";
+      // Per CommonMark §4.5, info strings for backtick code blocks cannot contain backtick characters.
+      if (char === "`" && info.includes("`")) continue;
+      const firstToken = info.trim().split(/\s+/)[0] ?? "";
+      openChar = char;
+      openLen = fence.length;
+      openLang = firstToken.toLowerCase();
+      currentLines = [];
+      continue;
+    }
+
+    const closeMatch = CLOSE_FENCE_RE.exec(line);
+    if (closeMatch && closeMatch[1]![0] === openChar && closeMatch[1]!.length >= openLen) {
+      blocks.push({ lang: openLang, content: currentLines.join("\n") });
+      openChar = null;
+      openLen = 0;
+      openLang = "";
+      currentLines = [];
+      continue;
+    }
+
+    currentLines.push(line);
+  }
+
+  // Per CommonMark §4.5, an unclosed fence extends to EOF.
+  if (openChar !== null) {
+    blocks.push({ lang: openLang, content: currentLines.join("\n") });
+  }
+
+  return blocks;
 }
 
 /** Extracts skill name and GitHub/npm targets from SKILL.md frontmatter and install code blocks. */
-export function parseSkillMarkdown(content: string): { name?: string; targets: Target[] } {
+export function parseSkillMarkdown(content: string): {
+  name?: string;
+  targets: Target[];
+  truncated: boolean;
+  uncheckedTargets: Target[];
+} {
   const targets: Target[] = [];
+  const unchecked: Target[] = [];
   let name: string | undefined;
   let body = content;
 
@@ -500,30 +608,33 @@ export function parseSkillMarkdown(content: string): { name?: string; targets: T
     const fm = extractTargetsFromFrontmatter(fmMatch[1]);
     name = fm.name;
     targets.push(...fm.targets);
+    unchecked.push(...fm.uncheckedTargets);
     body = content.slice(fmMatch[0].length);
   }
 
-  // Extract install commands from fenced code blocks (bash/sh/shell/zsh/console/plain).
-  const fenceRe = /```([^\r\n`]*)\r?\n([\s\S]*?)```/g;
-  for (const m of body.matchAll(fenceRe)) {
-    const lang = (m[1] ?? "").trim().toLowerCase();
-    if (lang && !["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"].includes(lang)) {
+  // Extract install commands from CommonMark fenced code blocks (bash/sh/shell/zsh/console/plain).
+  for (const { lang, content: block } of extractFencedCodeBlocks(body)) {
+    if (lang && !ALLOWED_FENCE_LANGS.has(lang)) {
       continue;
     }
-    const block = m[2] ?? "";
-    // Strip leading `$ ` shell prompts on lines before passing to extractTargets.
+    // Strip leading `$ ` shell prompts on lines before passing to extractTargetsDetailed.
     const normalized = block
       .split(/\r?\n/)
       .map((l) => l.replace(/^\s*\$\s+/, ""))
       .join("\n");
-    targets.push(...extractTargets(normalized, { skipCommon: true, limit: 10 }));
+    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, limit: 10 });
+    targets.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
   }
 
-  return { name, targets: dedupeTargetList(targets) };
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 
 function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
   const targets: Target[] = [];
+  const unchecked: Target[] = [];
   let skillName: string;
 
   if (source.kind === "skill-file") {
@@ -531,6 +642,7 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
+    unchecked.push(...parsed.uncheckedTargets);
 
     // Also check sibling .git/config if SKILL.md sits inside a git repo.
     const gitCfg = join(dirname(source.path), ".git", "config");
@@ -556,15 +668,25 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
       const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
+      unchecked.push(...parsed.uncheckedTargets);
     }
   }
 
   skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   if (unique.length === 0) {
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
   }
-  return [{ source, kind: "skill", name: skillName, targets: unique }];
+  return [
+    {
+      source,
+      kind: "skill",
+      name: skillName,
+      targets: unique,
+      ...(uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}),
+    },
+  ];
 }
 
 /** Why a file could not be read, without quoting it: configs hold secrets, and the caller may be an agent. */
@@ -593,6 +715,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
 
   const itemsBySource = new Map<string, { source: DiscoveredSource; items: ExtractedItem[] }>();
   const uniqueTargets = new Map<string, Target>();
+  const rawUnchecked: Target[] = [];
 
   const unreadable: UnreadableSource[] = [];
 
@@ -613,8 +736,14 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
         const key = targetKey(t);
         if (!uniqueTargets.has(key)) uniqueTargets.set(key, t);
       }
+      if (item.uncheckedTargets && item.uncheckedTargets.length > 0) {
+        rawUnchecked.push(...item.uncheckedTargets);
+      }
     }
   }
+
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const truncated = uncheckedTargets.length > 0;
 
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
@@ -690,6 +819,8 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       targets: allResults.length,
       uniqueTargets: uniqueTargets.size,
       skipped: allSkipped.length,
+      truncated,
+      uncheckedTargets: uncheckedTargets.length,
       verdicts: verdictCounts,
       worstVerdict,
     },
@@ -697,5 +828,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     results: allResults,
     skipped: allSkipped,
     unreadable,
+    truncated,
+    uncheckedTargets,
   };
 }

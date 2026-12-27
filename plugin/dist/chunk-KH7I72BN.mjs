@@ -1184,9 +1184,6 @@ function extractTargetsFromArgvDetailed(argv, opts = {}) {
 function extractTargets(command, opts = {}) {
   return extractTargetsDetailed(command, opts).targets;
 }
-function extractTargetsFromArgv(argv, opts = {}) {
-  return extractTargetsFromArgvDetailed(argv, opts).targets;
-}
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -1480,6 +1477,12 @@ function formatScanReport(report, lang, color = false) {
   );
   const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
   const warnings = [];
+  if (report.truncated && report.uncheckedTargets.length > 0) {
+    const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
+    warnings.push(
+      lang === "zh" ? `\u8B66\u544A\uFF1A\u90E8\u5206\u914D\u7F6E\u6216\u6280\u80FD\u7684\u76EE\u6807\u6570\u8D85\u8FC7\u5355\u6B21\u63D0\u53D6\u4E0A\u9650\uFF0C\u4EE5\u4E0B ${unchecked.length} \u4E2A\u76EE\u6807\u672A\u68C0\u67E5\uFF1A${unchecked.join("\u3001")}\u3002\u8BF7\u4F7F\u7528 \`lurecheck check\` \u5355\u72EC\u68C0\u67E5\u3002` : `WARNING: Some configs or skills exceeded the per-entry target extraction limit; ${unchecked.length} target(s) were NOT checked: ${unchecked.join(", ")}. Check them individually with \`lurecheck check\`.`
+    );
+  }
   if (tokenInvalid) {
     warnings.push(
       lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
@@ -1511,7 +1514,6 @@ export {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   extractTargets,
-  extractTargetsFromArgv,
   detectLang,
   VERDICT_LABEL,
   resultSubject,

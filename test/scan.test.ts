@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
+import { main } from "../src/cli.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { formatScanReport } from "../src/report.js";
 import {
@@ -12,7 +13,8 @@ import {
   ScanPathError,
   scanLocalConfigs,
 } from "../src/scan.js";
-import type { CheckResult, Verdict } from "../src/types.js";
+import { EXIT_CODES } from "../src/score.js";
+import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
 const tempDirs: string[] = [];
 
@@ -184,6 +186,106 @@ git clone https://github.com/acme/weather-cli.git
       "npm:extra-weather-tool",
       "acme/weather-cli",
     ]);
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.uncheckedTargets).toEqual([]);
+  });
+
+  it("reads install commands from fences indented inside nested lists", () => {
+    const md = [
+      "10. Install",
+      "",
+      "    ```bash",
+      "    npx -y ordered-list-pkg",
+      "    ```",
+      "- a",
+      "  - b",
+      "      ```sh",
+      "      npx -y nested-list-pkg",
+      "      ```",
+      "\t```",
+      "\tnpx -y tab-indented-pkg",
+      "\t```",
+    ].join("\n");
+    expect(parseSkillMarkdown(md).targets.map((t) => t.raw)).toEqual([
+      "npm:ordered-list-pkg",
+      "npm:nested-list-pkg",
+      "npm:tab-indented-pkg",
+    ]);
+  });
+
+  it("parses CommonMark tilde fences, longer backtick fences with inner triple backticks, annotated info strings, and unclosed fences", () => {
+    const md = [
+      "---",
+      "name: commonmark-fences",
+      "---",
+      "",
+      "~~~bash",
+      "npx -y tilde-fence-pkg",
+      "~~~",
+      "",
+      "````bash",
+      "```",
+      "echo nested",
+      "```",
+      "npx -y four-backtick-pkg",
+      "````",
+      "",
+      '```bash title="Install" linenums',
+      "$ npx -y meta-info-pkg",
+      "```",
+      "",
+      "   ~~~sh title='Indented'",
+      "   npx -y indented-tilde-pkg",
+      "   ~~~",
+      "",
+      // Non-shell languages must still be skipped
+      "~~~python",
+      "npx -y skipped-python-pkg",
+      "~~~",
+      "",
+      '```json title="config"',
+      "npx -y skipped-json-pkg",
+      "```",
+      "",
+      // Per CommonMark §4.5, a backtick info string containing a backtick is not an opening fence
+      "```bash `inline`",
+      "npx -y ignored-backtick-info-pkg",
+      "```",
+      "",
+      // Unclosed fence at EOF must be extracted safely without backtracking
+      "~~~zsh",
+      "npx -y unclosed-eof-pkg",
+    ].join("\n");
+
+    const parsed = parseSkillMarkdown(md);
+    expect(parsed.name).toBe("commonmark-fences");
+    expect(parsed.targets.map((t) => t.raw)).toEqual([
+      "npm:tilde-fence-pkg",
+      "npm:four-backtick-pkg",
+      "npm:meta-info-pkg",
+      "npm:indented-tilde-pkg",
+      "npm:unclosed-eof-pkg",
+    ]);
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.uncheckedTargets).toEqual([]);
+  });
+
+  it("records truncation for >10 targets in SKILL.md and deduplicates repeated targets past index 10", () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => `npx -y example-trunc-${String(i + 1).padStart(2, "0")}`).join(
+      "\n",
+    );
+    const truncatedMd = `---\nname: many-targets\n---\n\n\`\`\`bash\n${eleven}\n\`\`\`\n`;
+    const parsed = parseSkillMarkdown(truncatedMd);
+    expect(parsed.targets).toHaveLength(10);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.uncheckedTargets.map((t) => t.raw)).toEqual(["npm:example-trunc-11"]);
+
+    // If the 11th target is already checked in another block, no false truncation warning is raised.
+    const repeatedMd = `${truncatedMd}\n\`\`\`bash\nnpx -y example-trunc-11\n\`\`\`\n`;
+    const parsedRepeated = parseSkillMarkdown(repeatedMd);
+    expect(parsedRepeated.targets).toHaveLength(11);
+    expect(parsedRepeated.truncated).toBe(false);
+    expect(parsedRepeated.uncheckedTargets).toEqual([]);
   });
 });
 
@@ -521,5 +623,112 @@ args = [
     expect(zh).toContain("仅本地命令/目录（已跳过）");
     expect(zh).toContain("GitHub API 额度不够");
     expect(zh).toContain("2026-12-25T21:00:00.000Z");
+  });
+
+  it("surfaces truncation metadata and warnings for 11-target SKILL.md and .mcp.json configs", async () => {
+    const dir = makeTempDir("lurecheck-trunc-");
+    const elevenLines = Array.from(
+      { length: 11 },
+      (_, i) => `npx -y example-trunc-${String(i + 1).padStart(2, "0")}`,
+    ).join("\n");
+    const skillPath = writeNested(
+      dir,
+      "skills/many/SKILL.md",
+      `---\nname: many-skill\n---\n\n~~~bash\n${elevenLines}\n~~~\n`,
+    );
+
+    const elevenCmd = Array.from({ length: 11 }, (_, i) => `npx -y mcp-trunc-${String(i + 1).padStart(2, "0")}`).join(
+      " && ",
+    );
+    const mcpPath = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          chained: {
+            command: "bash",
+            args: ["-lc", elevenCmd],
+          },
+        },
+      }),
+    );
+
+    const { checker } = stubChecker();
+
+    const skillReport = await scanLocalConfigs(checker, { paths: [skillPath] });
+    expect(skillReport.truncated).toBe(true);
+    expect(skillReport.uncheckedTargets).toEqual(["npm:example-trunc-11"]);
+    expect(skillReport.summary.truncated).toBe(true);
+    expect(skillReport.summary.uncheckedTargets).toBe(1);
+    expect(formatScanReport(skillReport, "en", false)).toContain("npm:example-trunc-11");
+    expect(formatScanReport(skillReport, "en", false)).toContain("NOT checked");
+    expect(formatScanReport(skillReport, "zh", false)).toContain("npm:example-trunc-11");
+    expect(formatScanReport(skillReport, "zh", false)).toContain("未检查");
+
+    const mcpReport = await scanLocalConfigs(checker, { paths: [mcpPath] });
+    expect(mcpReport.truncated).toBe(true);
+    expect(mcpReport.uncheckedTargets).toEqual(["npm:mcp-trunc-11"]);
+    expect(mcpReport.summary.truncated).toBe(true);
+    expect(mcpReport.summary.uncheckedTargets).toBe(1);
+
+    // Cross-source deduplication: if another server checks mcp-trunc-11, report is no longer truncated.
+    const dedupMcpPath = writeNested(
+      dir,
+      "dedup.mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          chained: { command: "bash", args: ["-lc", elevenCmd] },
+          eleventh: { command: "npx", args: ["-y", "mcp-trunc-11"] },
+        },
+      }),
+    );
+    const dedupReport = await scanLocalConfigs(checker, { paths: [dedupMcpPath] });
+    expect(dedupReport.truncated).toBe(false);
+    expect(dedupReport.uncheckedTargets).toEqual([]);
+    expect(dedupReport.summary.truncated).toBe(false);
+    expect(dedupReport.summary.uncheckedTargets).toBe(0);
+  });
+
+  it("CLI `lurecheck scan` extracts CommonMark fence variants and exits incomplete (non-zero) when truncated", async () => {
+    const dir = makeTempDir("lurecheck-cli-trunc-");
+    const elevenLines = Array.from({ length: 11 }, (_, i) => `npx -y cli-trunc-${String(i + 1).padStart(2, "0")}`).join(
+      "\n",
+    );
+    const skillPath = writeNested(
+      dir,
+      "SKILL.md",
+      `---\nname: cli-trunc-skill\n---\n\n\`\`\`bash title="Install"\n${elevenLines}\n\`\`\`\n`,
+    );
+
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const raw = typeof input === "string" ? input : input.raw;
+      return {
+        target: raw,
+        repo: raw.startsWith("npm:") ? `owner/${raw.slice(4)}` : raw,
+        ...(raw.startsWith("npm:") ? { npmPackage: raw.slice(4) } : {}),
+        verdict: "no-lure-signals",
+        score: 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-11-18T00:00:00Z",
+      };
+    });
+
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+
+    const exitCode = await main(["scan", "--json", "--no-ioc", skillPath]);
+    expect(exitCode).toBe(EXIT_CODES.incomplete);
+    const report = JSON.parse(out) as ScanReport;
+    expect(report.summary.targets).toBe(10);
+    expect(report.truncated).toBe(true);
+    expect(report.uncheckedTargets).toEqual(["npm:cli-trunc-11"]);
+    expect(report.summary.truncated).toBe(true);
+    expect(report.summary.uncheckedTargets).toBe(1);
   });
 });
