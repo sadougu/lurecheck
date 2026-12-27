@@ -427,6 +427,7 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
     "uv tool install --with-executables-from helper-pkg -w extra-pkg mcp-server-fetch",
     ["pypi:extra-pkg", "pypi:mcp-server-fetch"],
   ],
+  ["uv run --python-preference managed -P foo --with evil-pkg x.py", ["pypi:evil-pkg"]],
   ["uv run --with extra-pkg python -V", ["pypi:extra-pkg"]],
   ["uv run -w extra-pkg python -V", ["pypi:extra-pkg"]],
   ["uv run -w=extra-pkg python -V", ["pypi:extra-pkg"]],

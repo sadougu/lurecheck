@@ -462,7 +462,11 @@ const UV_TOOL_VALUE_FLAGS = words(
 
 const UV_RUN_VALUE_FLAGS = new Set([
   ...UV_TOOL_VALUE_FLAGS,
-  ...words("--extra --no-extra --group --no-group --only-group --package --no-editable-package"),
+  ...words(
+    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package " +
+      "--refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color " +
+      "--allow-insecure-host",
+  ),
 ]);
 
 const PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
