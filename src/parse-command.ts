@@ -303,102 +303,118 @@ const WEBCLIENT_DOWNLOAD = /\.(?:download(?:string|data|file)|openread)(?:(?:tas
 const SEGMENT_BREAK = new Set(["\n", "\r", ";", "|", "&", "(", ")", "`"]);
 const MAX_SUBST_DEPTH = 6;
 
-/**
- * Scans a backtick command substitution starting at `start` (`command[start] === "\`"`).
- * Returns the unescaped inner command and the index of the closing backtick (or end of string).
- */
-function scanBacktick(command: string, start: number, inDoubleQuote: boolean): { inner: string; end: number } {
+/** A closed command substitution: its commands without here-document text, the same as written, and its last index. */
+interface Substitution {
+  commands: string;
+  raw: string;
+  end: number;
+}
+
+/** Scans the backtick substitution opened at `start`; null when it is never closed. */
+function scanBacktick(command: string, start: number, inDoubleQuote: boolean): Substitution | null {
   let inner = "";
-  let j = start + 1;
-  while (j < command.length) {
+  for (let j = start + 1; j < command.length; j++) {
     const ch = command[j]!;
+    if (ch === "`") return { commands: inner, raw: inner, end: j };
     if (ch === "\\" && j + 1 < command.length) {
-      const next = command[j + 1]!;
-      if (next === "\\" || next === "$" || next === "`" || (inDoubleQuote && next === '"')) {
-        inner += next;
-      } else {
-        inner += ch + next;
-      }
-      j += 2;
-      continue;
+      const next = command[++j]!;
+      const escapes = next === "\\" || next === "$" || next === "`" || (inDoubleQuote && next === '"');
+      inner += escapes ? next : ch + next;
+    } else {
+      inner += ch;
     }
-    if (ch === "`") return { inner, end: j };
-    inner += ch;
-    j++;
   }
-  return { inner, end: command.length - 1 };
+  return null;
+}
+
+const HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
+const FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+
+/** Index of the line break before a here-document's closing delimiter line, or -1. `from` is the line break before its body. */
+function heredocEnd(command: string, from: number, delimiter: string, stripTabs: boolean): number {
+  for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
+    const eol = command.indexOf("\n", at + 1);
+    const line = command.slice(at + 1, eol === -1 ? command.length : eol).replace(/\r$/, "");
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) return at;
+  }
+  return -1;
 }
 
 /**
- * Scans a `$(...)` command substitution starting at `start` (`command[start] === "$"` and `command[start + 1] === "("`).
- * Respects POSIX quoting, escaping, comments, backticks, and nested parentheses inside `$(...)`.
+ * Scans the `$(...)` substitution opened at `start`, following quotes, escapes, comments, here-documents and nested
+ * substitutions; null when it is never closed. Here-document text is data (`git commit -m "$(cat <<'EOF' ...)"`), so
+ * quotes and parentheses in it do not count, and it is left out of `commands` unless a shell reads it.
  */
-function scanDollarParen(command: string, start: number, depth: number): { inner: string; end: number } {
+function scanDollarParen(command: string, start: number, depth: number): Substitution | null {
   let parenDepth = 1;
   let innerQuote: "'" | '"' | null = null;
-  let j = start + 2;
-  while (j < command.length) {
+  let commands = "";
+  let copied = start + 2;
+  let lineStart = start + 2;
+  const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  for (let j = start + 2; j < command.length; j++) {
     const ch = command[j]!;
     if (innerQuote === "'") {
       if (ch === "'") innerQuote = null;
+      continue;
+    }
+    if (ch === "\\") {
       j++;
       continue;
     }
-    if (innerQuote === '"') {
-      if (ch === "\\" && j + 1 < command.length) {
-        j += 2;
-        continue;
-      }
+    if (ch === "`") {
+      const sub = scanBacktick(command, j, innerQuote !== null);
+      if (!sub) return null;
+      j = sub.end;
+      continue;
+    }
+    if (innerQuote) {
       if (ch === '"') {
         innerQuote = null;
-        j++;
-        continue;
+      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, j, depth + 1);
+        if (!sub) return null;
+        j = sub.end;
       }
-      if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-        j = scanDollarParen(command, j, depth + 1).end + 1;
-        continue;
-      }
-      if (ch === "`") {
-        j = scanBacktick(command, j, true).end + 1;
-        continue;
-      }
-      j++;
-      continue;
-    }
-    if (ch === "\\" && j + 1 < command.length) {
-      j += 2;
       continue;
     }
     if (ch === "'" || ch === '"') {
       innerQuote = ch;
-      j++;
-      continue;
-    }
-    if (ch === "#") {
-      const prev = j > start + 2 ? command[j - 1]! : "";
-      if (j === start + 2 || prev === " " || prev === "\t" || SEGMENT_BREAK.has(prev)) {
-        while (j < command.length && command[j] !== "\n") j++;
+    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]!))) {
+      const eol = command.indexOf("\n", j);
+      if (eol === -1) return null;
+      j = eol - 1;
+    } else if (ch === "<" && command[j + 1] === "<") {
+      if (command[j + 2] === "<") {
+        j += 2;
         continue;
       }
-    }
-    if (ch === "`") {
-      j = scanBacktick(command, j, false).end + 1;
-      continue;
-    }
-    if (ch === "(") {
+      HEREDOC.lastIndex = j;
+      const m = HEREDOC.exec(command);
+      if (m) heredocs.push({ delimiter: (m[2] ?? m[3] ?? m[4])!, stripTabs: m[1] === "-" });
+      j += m ? m[0].length - 1 : 1;
+    } else if (ch === "\n") {
+      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const bodyStart = j;
+      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+        const end = heredocEnd(command, j, delimiter, stripTabs);
+        if (end === -1) return null;
+        const eol = command.indexOf("\n", end + 1);
+        if (eol === -1) return null;
+        j = eol;
+      }
+      if (isData) {
+        commands += command.slice(copied, bodyStart);
+        copied = j;
+      }
+      lineStart = j + 1;
+    } else if (ch === "(") {
       parenDepth++;
-      j++;
-      continue;
+    } else if (ch === ")" && --parenDepth === 0) {
+      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
     }
-    if (ch === ")") {
-      parenDepth--;
-      if (parenDepth === 0) return { inner: command.slice(start + 2, j), end: j };
-      j++;
-      continue;
-    }
-    j++;
   }
-  return { inner: command.slice(start + 2), end: command.length - 1 };
+  return null;
 }
 
 /** Splits a shell command line into simple commands, each as a token list. Good enough for hook use. */
@@ -427,10 +443,22 @@ function tokenizeInternal(command: string, depth: number): string[][] {
       pendingSegments = [];
     }
   };
-  const emitSubstitution = (inner: string) => {
-    if (depth < MAX_SUBST_DEPTH && inner.trim()) {
-      pendingSegments.push(...tokenizeInternal(inner, depth + 1));
+  // Once one is never closed, neither is any later one: do not scan to the end again for each.
+  let unclosed = false;
+  /** Queues the commands of the substitution opened at `at` and returns its last index, or null when there is none. */
+  const substitution = (at: number, inDoubleQuote: boolean): number | null => {
+    const isBacktick = command[at] === "`";
+    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || (command[at] === "$" && command[at + 1] === "("))) {
+      return null;
     }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (!sub) {
+      unclosed = true;
+      return null;
+    }
+    const script = inDoubleQuote ? sub.commands : sub.raw;
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!;
@@ -439,16 +467,11 @@ function tokenizeInternal(command: string, depth: number): string[][] {
         quote = null;
       } else if (c === "\\" && quote === '"' && i + 1 < command.length) {
         tok += command[++i];
-      } else if (quote === '"' && c === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-        const sub = scanDollarParen(command, i, depth);
-        emitSubstitution(sub.inner);
-        i = sub.end;
-      } else if (quote === '"' && c === "`" && depth < MAX_SUBST_DEPTH) {
-        const sub = scanBacktick(command, i, true);
-        emitSubstitution(sub.inner);
-        i = sub.end;
       } else {
-        tok += c;
+        // The text stays in the token as well, so `sh -c "$(curl ...)"` is still read as a script.
+        const end = quote === '"' ? substitution(i, true) : null;
+        tok += end === null ? c : command.slice(i, end + 1);
+        i = end ?? i;
       }
       continue;
     }
@@ -501,14 +524,8 @@ function tokenizeInternal(command: string, depth: number): string[][] {
             rq = null;
           } else if (nc === "\\" && rq === '"' && i + 1 < command.length) {
             i++;
-          } else if (rq === '"' && nc === "$" && command[i + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-            const sub = scanDollarParen(command, i, depth);
-            emitSubstitution(sub.inner);
-            i = sub.end;
-          } else if (rq === '"' && nc === "`" && depth < MAX_SUBST_DEPTH) {
-            const sub = scanBacktick(command, i, true);
-            emitSubstitution(sub.inner);
-            i = sub.end;
+          } else if (rq === '"') {
+            i = substitution(i, true) ?? i;
           }
         } else if (nc === "'" || nc === '"') {
           rq = nc;
@@ -516,16 +533,10 @@ function tokenizeInternal(command: string, depth: number): string[][] {
         } else if (nc === "\\") {
           i++;
           if (i + 1 < command.length) i++;
-        } else if (nc === "$" && command[i + 2] === "(" && depth < MAX_SUBST_DEPTH) {
-          i++;
-          const sub = scanDollarParen(command, i, depth);
-          emitSubstitution(sub.inner);
-          i = sub.end;
-        } else if (nc === "`" && depth < MAX_SUBST_DEPTH) {
-          i++;
-          const sub = scanBacktick(command, i, false);
-          emitSubstitution(sub.inner);
-          i = sub.end;
+        } else if (nc === "$" || nc === "`") {
+          const end = substitution(i + 1, false);
+          if (end === null && nc === "`") break;
+          i = end ?? i + 1;
         } else if (nc === " " || nc === "\t" || SEGMENT_BREAK.has(nc) || nc === ">" || nc === "<") {
           break;
         } else {
