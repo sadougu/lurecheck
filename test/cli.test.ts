@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 describe("cli", () => {
   afterEach(() => {

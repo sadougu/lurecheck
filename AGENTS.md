@@ -1,5 +1,11 @@
 # Repository Guidelines
 
+## Supported Node.js Versions
+
+`package.json` declares `"engines": { "node": ">=20" }` and `tsup.config.ts` targets `node20`. CI tests Node.js `20`, `22`, and `24` on every push and pull request.
+
+To preserve compatibility with Node.js 20.0–20.10, avoid `import.meta.dirname` and resolve module-relative paths with `dirname(fileURLToPath(import.meta.url))` instead.
+
 ## Plugin Bundle (`plugin/dist`)
 
 `plugin/dist` is intentionally committed to git because Claude Code marketplace installs execute `${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs` directly without running `npm install`.
