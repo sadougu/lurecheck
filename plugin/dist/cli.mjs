@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import {
   main
-} from "./chunk-UANWVRWH.mjs";
-import "./chunk-ZLX7RD74.mjs";
+} from "./chunk-57VHROXS.mjs";
+import "./chunk-H2FAMAU4.mjs";
 import "./chunk-HN4AOXI3.mjs";
 
 // src/bin.ts
