@@ -1,4 +1,5 @@
 import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
+import { sanitizeInlineText } from "./util.js";
 
 export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
 
@@ -139,6 +140,29 @@ export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
   return {
     en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
     zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
+  };
+}
+
+export function localizedNpmWithoutRepo(opts: {
+  host?: string;
+  latest: string | null;
+  hasProvenance: boolean;
+}): Localized {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "未知";
+  const provEn = opts.hasProvenance ? "yes" : "no";
+  const provZh = opts.hasProvenance ? "有" : "无";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `该 npm 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+    };
+  }
+  return {
+    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `该 npm 包缺少仓库元数据（最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
   };
 }
 
