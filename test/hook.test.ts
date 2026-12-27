@@ -666,6 +666,31 @@ describe("hookTargets", () => {
     expect(repeatedRes.targets).toHaveLength(1);
     expect(repeatedRes.uncheckedTargets).toEqual([]);
   });
+
+  it("extracts targets from scaffolding, flag-prefixed skills add, python -m pip, and gh ext install commands", () => {
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create evil" } }).targets).toMatchObject([
+      { kind: "npm", name: "create-evil" },
+    ]);
+    expect(hookTargets({ tool_name: "Bash", tool_input: { command: "npm create vite" } }).targets).toEqual([]);
+    expect(
+      hookTargets({ tool_name: "Bash", tool_input: { command: "npx skills add --skill my-skill owner/repo" } }).targets,
+    ).toMatchObject([{ kind: "github", ref: { owner: "owner", repo: "repo" } }]);
+
+    const chained =
+      "python3 -m pip install git+https://github.com/org/one && " +
+      "gh ext install org/two && " +
+      "npm create evil-three && " +
+      "npx skills add --skill my-skill org/four";
+    const res = hookTargets({ tool_name: "Bash", tool_input: { command: chained } });
+    expect(res.truncated).toBe(true);
+    expect(res.totalCount).toBe(4);
+    expect(res.targets).toMatchObject([
+      { kind: "github", ref: { owner: "org", repo: "one" } },
+      { kind: "github", ref: { owner: "org", repo: "two" } },
+      { kind: "npm", name: "create-evil-three" },
+    ]);
+    expect(res.uncheckedTargets).toMatchObject([{ kind: "github", ref: { owner: "org", repo: "four" } }]);
+  });
 });
 
 describe("runHookOnInput", () => {
@@ -1297,6 +1322,28 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
+
+  it("denies npm-aliased GitHub specs matching the IOC list in hook mode", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "npm install typescript@github:example-owner/example-lure",
+      "npm install -g typescript@github:example-owner/example-lure",
+      "npx -y typescript@github:example-owner/example-lure",
+      "npm install typescript@example-owner/example-lure",
+      "npm install -g @scope/alias@github:example-owner/example-lure",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+      expect(out?.hookSpecificOutput?.permissionDecisionReason, command).toContain("example-owner/example-lure");
+    }
   });
 });
 

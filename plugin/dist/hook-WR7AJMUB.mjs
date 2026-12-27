@@ -4,7 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   resultSubject
-} from "./chunk-KBTZMJ74.mjs";
+} from "./chunk-HI7CWKOV.mjs";
 import {
   Checker,
   VERDICT_RANK,
