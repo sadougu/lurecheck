@@ -115,6 +115,10 @@ const checkResultShape = {
   stale: z.boolean().optional(),
   tokenInvalid: z.boolean().optional(),
   unauthenticated: z.boolean().optional(),
+  repositoryHost: z.string().optional(),
+  repositoryUrl: z.string().optional(),
+  latestVersion: z.string().nullable().optional(),
+  hasProvenance: z.boolean().optional(),
 };
 
 const checkResultSchema = z.object(checkResultShape);
@@ -137,6 +141,8 @@ const scanReportOutputShape = {
     sources: z.number(),
     targets: z.number(),
     skipped: z.number(),
+    truncated: z.boolean(),
+    uncheckedTargets: z.number().int().nonnegative(),
     worstVerdict: verdictSchema.nullable(),
   }),
   results: z.array(
@@ -146,6 +152,8 @@ const scanReportOutputShape = {
     z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() }),
   ),
   unreadable: z.array(z.object({ source: z.string(), agent: z.string(), error: z.string() })),
+  truncated: z.boolean(),
+  uncheckedTargets: z.array(z.string()),
 };
 
 const MAX_COMMAND_TARGETS = 5;
@@ -200,6 +208,12 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
     ...(r.stale !== undefined ? { stale: r.stale } : {}),
     ...(r.tokenInvalid !== undefined ? { tokenInvalid: r.tokenInvalid } : {}),
     ...(r.unauthenticated !== undefined ? { unauthenticated: r.unauthenticated } : {}),
+    ...(r.repositoryHost !== undefined ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {}),
+    ...(r.repositoryUrl !== undefined ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {}),
+    ...(r.latestVersion !== undefined
+      ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null }
+      : {}),
+    ...(r.hasProvenance !== undefined ? { hasProvenance: r.hasProvenance } : {}),
   };
 }
 
@@ -217,6 +231,8 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
     unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t)),
   };
 }
 
