@@ -232,7 +232,7 @@ Use `--scope user` or `--scope project` to narrow it down, or pass files and fol
 | Category | Rules that add points |
 |---|---|
 | **Archives and links** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, link shorteners), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Package and agent claims** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (the package claims a repository that never mentions it), `AGENT_ARTIFACT_AS_BINARY` (a "skill" or "MCP server" with no manifest that installs from an archive) |
+| **Package and agent claims** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (the package claims a repository that never mentions it or, for npm, whose package has another name), `AGENT_ARTIFACT_AS_BINARY` (a "skill" or "MCP server" with no manifest that installs from an archive) |
 | **History and identity** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **Popularity and persuasion** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -345,7 +345,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## Limitations
 
 - lurecheck recognizes FakeGit-style lures. A repository with malicious *source code*, such as a fake job-interview project, needs a code scanner.
-- An npm package is rated `review` when nothing in the repository it names identifies it. That catches impostors, but it can still flag a genuine package. In a check of 218 real npm packages without provenance on December 27, 2026, 7 were rated `review`, and some of those are genuine. PyPI packages get a simpler check, which compares only the repository's name, README and file paths. The evaluation above covers repositories, not packages.
+- An npm package is rated `review` when nothing in the repository it names identifies it, or when that repository publishes it under another name, such as `@x/foo` instead of `foo`. That catches impostors, but it can still flag a genuine package. In a check of 218 real npm packages without provenance on December 27, 2026, 7 were rated `review`, and some of those are genuine. PyPI packages get a simpler check, which compares only the repository's name, README and file paths. The evaluation above covers repositories, not packages.
 - The rules are public, so attackers can work around some of them. Verified organizations, registry entries and build provenance are much harder to fake.
 - Lures whose download link appears only on an external website, not in the README, can be missed.
 - The hook reads commands; it does not run them. A command that is built at run time, for example by decoding base64, is not recognized.
