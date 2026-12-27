@@ -232,7 +232,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 | 분류 | 점수를 더하는 규칙 |
 |---|---|
 | **압축 파일과 링크** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, 단축 URL), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없음), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”) |
+| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없거나, npm의 경우 저장소의 패키지 이름이 다름), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”) |
 | **기록과 신원** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **인기와 유도** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## 한계
 
 - lurecheck는 FakeGit 유형의 유인을 식별합니다. 가짜 채용 과제처럼 **소스 코드** 자체가 악성인 저장소에는 코드 스캐너가 필요합니다.
-- npm 패키지는 스스로 내세우는 저장소 안에서 그 패키지임을 확인할 수 있는 내용이 없으면 `review`가 됩니다. 사칭 패키지를 잡아내지만 정상 패키지가 걸릴 수도 있습니다. 2026년 12월 27일에 provenance가 없는 실제 npm 패키지 218개를 확인한 결과 7개가 `review`로 판정되었고, 그중 일부는 정상 패키지였습니다. PyPI 패키지는 더 단순하게 저장소의 이름, README, 파일 경로만 비교합니다. 위 평가는 저장소만 다루며 패키지는 포함하지 않습니다.
+- npm 패키지는 스스로 내세우는 저장소 안에서 그 패키지임을 확인할 수 있는 내용이 없거나, 그 저장소가 다른 이름(예: `foo`가 아닌 `@x/foo`)으로 배포하면 `review`가 됩니다. 사칭 패키지를 잡아내지만 정상 패키지가 걸릴 수도 있습니다. 2026년 12월 27일에 provenance가 없는 실제 npm 패키지 218개를 확인한 결과 7개가 `review`로 판정되었고, 그중 일부는 정상 패키지였습니다. PyPI 패키지는 더 단순하게 저장소의 이름, README, 파일 경로만 비교합니다. 위 평가는 저장소만 다루며 패키지는 포함하지 않습니다.
 - 규칙이 공개되어 있어 공격자가 일부를 우회할 수 있습니다. 인증된 조직, 공식 레지스트리 등록, 빌드 출처 증명은 위조하기 훨씬 어렵습니다.
 - 다운로드 링크가 README가 아닌 외부 웹사이트에만 있으면 놓칠 수 있습니다.
 - 훅은 명령을 읽기만 하고 실행하지 않습니다. base64 디코딩처럼 실행 중에 만들어지는 명령은 인식하지 못합니다.

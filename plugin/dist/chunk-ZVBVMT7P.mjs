@@ -3,7 +3,7 @@ import {
   formatResetCountdown,
   formatResult,
   formatScanReport
-} from "./chunk-AQIO2FAI.mjs";
+} from "./chunk-ZC444Y6P.mjs";
 import {
   API,
   Checker,
@@ -34,7 +34,7 @@ import {
   redactSecrets,
   refKey,
   sanitizeInlineText
-} from "./chunk-5U73PXSU.mjs";
+} from "./chunk-U4DOZ7XX.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1326,11 +1326,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-RFVQYNFU.mjs");
+      const { runHook } = await import("./hook-KYNFB7SK.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-42I4ATUQ.mjs");
+      const { runMcpServer } = await import("./mcp-773ARNIV.mjs");
       await runMcpServer();
       return -1;
     }
