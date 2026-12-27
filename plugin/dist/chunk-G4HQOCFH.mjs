@@ -10,7 +10,7 @@ import {
   extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-UCFLF2BO.mjs";
+} from "./chunk-RLI22AAR.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -20,8 +20,8 @@ import {
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliHelpText,
-  cliInvalidAgentError,
   cliInvalidScopeError,
+  cliInvalidSetupAgentError,
   cliInvalidSetupScopeError,
   cliLangError,
   cliMissingCommandError,
@@ -34,7 +34,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-BEJTBW75.mjs";
+} from "./chunk-VTQYRZDW.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -684,7 +684,7 @@ async function scanLocalConfigs(checker, opts = {}) {
 }
 
 // src/cli.ts
-var VERSION = "0.1.5";
+var VERSION = "0.1.6";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = {
@@ -977,7 +977,7 @@ async function cmdSetupOrUninstall(action, args) {
     }
     scope = flags.scope;
   }
-  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup-SPNBHBS3.mjs");
+  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup-5YEAXWJK.mjs");
   const validAgents = new Set(SUPPORTED_AGENTS);
   const selected = [];
   const rawTargets = flags.positional.length === 0 ? ["all"] : flags.positional;
@@ -991,7 +991,7 @@ async function cmdSetupOrUninstall(action, args) {
       const agent = normalized;
       if (!selected.includes(agent)) selected.push(agent);
     } else {
-      console.error(cliInvalidAgentError(action, raw, lang));
+      console.error(cliInvalidSetupAgentError(action, raw, lang));
       return 1;
     }
   }
@@ -1037,11 +1037,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-ZXGNBNU4.mjs");
+      const { runHook } = await import("./hook-WIHJ55FE.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-OFQ7QZWA.mjs");
+      const { runMcpServer } = await import("./mcp-LASYA3G4.mjs");
       await runMcpServer();
       return -1;
     }

@@ -2,8 +2,8 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
-  cliInvalidAgentError,
   cliInvalidScopeError,
+  cliInvalidSetupAgentError,
   cliInvalidSetupScopeError,
   cliLangError,
   cliMissingCommandError,
@@ -19,7 +19,7 @@ import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
-const VERSION = "0.1.5";
+const VERSION = "0.1.6";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
 
@@ -366,7 +366,7 @@ async function cmdSetupOrUninstall(action: "setup" | "uninstall", args: string[]
       const agent = normalized as Agent;
       if (!selected.includes(agent)) selected.push(agent);
     } else {
-      console.error(cliInvalidAgentError(action, raw, lang));
+      console.error(cliInvalidSetupAgentError(action, raw, lang));
       return 1;
     }
   }
