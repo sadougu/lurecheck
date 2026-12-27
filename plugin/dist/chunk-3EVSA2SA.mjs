@@ -5,12 +5,9 @@ import {
 } from "./chunk-XDQDC2GX.mjs";
 import {
   detectLang,
-  extractTargets,
-  extractTargetsDetailed,
-  extractTargetsFromArgvDetailed,
   formatResult,
   formatScanReport
-} from "./chunk-RLI22AAR.mjs";
+} from "./chunk-IJXXKFAC.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -28,13 +25,16 @@ import {
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
+  extractTargets,
+  extractTargetsDetailed,
+  extractTargetsFromArgvDetailed,
   githubRefFromString,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-VTQYRZDW.mjs";
+} from "./chunk-LLD4GDAE.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -977,7 +977,7 @@ async function cmdSetupOrUninstall(action, args) {
     }
     scope = flags.scope;
   }
-  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup-5YEAXWJK.mjs");
+  const { formatSetupReport, runSetup, runUninstall, SUPPORTED_AGENTS } = await import("./setup-WY72EP46.mjs");
   const validAgents = new Set(SUPPORTED_AGENTS);
   const selected = [];
   const rawTargets = flags.positional.length === 0 ? ["all"] : flags.positional;
@@ -1037,11 +1037,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-WIHJ55FE.mjs");
+      const { runHook } = await import("./hook-354NEE2B.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-LASYA3G4.mjs");
+      const { runMcpServer } = await import("./mcp-HJ7X76K3.mjs");
       await runMcpServer();
       return -1;
     }
