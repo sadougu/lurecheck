@@ -2,9 +2,9 @@
 
 # lurecheck
 
-**这个 GitHub 仓库、Agent Skill 或 MCP Server，真的是它声称的那个吗？**
+**这个 GitHub 仓库、agent skill 或 MCP server，真的是它自称的那个吗？**
 
-在你或你的 AI 编程助手克隆、运行或安装*之前*，先检查来源与诱饵特征。
+在你或你的编程助手克隆、运行、安装**之前**，先查清代码的来源。
 
 [![npm version](https://img.shields.io/npm/v/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
@@ -16,229 +16,296 @@
 
 </div>
 
----
+- **不只提醒你，也能拦住编程助手。** 支持 Claude Code、Cursor 和 Codex 的 hook，在安装命令执行前先检查。
+- **检查已经装好的东西。** `lurecheck scan` 会检查本机配置的 MCP server 和 skill。
+- **每个结论都有依据。** 会列出命中了哪些信号、证据是什么、各加了多少分。
+- **免费，不收集数据。** 不用注册，没有遥测，只需要 Node.js 20+。
 
 ```text
 $ npx lurecheck check sadougu/lurecheck-demo-lure --lang zh
 
 lurecheck · sadougu/lurecheck-demo-lure
 高风险 —— 不要安装   风险分 100/100
+评分：命中决定性规则（100/100）· 阈值：核实 ≥ 30，高风险 ≥ 60
 
-  ✖ README 把你引导去下载压缩包或可执行文件
-    README 的 4 个链接里有 3 个指向同一个文件（…/assets/demo-mcp-v1.2-beta.1.zip）。
-  ! 自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包
-  ! README 教你绕过安全警告
-  ! 仓库里的压缩包命名方式和已知恶意包一致
-  ! 仓库里直接提交了压缩包或可执行文件
-  ! README 挂着手写的安装量/评分徽章
-  ! 最近的提交全是改 README
-  ! Issues 被关闭了
+  ✖ README 把你引导去下载压缩包或可执行文件  [+100 决定性]
+  ! 自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包  [+30]
+  ! README 教你绕过安全警告  [+24]
+  ! 仓库里的压缩包命名方式和已知恶意包一致  [+20]
+  ! 仓库里直接提交了压缩包或可执行文件  [+15]
+  ! README 挂着手写的安装量/评分徽章  [+15]
+  ! 最近的提交全是改 README  [+10]
+  ! Issues 被关闭了  [+8]
 ```
 
-> [!TIP]
-> [`sadougu/lurecheck-demo-lure`](https://github.com/sadougu/lurecheck-demo-lure) 是专门用于安全试用 `lurecheck` 的无害测试仓库（其中的 zip 仅包含纯文本占位文件）。
-
-## 目录
-
-- [为什么需要 lurecheck？](#为什么需要-lurecheck)
-- [快速开始](#快速开始)
-- [AI 编程助手集成](#ai-编程助手集成)
-- [CLI 用法参考](#cli-用法参考)
-- [检测规则](#检测规则)
-- [隐私、网络与数据](#隐私网络与数据)
-- [评测结果](#评测结果)
-- [局限性](#局限性)
-- [本地开发](#本地开发)
-- [开源许可](#开源许可)
-
----
+<sub>有删节：实际输出还会在每条下面列出证据。[`lurecheck-demo-lure`](https://github.com/sadougu/lurecheck-demo-lure) 是无害的测试仓库，里面的 zip 只有纯文本。</sub>
 
 ## 为什么需要 lurecheck？
 
-2026 年 7 月，Island 安全团队披露了 **FakeGit / AgentBaiting** 攻击活动：约 7,600 个仿冒 GitHub 仓库（其中 800 多个伪装成 Agent Skill 和 MCP Server），累计下载超过 1,400 万次。被问到「找一个免费的 Walmart MCP Server」这类需求时，Claude Code、Gemini 和 ChatGPT 都曾把假仓库作为首选推荐。
+2026 年 7 月，Island 安全团队披露了 [FakeGit](https://www.island.io/blog/agentbaiting-how-800-fake-ai-skills-and-mcp-servers-delivered-malware)：约 7,600 个恶意 GitHub 仓库，其中 800 多个伪装成 agent skill 或 MCP server。仅其中约 200 个仓库的发布文件，累计下载就超过 1,400 万次。在 Island 的测试里，没有人提供链接，Claude Code、Gemini 和 ChatGPT 也都会自己找到并给出这些仓库。
 
-传统代码扫描器很难发现这类诱饵：仓库里的源码通常是原封不动复制真实项目，真正的恶意载荷藏在 README 引导下载的压缩包里。真正暴露它们的是**来源（Provenance）**：
+代码扫描器往往发现不了它们，因为源码通常是从真实项目复制来的，恶意程序藏在 README 链接的压缩包里。露出马脚的是**来源**：
 
-- 复制来的提交历史，却换了个无关账号重新发布（并非 GitHub fork）
-- README 把几乎所有链接都引向单个压缩包、外部网盘或经过混淆的一行执行命令
-- 短时间集中买星，之后毫无自然 fork 与互动
-- 仿冒热门作者的用户名，或在 npm 的 `package.json` 中冒用知名仓库地址
+- 提交历史是从别的项目复制来的，却发布在一个毫不相干的账号下
+- README 的链接几乎都指向同一个压缩包、网盘，或一行经过混淆的命令
+- 星标在短时间内集中涨满，却没有相称的 fork 和 issue
+- 用户名和知名作者只差一两个字符，或者 npm、PyPI 包冒用别人的仓库地址
 
-> [!NOTE]
-> `lurecheck` 检查的是**来源与诱饵信号**，**不扫描代码内容**。对不熟悉的代码，请配合内容扫描器或沙箱使用。
-
----
+> [!IMPORTANT]
+> lurecheck 检查的是来源，**不会**在源码里查找恶意程序，“未发现诱饵信号”也不等于安全。遇到不熟悉的代码，请配合代码扫描器或沙箱使用。
 
 ## 快速开始
 
-需要 **Node.js 20+**。零运行时依赖，无需注册账号，无任何遥测。
-
 ```bash
 # 检查 GitHub 仓库
-npx lurecheck check owner/repo --lang zh
+npx lurecheck check owner/repo
 
-# 检查 npm 包背后的 GitHub 仓库
-npx lurecheck check npm:some-mcp-server --lang zh
+# 检查 npm 或 PyPI 包背后的仓库
+npx lurecheck check npm:some-mcp-server
+npx lurecheck check pypi:some-mcp-server
 
-# 使用无害示例仓库体验
-npx lurecheck check sadougu/lurecheck-demo-lure --lang zh
+# 检查本机已配置的所有 MCP server 和 skill
+npx lurecheck scan
 ```
 
-### 配置 GitHub API 额度（推荐）
+系统语言是中文时会自动输出中文，也可以加 `--lang zh`。
 
-单次检查大约消耗 **6–10 次请求**，响应会自动缓存到本地。GitHub token 可选，但配置后可将限额从 **60 次/小时提高到 5,000 次/小时**：
+**建议配置 GitHub token。** 检查一次通常要向 GitHub 发 6–10 个请求，而没有 token 时每小时只有 60 次额度。如果你已经用 `gh auth login` 登录过，lurecheck 会自动使用那个 token；否则请设置 `GITHUB_TOKEN`。检查公开仓库不需要给 token 任何特殊权限，额度会提高到每小时 5,000 次。
 
-- `lurecheck` 会自动读取 `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN`，或自动调用 `gh auth token`（需先执行 `gh auth login`）。
+## 保护你的编程助手
 
----
-
-## AI 编程助手集成
-
-### Claude Code 插件
-
-安装后会自动启用 `PreToolUse` Hook、四个 MCP 工具（`check_repo`、`check_install_command`、`rank_candidates`、`scan_local_config`），以及一个提醒 Claude 在推荐/安装前先核验来源的 Skill。
+### Claude Code
 
 ```text
 /plugin marketplace add sadougu/lurecheck
 /plugin install lurecheck@lurecheck
 ```
 
-也可以从本地源码目录直接加载试用：
+插件包含 hook、四个 [MCP 工具](#mcp-server)，以及一个提醒 Claude 先查来源再推荐的 skill。hook 也覆盖 `WebFetch`：Claude 打开可疑仓库的页面时，会同时收到警告。
 
-```bash
-claude --plugin-dir ./plugin
+**确认它在工作：** 让 Claude 执行 `git clone https://github.com/sadougu/lurecheck-demo-lure`，命令应该被拦下，并列出原因。
+
+### Cursor *（实验性）*
+
+把下面的内容加到 `~/.cursor/hooks.json`，或项目里的 `.cursor/hooks.json`：
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
+  }
+}
 ```
 
-Hook 会自动检查 `git clone`、`gh repo clone`、`npx`/`bunx`/`pnpm dlx`、全局 `npm`/`pnpm`/`yarn`/`bun` 安装、直接指向 GitHub 的依赖（`npm install github:owner/repo`）、PyPI 工具（`uvx`、`uv tool`、`pipx`）、`uvx`/`pip` 的 `git+` 链接、从 GitHub 用 `curl`/`wget` 下载、`claude mcp add` / `add-json`、`brew tap`、`deno run npm:…` 以及嵌套的 `sh -c` / `bash -lc` 命令。
+### Codex CLI *（实验性）*
 
-| 判定结果 | Hook 行为 |
+把下面的内容加到 `~/.codex/hooks.json`，或受信任项目里的 `.codex/hooks.json`：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
+      }
+    ]
+  }
+}
+```
+
+然后在 Codex 里运行 `/hooks`，信任这个新 hook。没有经过你确认的 hook，Codex 会直接跳过。
+
+### hook 会怎么处理
+
+| 结论 | Claude Code | Cursor | Codex CLI |
+|---|---|---|---|
+| `known-malicious`（已知恶意） | 一律拦截 | 一律拦截 | 一律拦截 |
+| `high`（高风险） | 拦截 | 拦截 | 拦截 |
+| `review`（需要核实） | 询问你 | 询问你 | 放行¹ |
+| `incomplete`（没查完） | 放行并警告 | 放行并警告 | 放行，警告写到 stderr |
+| `no-lure-signals`、`not-found` | 不提示 | 不提示 | 不提示 |
+
+¹ Codex 的 hook 只能拦截，不能询问，所以由 Codex 自己的审批设置决定。
+
+要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这两个设置都不能放行 `known-malicious`。
+
+如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。
+
+### 会检查哪些命令
+
+| 来源 | 命令 |
 |---|---|
-| `known-malicious` | 始终拦截命令并说明原因（`LURECHECK_ALLOW` 和 `LURECHECK_HIGH_ACTION` 均不能放行） |
-| `high` | 拦截命令并说明原因（设置 `LURECHECK_ALLOW=<目标>` 可放行指定目标，设置 `LURECHECK_HIGH_ACTION=ask` 可改为弹窗询问） |
-| `review` | 列出命中的信号并请你确认是否继续 |
-| `incomplete` | 放行命令，并向 Claude 补充说明本次检查未完成 |
-| `no-lure-signals`、`not-found` | 保持静默 |
+| **GitHub** | `git clone`、`git submodule add`、`gh repo clone`、`gh extension install`、`gh release download`，用 `curl` / `wget` / `iwr` / `irm` 下载 GitHub 链接，`go install`、`cargo install --git`、`brew tap` |
+| **npm** | `npx`、`bunx`、`pnpm dlx`、`yarn dlx`、`npm create` / `npm init <名称>`、全局安装，以及 `npm i name@github:owner/repo` 这类 GitHub 写法 |
+| **PyPI** | `uvx`、`uv tool install`、`uv run --with`、`pipx`，以及用 `pip` 或 `uv pip` 安装 `git+https://github.com/…` |
+| **Agent 工具** | `claude mcp add`、`claude mcp add-json`、`claude plugin marketplace add`、`codex mcp add`、`gemini extensions install`、`npx skills add` |
+| **包在里面的命令** | `sh -c`、`bash -lc`、`cmd /c`、`powershell -Command`、`eval`、`sudo` 和 `"$(…)"` |
 
-当 `lurecheck` 自身异常或超时（默认 `15 秒`，可用 `LURECHECK_HOOK_TIMEOUT_MS` 调整）时不会卡死命令。不涉及仓库或包的常规命令（`ls`、`npm test`、`npx tsc`）约 30 毫秒跳过。
+**hook 不检查的：** 普通的项目依赖（`npm install <包>`、`pip install <包>`、`uv add`），那是依赖扫描器的工作；`prettier`、`pytest` 这类广泛使用的工具；容器镜像；以及来自其他网站的脚本（`curl https://example.com/install.sh | sh`）。不安装任何东西的命令会直接跳过，不产生网络请求。
 
-### 仅使用 MCP Server
+运行 `npx lurecheck parse "<命令>"`，可以查看 lurecheck 从一条命令里识别出了什么。
+
+### MCP server
+
+用于其他 MCP 客户端，或者只想要工具、不想要 hook 时：
 
 ```bash
 claude mcp add lurecheck -- npx -y lurecheck mcp
 ```
 
-提供的工具：
-- `check_repo` — 检查单个 GitHub 仓库、URL、`npm:<包名>` 或 `pypi:<包名>`
-- `check_install_command` — 解析并检查一条 shell 命令将要安装的全部仓库/包
-- `rank_candidates` — 并发检查最多 8 个候选仓库，按可信度从高到低排序
-- `scan_local_config` — 审计本机的 MCP 配置和已安装的 skill 目录，不会暴露密钥
+| 工具 | 用途 |
+|---|---|
+| `check_repo` | 检查一个仓库、链接、`npm:<包名>` 或 `pypi:<包名>` |
+| `check_install_command` | 检查一条 shell 命令要安装的来源，最多五个 |
+| `rank_candidates` | 比较最多八个候选，最可信的排在前面 |
+| `scan_local_config` | 检查本机配置的 MCP server 和 skill |
 
-### Codex CLI 与 Cursor *（实验性，尚未完整实测）*
+## 检查已经装好的东西
 
-共用同一个 `lurecheck hook` 入口（具体配置文件格式请参考对应工具文档）：
+```text
+$ npx lurecheck scan --scope project --lang zh
 
-- **Codex CLI**（Bash 的 `PreToolUse`；Codex 仅支持拒绝，因此 `review` 会放行）：`npx -y lurecheck hook --agent codex`
-- **Cursor**（`.cursor/hooks.json` 的 `beforeShellExecution`；返回 `allow`、`ask` 或 `deny`）：`npx -y lurecheck hook --agent cursor`
+lurecheck scan · project
+发现 2 个配置/技能源 · 检查 3 个目标（去重后 3 个）· 跳过 3 个本地项
 
----
+/home/you/project/.mcp.json [Claude Code]
+  • playwright (mcp: @playwright/mcp → microsoft/playwright-mcp) — 未发现诱饵信号 (0/100)
+  • weather (mcp: sadougu/lurecheck-demo-lure) — 高风险 —— 不要安装 (100/100)
+      ✖ README 把你引导去下载压缩包或可执行文件
+      ! 自称是 skill / MCP server / agent 插件，安装方式却是下载压缩包
+      ! README 教你绕过安全警告
+  · db (mcp) — 仅本地命令/目录（已跳过）
+  · box (mcp) — 容器镜像或暂不支持的启动方式（未检查）
+  · remote (mcp) — 非 GitHub 远程地址（已跳过）
 
-## CLI 用法参考
-
-```bash
-lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell 命令>"   # 解析这条命令会拉取或安装哪些仓库/包
-lurecheck hook [--agent claude|codex|cursor]
-lurecheck mcp                    # 启动 stdio MCP Server
-lurecheck update-ioc             # 刷新公开的已知恶意仓库清单
+/home/you/project/skills/pdf-tools [Project]
+  • pdf-tools (技能: anthropics/skills) — 未发现诱饵信号 (0/100)
 ```
 
-**支持的目标格式：** `owner/repo`、任意 GitHub 链接（含 `codeload.github.com`）、`github:owner/repo`、`gh:owner/repo`、`https://www.npmjs.com/package/<包名>`、`npm:<包名>`、`https://pypi.org/project/<包名>`、`pypi:<包名>` 或直接写 npm 包名。
+不写路径时，`scan` 会到这些 agent 的常用位置查找：
 
-当 stdout 不是终端时自动输出 JSON。
+| Agent | MCP server | Skill |
+|---|:---:|:---:|
+| Claude Code | ✓ | ✓ |
+| Claude Desktop | ✓ | |
+| Codex | ✓ | ✓ |
+| Cursor | ✓ | ✓ |
+| Gemini CLI | ✓ | ✓ |
+| VS Code、VS Code Insiders | ✓ | |
+| Windsurf | ✓ | ✓ |
+| 共用的 `.agents/skills` | | ✓ |
 
-### 退出码
+可以用 `--scope user` 或 `--scope project` 缩小范围，也可以直接给文件和文件夹：`lurecheck scan ./skills .mcp.json`。
 
-| 退出码 | 含义 |
-|---:|---|
-| `0` | `no-lure-signals`（未发现诱饵信号） |
-| `1` | 出错、目标格式无效或仓库/包不存在 |
-| `2` | `review`（需要人工核实） |
-| `3` | `high` 或 `known-malicious`（高风险/已知恶意） |
-| `4` | `incomplete`（数据不全，通常是 API 限额用完） |
+`scan` 只读取文件，不会启动任何 MCP server，输出里也不含 `env` 的值、请求头和链接里的凭据。
 
-### 环境变量
+## 结论是怎么得出的
 
-| 变量名 | 默认值 | 说明 |
-|---|---|---|
-| `LURECHECK_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` | GitHub API 认证（60 → 5,000 次/小时） |
-| `LURECHECK_LANG` | 系统区域设置（`en` / `zh`） | CLI 与 Hook 输出语言（如 `zh`） |
-| `LURECHECK_ALLOW` | *（无）* | 逗号分隔的目标（`owner/repo`、GitHub URL、npm 包或 `pypi:<包名>`），放行其启发式 `high` 拦截（对 `known-malicious` 无效） |
-| `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 可在启发式 `high` 时改为询问而非直接拒绝（对 `known-malicious` 无效） |
-| `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Hook 超时毫秒数，超时后放行 |
-| `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | HTTP 响应与 IOC 清单缓存目录 |
-| `LURECHECK_IOC_FILE` | *（无）* | 自定义本地恶意清单（每行一个 `owner/repo` 或链接） |
+1. **比对。** 先看仓库是否在公开的已知恶意名单里。
+2. **收集。** 通过 GitHub API 读取 README、提交记录、文件列表、发布、星标和作者信息，再查 npm、PyPI 或 MCP Registry 的登记信息。
+3. **打分。** 每个风险信号加分，每个可信信号减分。只要命中一条决定性规则，就是 `high`。
+4. **说明。** 结果会列出每个信号的证据和分数。
 
----
+| 结论 | 条件 | 退出码 |
+|---|---|---:|
+| `no-lure-signals` | 低于 30 分 | `0` |
+| `review` | 30–59 分 | `2` |
+| `high` | 60 分及以上，或命中决定性规则 | `3` |
+| `known-malicious` | 出现在公开威胁报告或你自己的黑名单里 | `3` |
+| `incomplete` | 有内容没能查到，例如额度用完或包仓库故障 | `4` |
+| `not-found`、`error` | 仓库或包不存在，或目标写法无效 | `1` |
 
-## 检测规则
+### 决定性规则
 
-每条结论都会附上依据数据。除非公开威胁情报明确点名该仓库，否则措辞一律使用「信号」而非「恶意软件」。
-
-### 决定性规则（命中任意一条 → `high` / `known-malicious`）
-
-| 规则 | 检测内容 |
+| 规则 | 检测什么 |
 |---|---|
-| `IOC_KNOWN_MALICIOUS` | 被公开威胁报告列为恶意仓库（运行时下载） |
-| `README_ARCHIVE_LURE` | README 大部分可点击链接（或同一文件出现 3 次以上）指向压缩包/可执行文件（包含仓库内相对路径链接）；豁免由 CI 构建且带校验和的 Release 及作者自己的 CI 产物（`nightly.link`、Actions） |
-| `OBFUSCATED_INSTALL_COMMAND` | README 引导执行经 base64 解码并管道给 shell 的命令，或编码后的 PowerShell 命令 |
-| `CLONED_HISTORY_IMPERSONATION` | 非 fork 仓库却包含同名热门仓库（含组织仓库）的提交 SHA，且新作者只修改 README 或附带压缩包 |
+| `IOC_KNOWN_MALICIOUS` | 仓库在已知恶意名单里 |
+| `README_ARCHIVE_LURE` | README 的大多数链接，或三个以上指向同一文件的链接，都通向压缩包或可执行文件 |
+| `OBFUSCATED_INSTALL_COMMAND` | README 让你执行 base64 解码后的脚本，或经过编码的 PowerShell 命令 |
+| `CLONED_HISTORY_IMPERSONATION` | 和一个热门得多的同名项目有相同的提交，却不是 fork，而且只改了 README 或加了压缩包 |
 
-### 计分信号（累计满 `30` → `review`，满 `60` → `high`）
-
-| 分类 | 规则列表 |
-|---|---|
-| **压缩包与外链** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（如 `Software_v1.8.zip`、`v3.1-alpha.1.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、下载短链接）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
-| **Agent 与包声明** | `AGENT_ARTIFACT_AS_BINARY`（自称 skill/MCP 却无清单文件、靠下载压缩包安装）、`NPM_REPOSITORY_MISMATCH`（npm 包缺少来源证明且所声称的 GitHub 仓库未提及该包，防止冒用可信仓库） |
-| **历史与身份** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`（作者名与热门作者仅差 1–2 个字符）、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
-| **互动与社工话术** | `STAR_BURST_THEN_FLAT`（7 天内涨完 80%+ 星标后归零）、`STARS_WITHOUT_ENGAGEMENT`（300+ 星却 0 fork）、`PIRACY_BAIT`、`BYPASS_WARNINGS_COACHING`（引导用户跳过系统安全警告或关闭安全防护）、`FAKE_METRIC_BADGES`（手写静态安装量/评分徽章）、`ISSUES_DISABLED` |
-
-### 可信信号（降低风险分，但不能抵消决定性规则）
-
-- `VERIFIED_ORGANIZATION` — 已验证域名的 GitHub 组织
-- `OFFICIAL_MCP_REGISTRY` — 登记在 `registry.modelcontextprotocol.io`（厂商域名命名空间权重高于 `io.github.*`）
-- `CI_BUILT_RELEASES` — Release 文件由 CI 机器人上传（附带校验和或签名权重更高）
-- `NPM_PROVENANCE` — npm 包存在来源证明*（检查存在性，未验证签名）*
-- `ESTABLISHED_OWNER` — 注册 3 年以上且关注者 ≥ 100 的账号
-- `ORGANIC_ENGAGEMENT` — 具备正常的 fork、关注者与未关闭 issue/PR
-
----
-
-## 隐私、网络与数据
-
-- **仅访问 4 个域名**：`api.github.com`、`registry.modelcontextprotocol.io`、`registry.npmjs.org` 以及用于拉取 IOC 清单的 `raw.githubusercontent.com`。
-- **零遥测**：不收集任何使用统计，不需要注册账号。
-- **IOC 清单运行时下载**：由于发布方未附带授权协议，清单不会打包进仓库或发行包。当前使用 [Island 安全团队的 AgentBaiting 清单](https://github.com/island-io/island-security-research-artifacts/tree/main/agentbaiting)（约 7,600 个仓库）。
-- **汇总星标历史**：自 2026 年 7 月起 GitHub 仅向仓库管理员开放 stargazer 名单，因此 `lurecheck` 读取汇总星标趋势而非逐个检查点星用户。
-
----
-
-## 评测结果
-
-2026-11-18 对 FakeGit 清单中仍然存活的仓库进行实测，**关闭 IOC 规则**（仅评测启发式规则本身）。正常仓库为人工挑选的高难样本：发布 exe/zip 的桌面应用、分发 zip 的浏览器扩展、游戏 mod/补丁工具、仅发布构建产物的仓库以及关闭 Issues 的镜像仓库。
-
-| 数据集 | 诱饵判为 `high` | 诱饵判为 `high` 或 `review` | 正常仓库误报 |
-|---|---:|---:|---:|
-| 留出集，规则冻结（200 诱饵 / 89 正常） | 96.0% | 99.5% | 1 / 89 |
-| 留出集，最终规则 | 96.0% | 99.5% | 0 / 89 |
-| 调参集，最终规则（200 诱饵 / 183 正常） | 95.0% | 100.0% | 0 / 183 |
-
-第一行是严格的样本外结果，唯一的误报（`jellyfin-media-player`）源于其 README 链接了自身的 nightly CI 构建产物，最终规则据此豁免了同作者的 CI 产物。最终规则下，得分最高的正常仓库为 **25 分**，得分最低的已检出诱饵为 **35 分**，正好分布在 30 分审核线两侧。
-
-各次评测的汇总结果见 [`eval/summary/`](eval/summary)（为避免重新分发无授权协议的 IOC 清单，不提交逐仓库明细）。
+### 信号
 
 <details>
-<summary>复现评测（需要 GitHub Token）</summary>
+<summary>全部加分信号和可信信号</summary>
+
+| 类别 | 加分的规则 |
+|---|---|
+| **压缩包和链接** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（如 `Software_v1.8.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、短链接）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
+| **包和 agent 的自我描述** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（包声称属于某个仓库，那个仓库却从没提到它）、`AGENT_ARTIFACT_AS_BINARY`（自称 skill 或 MCP server，却没有清单文件，要靠压缩包安装） |
+| **历史和身份** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
+| **热度和话术** | `STAR_BURST_THEN_FLAT`、`STARS_WITHOUT_ENGAGEMENT`、`FAKE_METRIC_BADGES`、`BYPASS_WARNINGS_COACHING`、`PIRACY_BAIT`、`ISSUES_DISABLED` |
+
+| 减分的规则 | 含义 |
+|---|---|
+| `VERIFIED_ORGANIZATION` | 由已验证域名的 GitHub 组织发布 |
+| `OFFICIAL_MCP_REGISTRY` | 登记在官方 MCP Registry；厂商自己的域名比 `io.github.*` 更有分量 |
+| `NPM_PROVENANCE` | npm 包带有来源证明（只检查有没有，不验证签名） |
+| `CI_BUILT_RELEASES` | 发布文件由 CI 上传；带校验和或签名时减分更多 |
+| `ESTABLISHED_OWNER` | 账号注册满三年，且有 100 个以上关注者 |
+| `ORGANIC_ENGAGEMENT` | 有人 fork、关注和提 issue |
+
+可信信号不能抵消决定性规则。如果一个包声称属于某个仓库，而那个仓库没有提到它，可信信号也不会生效，所以假包借不到知名项目的信誉。
+
+</details>
+
+## 命令参考
+
+```text
+lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck parse "<shell 命令>"                显示一条命令会安装什么
+lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
+lurecheck mcp                                 启动 MCP server（stdio）
+lurecheck update-ioc                          刷新已知恶意名单
+```
+
+**目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。
+
+`--no-ioc` 会关闭已知恶意名单。输出接到管道，或加上 `--json` 时，结果是 JSON。
+
+| 环境变量 | 默认值 | 用途 |
+|---|---|---|
+| `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub token，使用最先找到的那个 |
+| `LURECHECK_ALLOW` | | 即使是 `high`，hook 也放行的目标，用逗号分隔 |
+| `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 时，hook 对 `high` 目标改为询问 |
+| `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | hook 检查的时间上限（毫秒） |
+| `LURECHECK_IOC_FILE` | | 你自己的黑名单，每行一个 `owner/repo` 或链接 |
+| `LURECHECK_NO_IOC` | | 设为 `1` 关闭已知恶意名单，等同于 `--no-ioc` |
+| `LURECHECK_NO_GH` | | 设为 `1` 时不向 `gh` 命令行索取 token |
+| `LURECHECK_LANG` | 系统语言 | `en` 或 `zh` |
+| `LURECHECK_CACHE_DIR` | `~/.cache/lurecheck` | 缓存目录，只有你自己可读 |
+
+## 数据来源与隐私
+
+lurecheck 没有自己的服务器，也不收集任何数据。它从你的电脑直接访问这些服务：
+
+| 主机 | 查询什么 |
+|---|---|
+| `api.github.com` | 仓库和作者的公开信息；有 GitHub token 时会带上 |
+| `registry.npmjs.org`、`pypi.org` | 你要检查的包的元数据 |
+| `registry.modelcontextprotocol.io` | 项目是否登记在官方 MCP Registry |
+| `raw.githubusercontent.com` | 已知恶意名单，每天刷新 |
+
+名单来自 [Island 安全团队的 AgentBaiting 数据](https://github.com/island-io/island-security-research-artifacts/tree/main/agentbaiting)。它没有附带许可证，所以是运行时下载而不是随包分发；比对在你的电脑上完成。
+
+## 评测
+
+评测时**关闭了**已知恶意名单，所以测的只是规则本身。每次使用 200 个当时仍然在线的 FakeGit 仓库，以及 89 个特意挑选的、容易误判的正规仓库：发布 `.exe` 或 `.zip` 的桌面应用、浏览器扩展、游戏模组，以及关闭了 Issues 的镜像仓库。它们与调整规则时用的仓库是分开的。
+
+| 评测 | 恶意仓库判为 `high` | 恶意仓库判为 `high` 或 `review` | 正规仓库被误报 |
+|---|---:|---:|---:|
+| 0.1.6 版，2026 年 12 月 27 日 | 93.5% | 99.5% | 0 / 89 |
+| 首次评测，规则冻结，2026 年 11 月 18 日 | 96.0% | 99.5% | 1 / 89 |
+
+GitHub 一直在清理这些仓库，所以两次用到的 200 个恶意仓库并不相同。首次评测唯一的误报是 `jellyfin-media-player`，它链接的是自己的每日构建；之后规则为此做了调整，所以严格来说只有首次评测完全没有受到调整的影响。这些数字只适用于 FakeGit 这类诱饵，不代表对所有恶意软件的效果。
+
+所有评测的汇总都在 [`eval/summary/`](eval/summary)。
+
+<details>
+<summary>自己运行评测（需要 GitHub token，大约半小时）</summary>
 
 ```bash
 npm run build
@@ -249,34 +316,28 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 
 </details>
 
----
+## 局限
 
-## 局限性
+- lurecheck 识别的是 FakeGit 这一类诱饵。如果恶意内容在**源码**里，例如假的面试项目，需要用代码扫描器。
+- 如果 npm 或 PyPI 包声称的仓库从没提到它，就会判为 `review`。这能查出冒名的包，但也会误判一些正规包，多见于大型 monorepo。上面的评测只针对仓库，不包括包。
+- 规则是公开的，攻击者可以绕过其中一部分。已验证的组织、官方登记和构建来源证明要难伪造得多。
+- 如果下载链接只出现在外部网站上，没有写进 README，可能会漏掉。
+- hook 只读命令，不会执行命令。运行时才拼出来的命令，例如用 base64 解码得到的，识别不了。
 
-- 启发式规则在公开后存在被绕过的可能；攻击者难以低成本伪造的是可信信号（已验证组织、官方注册表、构建来源证明）。
-- 「未发现诱饵信号」**不等于**绝对安全。
-- 只把下载链接放在外部 GitHub Pages 页面、README 中完全不出现的诱饵会被漏掉（留出集 200 个中漏 1 个）。
-- 当前评测仅覆盖 FakeGit 类诱饵；源码本身包含恶意逻辑的仓库（如假面试题仓库）需要配合代码内容扫描器。
+遇到误报，或者有诱饵没拦住？请[提交 issue](https://github.com/sadougu/lurecheck/issues)，并附上仓库名。
 
----
-
-## 本地开发
+## 开发
 
 ```bash
 npm ci
+npm test          # 离线运行，使用录制好的 API 响应
+npm run lint
 npm run typecheck
-npm test          # 离线运行：录制的 API 夹具 + 规则、解析器、CLI、MCP 与 Hook 测试
-npm run build     # 打包 dist/ 并同步至 plugin/dist/
+npm run build     # 打包 dist/，并复制到 plugin/dist/
 ```
 
-录制新的离线测试夹具：
+请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
 
-```bash
-LURECHECK_RECORD_DIR=test/fixtures/owner_repo node dist/cli.mjs check owner/repo --no-ioc --json > test/fixtures/owner_repo.result.json
-```
-
----
-
-## 开源许可
+## 许可证
 
 [MIT](LICENSE)
