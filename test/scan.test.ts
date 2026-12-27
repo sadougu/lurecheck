@@ -557,6 +557,7 @@ args = [
           shell: server("bash", "-lc", "uvx some-mcp"),
           docker: server("docker", "run", "-i", "--rm", "some/image"),
           uvWith: server("uv", "run", "--with", "some-dep", "server.py"),
+          uvShortWith: server("uv", "run", "-w", "some-dep", "server.py"),
           uvLocal: server("uv", "--directory", "/srv/x", "run", "server.py"),
           node: server("node", "./server.js"),
         },
@@ -564,12 +565,11 @@ args = [
     );
     const { checker, calls } = stubChecker();
     const report = await scanLocalConfigs(checker, { paths: [cfg] });
-    expect(calls).toEqual(["pypi:some-mcp"]);
-    expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell"]);
+    expect(calls).toEqual(["pypi:some-mcp", "pypi:some-dep"]);
+    expect(report.results.map((r) => r.name)).toEqual(["uvx", "uvTool", "winUvx", "shell", "uvWith", "uvShortWith"]);
     const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
     expect(reasons).toEqual({
       docker: "unsupported-source",
-      uvWith: "unsupported-source",
       uvLocal: "local-only",
       node: "local-only",
     });
