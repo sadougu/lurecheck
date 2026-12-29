@@ -6,7 +6,7 @@ import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-pa
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { AGENT_REGISTRY, candidatesForScope, inferAgentFromPath, projectCandidatesForDir } from "./scan-registry.js";
 import { VERDICT_RANK } from "./score.js";
-import { githubRefFromString, parseTarget, refKey } from "./target.js";
+import { formatTargetLabel, githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
   CheckResult,
   DiscoveredSource,
@@ -325,17 +325,10 @@ export function targetKey(t: Target): string {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 
-export function targetLabel(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
-
 function sanitizeTarget(t: Target): Target {
   // Never preserve raw URLs with potential credentials or query tokens in scan output.
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
-  }
-  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
+  const raw = formatTargetLabel(t);
+  return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 
 function dedupeTargetList(targets: Target[]): Target[] {
@@ -933,7 +926,9 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     }
   }
 
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) =>
+    formatTargetLabel(t),
+  );
   const truncated = uncheckedTargets.length > 0;
 
   const targetEntries = [...uniqueTargets.entries()];
@@ -975,7 +970,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
           agent: source.agent,
           kind: item.kind,
           name: item.name,
-          target: targetLabel(t),
+          target: formatTargetLabel(t),
           repo: res.repo,
           ...(res.npmPackage ? { npmPackage: res.npmPackage } : {}),
           ...(res.pypiPackage ? { pypiPackage: res.pypiPackage } : {}),
