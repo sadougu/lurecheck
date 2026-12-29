@@ -145,7 +145,7 @@ npx lurecheck scan
 
 **hook 不检查的：** 普通的项目依赖（`npm install <包>`、`pip install <包>`、`uv add`），那是依赖扫描器的工作；`prettier`、`pytest` 这类广泛使用的工具；容器镜像；以及来自其他网站的脚本（`curl https://example.com/install.sh | sh`）。不安装任何东西的命令会直接跳过，不产生网络请求。
 
-运行 `npx lurecheck parse "<命令>"`，可以查看 lurecheck 从一条命令里识别出了什么。
+运行 `npx lurecheck parse "<命令>"`，可以预览 hook 会检查哪些目标（加上 `--all` 可查看包括项目依赖和常见工具在内的全部目标）。
 
 ### MCP server
 
@@ -256,10 +256,10 @@ lurecheck scan · project
 ```text
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell 命令>"                显示一条命令会安装什么
+lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
-lurecheck update-ioc                          刷新已知恶意名单
+lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 ```
 
 **目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。

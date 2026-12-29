@@ -5,9 +5,10 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
+
 import { formatUpdateIocSummary } from "../src/i18n.js";
-import { formatResult, formatScanReport, oneLineReason, verdictLabel } from "../src/report.js";
-import type { CheckResult, FailureReason, ScanReport } from "../src/types.js";
+import { formatResult, formatScanReport } from "../src/report.js";
+import type { CheckResult, Evidence, FailureReason, ScannedEntry, ScanReport } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
   const httpDir = join(cacheDir, "http");
@@ -101,11 +102,17 @@ describe("formatResult diagnostics and bilingual hints", () => {
     expect(en).not.toContain("score 0/100");
     expect(en).toContain("2026-12-25T21:00:00.000Z");
     expect(en).toContain("GITHUB_TOKEN");
+    expect(en).toContain("gh auth login");
+    expect(en).toContain("running MCP server");
+    expect(en).toContain("requires restart for MCP");
 
     const zh = formatResult(baseResult, "zh");
     expect(zh).not.toContain("风险分 0/100");
     expect(zh).toContain("2026-12-25T21:00:00.000Z");
     expect(zh).toContain("GITHUB_TOKEN");
+    expect(zh).toContain("gh auth login");
+    expect(zh).toContain("运行中的 MCP 服务会自动生效");
+    expect(zh).toContain("MCP 需重启生效");
   });
 
   it("omits Coverage: complete on not-found and error verdicts", () => {
@@ -166,7 +173,7 @@ describe("formatResult diagnostics and bilingual hints", () => {
     }
   });
 
-  it("strips untrusted ANSI escapes, bidi overrides, and newlines in formatResult and oneLineReason while keeping legitimate color codes", () => {
+  it("strips untrusted ANSI escapes, bidi overrides, and newlines in formatResult while keeping legitimate color codes", () => {
     const poisoned: CheckResult = {
       ...baseResult,
       target: "acme/\x1b[31mbad\x1b[0m\nTARGET_LINE",
@@ -211,11 +218,6 @@ describe("formatResult diagnostics and bilingual hints", () => {
     expect(colored).not.toContain("\x1b[32mANSI_MARKER\x1b[0m");
     expect(colored).not.toContain("\x1b]8;;");
     expect(colored).not.toMatch(/\r?\nINJECTED_LINE/);
-
-    const oneLine = oneLineReason(poisoned, "en");
-    expect(oneLine).not.toContain("\x1b");
-    expect(oneLine).not.toContain("\n");
-    expect(oneLine).not.toContain("\u202e");
   });
 
   it("renders missing: ioc and stale IOC notices with update-ioc hint in both English and Chinese", () => {
@@ -669,6 +671,61 @@ describe("Checker end-to-end cache-first fallback and diagnostics", () => {
     expect(err.error).toContain("PyPI");
     expect(err.error).not.toContain("TypeError");
   });
+
+  it("falls back to stale PyPI cache when offline", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-stale-"));
+    try {
+      const repoMock = makeRepoTransport({
+        onUrl: (url) => {
+          if (url === "https://pypi.org/pypi/demo/json") {
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify({
+                info: {
+                  name: "demo",
+                  version: "1.0.0",
+                  project_urls: { Source: "https://github.com/acme/demo" },
+                },
+              }),
+            };
+          }
+          return null;
+        },
+      });
+      const warm = new Checker({
+        transport: repoMock.transport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
+      expect((await warm.check("pypi:demo")).verdict).toBe("no-lure-signals");
+
+      // Age cache to 7 hours (expired past PyPI 6h TTL and GitHub 15m TTL, within 24h maxStaleMs).
+      ageCacheFiles(dir, 7 * 60 * 60 * 1000);
+
+      const failTransport: Transport = async () => {
+        throw new TypeError("fetch failed");
+      };
+      const offline = new Checker({
+        transport: failTransport,
+        cacheDir: dir,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+      });
+      const rStale = await offline.check("pypi:demo");
+      expect(rStale.verdict).toBe("incomplete");
+      expect(rStale.pypiPackage).toBe("demo");
+      expect(rStale.stale).toBe(true);
+      expect(rStale.coverage.stale).toBe(true);
+      expect(rStale.coverage.staleFetchedAt).toBeDefined();
+      expect(formatResult(rStale, "en")).toContain("stale cache");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("score breakdown and localized presentation layer", () => {
@@ -759,7 +816,6 @@ describe("score breakdown and localized presentation layer", () => {
         checkedAt: "",
         ...over,
       };
-      expect(oneLineReason(r, lang)).toContain(verdictLabel(r, lang));
       return formatResult(r, lang).split("\n")[1]!;
     };
     const offset = { score: 15, evidence: [evidence(25), evidence(30)], trust: [evidence(-40, "trust")] };
@@ -1027,6 +1083,499 @@ describe("score breakdown and localized presentation layer", () => {
     expect(missing.error).toContain("provenance: no");
     expect(formatResult(missing, "en")).toContain("missing repository metadata");
     expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+  });
+
+  it("distinguishes non-GitHub PyPI hosts from missing repository metadata and reports latest version", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/gitlab-py-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "gitlab-py-pkg",
+              version: "1.8.0",
+              project_urls: { Source: "https://gitlab.com/acme/gitlab-py-pkg" },
+            },
+          }),
+        };
+      }
+      if (url === "https://pypi.org/pypi/no-meta-py-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "no-meta-py-pkg",
+              version: "0.4.2",
+              home_page: null,
+              project_urls: null,
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const gitlab = await checker.check("pypi:gitlab-py-pkg");
+    expect(gitlab.verdict).toBe("incomplete");
+    expect(gitlab.pypiPackage).toBe("gitlab-py-pkg");
+    expect(gitlab.repositoryHost).toBe("gitlab.com");
+    expect(gitlab.repositoryUrl).toBe("https://gitlab.com/acme/gitlab-py-pkg");
+    expect(gitlab.latestVersion).toBe("1.8.0");
+    expect(gitlab.error).toContain("gitlab.com");
+    expect(gitlab.error).toContain("1.8.0");
+    expect(formatResult(gitlab, "en")).toContain("non-GitHub repository on gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("主机：gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("最新版本：1.8.0");
+
+    const missing = await checker.check("pypi:no-meta-py-pkg");
+    expect(missing.verdict).toBe("incomplete");
+    expect(missing.pypiPackage).toBe("no-meta-py-pkg");
+    expect(missing.repositoryHost).toBeUndefined();
+    expect(missing.repositoryUrl).toBeUndefined();
+    expect(missing.latestVersion).toBe("0.4.2");
+    expect(missing.error).toContain("missing repository metadata");
+    expect(missing.error).toContain("0.4.2");
+    expect(formatResult(missing, "en")).toContain("missing repository metadata");
+    expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+    expect(formatResult(missing, "zh")).toContain("最新版本：0.4.2");
+  });
+});
+
+describe("formatScanReport diagnostics and parity with formatResult", () => {
+  function makeCheckResult(overrides: Partial<CheckResult> = {}): CheckResult {
+    return {
+      target: "acme/demo",
+      repo: "acme/demo",
+      verdict: "no-lure-signals",
+      score: 0,
+      evidence: [],
+      trust: [],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 5,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  function makeScanReport(
+    entries: Array<{ name: string; result: CheckResult }>,
+    over?: Partial<ScanReport>,
+  ): ScanReport {
+    const scannedEntries: ScannedEntry[] = entries.map(({ name, result }) => ({
+      source: "/tmp/.mcp.json",
+      agent: "Claude Code",
+      kind: "mcp-server",
+      name,
+      target: result.target,
+      repo: result.repo,
+      ...(result.npmPackage ? { npmPackage: result.npmPackage } : {}),
+      ...(result.pypiPackage ? { pypiPackage: result.pypiPackage } : {}),
+      verdict: result.verdict,
+      score: result.score,
+      result,
+    }));
+    const verdicts: ScanReport["summary"]["verdicts"] = {};
+    for (const e of scannedEntries) {
+      verdicts[e.verdict] = (verdicts[e.verdict] ?? 0) + 1;
+    }
+    return {
+      scope: "project",
+      scannedAt: "2026-12-25T20:00:00.000Z",
+      summary: {
+        sources: 1,
+        unreadable: 0,
+        entries: scannedEntries.length,
+        targets: scannedEntries.length,
+        uniqueTargets: scannedEntries.length,
+        skipped: 0,
+        truncated: false,
+        uncheckedTargets: 0,
+        verdicts,
+        worstVerdict: scannedEntries[0]?.verdict ?? null,
+      },
+      sources: [
+        {
+          path: "/tmp/.mcp.json",
+          agent: "Claude Code",
+          kind: "mcp-config",
+          entries: scannedEntries,
+          skipped: [],
+        },
+      ],
+      results: scannedEntries,
+      skipped: [],
+      unreadable: [],
+      truncated: false,
+      uncheckedTargets: [],
+      ...over,
+    };
+  }
+
+  function makeSignal(id: string, weight: number, severity: Evidence["severity"] = "signal"): Evidence {
+    return {
+      ruleId: id,
+      severity,
+      weight,
+      title: { en: `Signal ${id}`, zh: `信号 ${id}` },
+      detail: { en: `Detail ${id}`, zh: `详情 ${id}` },
+    };
+  }
+
+  it("renders risk signals and trust signals for offset no-lure-signals entries, and ignored-trust notes when trustIgnoredReason is set", () => {
+    const offsetResult = makeCheckResult({
+      target: "acme/offset",
+      repo: "acme/offset",
+      verdict: "no-lure-signals",
+      score: 15,
+      scoreBreakdown: {
+        riskTotal: 45,
+        trustOffset: -30,
+        appliedTrustOffset: -30,
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [makeSignal("ARCHIVE_DOWNLOAD_LINK", 25), makeSignal("ISSUES_DISABLED", 20)],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -30,
+          title: {
+            en: "Published by a GitHub organization with a verified domain",
+            zh: "由已验证域名的 GitHub 组织发布",
+          },
+          detail: { en: "acme.", zh: "acme。" },
+        },
+      ],
+    });
+
+    const ignoredTrustResult = makeCheckResult({
+      target: "npm:spoof-pkg",
+      repo: "verified-org/real-repo",
+      npmPackage: "spoof-pkg",
+      verdict: "review",
+      score: 40,
+      scoreBreakdown: {
+        riskTotal: 40,
+        trustOffset: -40,
+        appliedTrustOffset: 0,
+        trustIgnoredReason: "unverified-package-repository",
+        critical: false,
+        thresholds: { review: 30, high: 60 },
+      },
+      evidence: [makeSignal("NPM_REPOSITORY_MISMATCH", 40)],
+      trust: [
+        {
+          ruleId: "VERIFIED_ORGANIZATION",
+          severity: "trust",
+          weight: -40,
+          title: {
+            en: "Published by a GitHub organization with a verified domain",
+            zh: "由已验证域名的 GitHub 组织发布",
+          },
+          detail: { en: "verified-org.", zh: "verified-org。" },
+        },
+      ],
+    });
+
+    const cleanWithTrust = makeCheckResult({
+      target: "acme/clean",
+      repo: "acme/clean",
+      verdict: "no-lure-signals",
+      score: 0,
+      evidence: [],
+      trust: [makeSignal("ESTABLISHED_OWNER", -10, "trust")],
+    });
+
+    const report = makeScanReport([
+      { name: "offset-srv", result: offsetResult },
+      { name: "spoof-srv", result: ignoredTrustResult },
+      { name: "clean-srv", result: cleanWithTrust },
+    ]);
+
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain("risk signals offset by trust signals, both listed below");
+    expect(en).toContain("! Signal ARCHIVE_DOWNLOAD_LINK");
+    expect(en).toContain("! Signal ISSUES_DISABLED");
+    expect(en).toContain("✓ Published by a GitHub organization with a verified domain");
+    expect(en).toContain("– Published by a GitHub organization with a verified domain  [-40 ignored]");
+    expect(en).toContain("these trust signals do not count");
+    // Clean no-lure-signals entries stay concise without printing trust signals.
+    expect(en).not.toContain("Signal ESTABLISHED_OWNER");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("有风险信号，但被信任信号抵消，见下文");
+    expect(zh).toContain("! 信号 ARCHIVE_DOWNLOAD_LINK");
+    expect(zh).toContain("✓ 由已验证域名的 GitHub 组织发布");
+    expect(zh).toContain("– 由已验证域名的 GitHub 组织发布  [-40 已忽略]");
+    expect(zh).toContain("以上信任信号不计入评分");
+    expect(zh).not.toContain("信号 ESTABLISHED_OWNER");
+  });
+
+  it("shows first 3 risk signals and overflow count when more than 3 risk signals fire", () => {
+    const fiveSignals = makeCheckResult({
+      target: "acme/noisy",
+      repo: "acme/noisy",
+      verdict: "high",
+      score: 80,
+      evidence: [
+        makeSignal("R1", 20),
+        makeSignal("R2", 20),
+        makeSignal("R3", 15),
+        makeSignal("R4", 15),
+        makeSignal("R5", 10),
+      ],
+    });
+    const fourSignals = makeCheckResult({
+      target: "acme/four",
+      repo: "acme/four",
+      verdict: "review",
+      score: 40,
+      evidence: [makeSignal("A1", 10), makeSignal("A2", 10), makeSignal("A3", 10), makeSignal("A4", 10)],
+    });
+
+    const report = makeScanReport([
+      { name: "noisy", result: fiveSignals },
+      { name: "four", result: fourSignals },
+    ]);
+
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain("! Signal R1");
+    expect(en).toContain("! Signal R2");
+    expect(en).toContain("! Signal R3");
+    expect(en).not.toContain("! Signal R4");
+    expect(en).not.toContain("! Signal R5");
+    expect(en).toContain("... and 2 more risk signals");
+    expect(en).toContain("... and 1 more risk signal");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("! 信号 R1");
+    expect(zh).toContain("! 信号 R3");
+    expect(zh).not.toContain("! 信号 R4");
+    expect(zh).toContain("……另有 2 条风险信号");
+    expect(zh).toContain("……另有 1 条风险信号");
+  });
+
+  it("renders localized per-entry diagnostics for GitHub incomplete failures and missing collectors", () => {
+    const reasons: FailureReason[] = ["timeout", "forbidden", "legal-unavailable", "server-error", "network", "budget"];
+    const entries = reasons.map((reason) => ({
+      name: `srv-${reason}`,
+      result: makeCheckResult({
+        target: `acme/${reason}`,
+        repo: `acme/${reason}`,
+        verdict: "incomplete",
+        failureReason: reason,
+        coverage: { complete: false, missing: ["meta", "commits"], reason },
+      }),
+    }));
+    entries.push({
+      name: "srv-fetch-errors",
+      result: makeCheckResult({
+        target: "acme/partial",
+        repo: "acme/partial",
+        verdict: "incomplete",
+        coverage: { complete: false, missing: ["starHistory", "releases"], reason: "fetch-errors" },
+      }),
+    });
+
+    const report = makeScanReport(entries);
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain("timed out");
+    expect(en).toContain("HTTP 403");
+    expect(en).toContain("HTTP 451");
+    expect(en).toContain("5xx server error");
+    expect(en).toContain("network error");
+    expect(en).toContain("API call budget");
+    expect(en).toContain("missing: repository metadata, commit history");
+    expect(en).toContain("missing: star history, releases");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("超时");
+    expect(zh).toContain("HTTP 403");
+    expect(zh).toContain("HTTP 451");
+    expect(zh).toContain("5xx");
+    expect(zh).toContain("网络错误");
+    expect(zh).toContain("调用预算");
+    expect(zh).toContain("缺少：仓库元数据、提交历史");
+    expect(zh).toContain("缺少：星标历史、发布版本");
+  });
+
+  it("renders PyPI not-found localized error and unauthenticated GitHub private-repo 404 hint", () => {
+    const pypiNotFound = makeCheckResult({
+      target: "pypi:missing-py",
+      repo: null,
+      pypiPackage: "missing-py",
+      verdict: "not-found",
+      error: "PyPI package not found",
+      errorLocalized: { en: "PyPI package not found", zh: "未找到该 PyPI 包" },
+    });
+    const ghUnauthNotFound = makeCheckResult({
+      target: "acme/private-repo",
+      repo: "acme/private-repo",
+      verdict: "not-found",
+      unauthenticated: true,
+    });
+    const ghAuthNotFound = makeCheckResult({
+      target: "acme/deleted-repo",
+      repo: "acme/deleted-repo",
+      verdict: "not-found",
+    });
+
+    const report = makeScanReport([
+      { name: "py-missing", result: pypiNotFound },
+      { name: "gh-private", result: ghUnauthNotFound },
+    ]);
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain("PyPI package not found");
+    expect(en).toContain("private repositories when unauthenticated");
+    expect(en).toContain("GITHUB_TOKEN");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("未找到该 PyPI 包");
+    expect(zh).toContain("私有仓库也会返回 404");
+
+    // Authenticated GitHub 404 does not print the private-repo hint.
+    const authOnlyReport = makeScanReport([{ name: "gh-deleted", result: ghAuthNotFound }]);
+    expect(formatScanReport(authOnlyReport, "en", false)).not.toContain("private repositories");
+    expect(formatScanReport(authOnlyReport, "zh", false)).not.toContain("私有仓库");
+  });
+
+  it("aggregates and deduplicates yellow footer warnings for stale cache, missing/stale IOC, rate-limit, tokenInvalid, and private-repo 404", () => {
+    const staleA = makeCheckResult({
+      target: "acme/stale-a",
+      repo: "acme/stale-a",
+      verdict: "incomplete",
+      stale: true,
+      tokenInvalid: true,
+      failureReason: "rate-limit",
+      resetAt: "2026-12-25T22:00:00.000Z",
+      coverage: {
+        complete: false,
+        missing: ["ioc"],
+        reason: "rate-limit",
+        resetAt: "2026-12-25T22:00:00.000Z",
+        stale: true,
+        staleFetchedAt: "2026-12-25T18:00:00.000Z",
+        tokenInvalid: true,
+      },
+    });
+    const staleB = makeCheckResult({
+      target: "acme/stale-b",
+      repo: "acme/stale-b",
+      verdict: "incomplete",
+      stale: true,
+      tokenInvalid: true,
+      failureReason: "rate-limit",
+      resetAt: "2026-12-25T21:00:00.000Z",
+      coverage: {
+        complete: false,
+        missing: ["ioc"],
+        reason: "rate-limit",
+        resetAt: "2026-12-25T21:00:00.000Z",
+        stale: true,
+        staleFetchedAt: "2026-12-25T16:00:00.000Z",
+        tokenInvalid: true,
+      },
+    });
+    const priv404A = makeCheckResult({
+      target: "acme/priv-a",
+      repo: "acme/priv-a",
+      verdict: "not-found",
+      unauthenticated: true,
+    });
+    const priv404B = makeCheckResult({
+      target: "acme/priv-b",
+      repo: "acme/priv-b",
+      verdict: "not-found",
+      unauthenticated: true,
+    });
+
+    const report = makeScanReport([
+      { name: "stale-a", result: staleA },
+      { name: "stale-b", result: staleB },
+      { name: "priv-a", result: priv404A },
+      { name: "priv-b", result: priv404B },
+    ]);
+
+    const colored = formatScanReport(report, "en", true);
+    // Yellow ANSI code wraps each footer warning.
+    expect(colored).toContain("\x1b[33mServed from stale cache (fetched 2026-12-25T16:00:00.000Z)");
+    expect(colored).toContain("\x1b[33mKnown-malicious IOC list could not be loaded");
+    expect(colored).toContain("\x1b[33mConfigured GitHub token was rejected (HTTP 401)");
+    expect(colored).toContain("\x1b[33mRan out of GitHub API quota (resets at 2026-12-25T21:00:00.000Z)");
+    expect(colored).toContain("\x1b[33mGitHub also returns 404 for private repositories when unauthenticated.");
+    // Deduplicated: each footer warning appears only once in yellow.
+    expect(colored.split("\x1b[33mServed from stale cache").length - 1).toBe(1);
+    expect(colored.split("\x1b[33mKnown-malicious IOC list could not be loaded").length - 1).toBe(1);
+    expect(colored.split("\x1b[33mConfigured GitHub token was rejected").length - 1).toBe(1);
+    expect(colored.split("\x1b[33mGitHub also returns 404 for private repositories").length - 1).toBe(1);
+    expect(colored).not.toContain("Coverage: complete");
+
+    // Stale IOC warning picks the oldest iocStaleFetchedAt and renders in en and zh.
+    const staleIocReport = makeScanReport([
+      {
+        name: "ioc-a",
+        result: makeCheckResult({
+          target: "acme/a",
+          repo: "acme/a",
+          coverage: { complete: true, missing: [], iocStale: true, iocStaleFetchedAt: "2026-12-22T00:00:00.000Z" },
+        }),
+      },
+      {
+        name: "ioc-b",
+        result: makeCheckResult({
+          target: "acme/b",
+          repo: "acme/b",
+          coverage: { complete: true, missing: [], iocStale: true, iocStaleFetchedAt: "2026-12-20T00:00:00.000Z" },
+        }),
+      },
+    ]);
+    const enStaleIoc = formatScanReport(staleIocReport, "en", true);
+    expect(enStaleIoc).toContain("\x1b[33mKnown-malicious IOC list is stale (cached 2026-12-20T00:00:00.000Z)");
+    expect(enStaleIoc.split("IOC list is stale").length - 1).toBe(1);
+
+    const zhStaleIoc = formatScanReport(staleIocReport, "zh", true);
+    expect(zhStaleIoc).toContain("\x1b[33m已知恶意仓库（IOC）列表已过期（缓存于 2026-12-20T00:00:00.000Z）");
+    expect(zhStaleIoc.split("IOC）列表已过期").length - 1).toBe(1);
+  });
+
+  it("sanitizes untrusted ANSI escapes, bidi overrides, and newlines in formatScanReport diagnostics and timestamps", () => {
+    const poisoned = makeCheckResult({
+      target: "acme/poison",
+      repo: "acme/poison",
+      verdict: "incomplete",
+      stale: true,
+      error: "err\x1b[31mRED\x1b[0m\nINJECTED_ERR\u202e",
+      coverage: {
+        complete: false,
+        missing: ["meta\x1b[32mBAD\x1b[0m\nINJECTED_KEY"],
+        stale: true,
+        staleFetchedAt: "2026-12-25\x1b[31mTS\x1b[0m\nINJECTED_TS",
+        iocStale: true,
+        iocStaleFetchedAt: "2026-12-20\x1b[31mIOC\x1b[0m\nINJECTED_IOC",
+      },
+    });
+    const report = makeScanReport([{ name: "poison", result: poisoned }]);
+    const plain = formatScanReport(report, "en", false);
+    expect(plain).not.toContain("\x1b");
+    expect(plain).not.toContain("\u202e");
+    expect(plain).not.toMatch(/\r?\nINJECTED_/);
+  });
+
+  it("mentions GitHub repositories, npm packages, and PyPI packages in the empty-scan message in en and zh", () => {
+    const emptyReport = makeScanReport([]);
+    const en = formatScanReport(emptyReport, "en", false);
+    expect(en).toContain("GitHub repositories");
+    expect(en).toContain("npm packages");
+    expect(en).toContain("PyPI packages");
+
+    const zh = formatScanReport(emptyReport, "zh", false);
+    expect(zh).toContain("GitHub 仓库");
+    expect(zh).toContain("npm 包");
+    expect(zh).toContain("PyPI 包");
   });
 
   it("localizes scan scopes, neutral skip summaries, empty-targets copy, and unreadable warnings in formatScanReport", () => {

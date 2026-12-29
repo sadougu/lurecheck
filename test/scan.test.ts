@@ -454,7 +454,7 @@ MY_SECRET = "${secrets[2]}"
     }
   });
 
-  it("throws ScanPathError on missing explicit paths or malformed explicit JSON/TOML, while auto-discovery reports them", async () => {
+  it("throws ScanPathError on missing explicit paths and records malformed explicit JSON/TOML in report.unreadable", async () => {
     const dir = makeTempDir("lurecheck-errors-");
     const badJson = writeNested(dir, "bad.json", "{ not valid json");
     const badToml = writeNested(dir, "bad.toml", "[mcp_servers.broken\ncommand = 'npx'");
@@ -463,8 +463,24 @@ MY_SECRET = "${secrets[2]}"
     await expect(scanLocalConfigs(checker, { paths: [join(dir, "does-not-exist.json")] })).rejects.toThrow(
       ScanPathError,
     );
-    await expect(scanLocalConfigs(checker, { paths: [badJson] })).rejects.toThrow(ScanPathError);
-    await expect(scanLocalConfigs(checker, { paths: [badToml] })).rejects.toThrow(ScanPathError);
+
+    const badJsonReport = await scanLocalConfigs(checker, { paths: [badJson] });
+    expect(badJsonReport.scope).toBe("explicit");
+    expect(badJsonReport.summary.targets).toBe(0);
+    expect(badJsonReport.summary.worstVerdict).toBeNull();
+    expect(badJsonReport.summary.unreadable).toBe(1);
+    expect(badJsonReport.unreadable).toMatchObject([
+      { source: badJson, agent: "MCP Config", error: "syntax error at line 1" },
+    ]);
+
+    const badTomlReport = await scanLocalConfigs(checker, { paths: [badToml] });
+    expect(badTomlReport.scope).toBe("explicit");
+    expect(badTomlReport.summary.targets).toBe(0);
+    expect(badTomlReport.summary.worstVerdict).toBeNull();
+    expect(badTomlReport.summary.unreadable).toBe(1);
+    expect(badTomlReport.unreadable).toMatchObject([
+      { source: badToml, agent: "Codex", error: "syntax error at line 1" },
+    ]);
 
     // Auto-discovery carries on, but says which files it could not check.
     const badAutoDir = makeTempDir("lurecheck-bad-auto-");
@@ -492,6 +508,53 @@ MY_SECRET = "${secrets[2]}"
     expect(zhUnreadable).not.toContain("syntax error");
   });
 
+  it("audits valid sibling configs in explicit directory and multi-path scans when another config is malformed", async () => {
+    const dir = makeTempDir("lurecheck-mixed-explicit-");
+    const brokenMcp = writeNested(dir, ".mcp.json", "{ broken");
+    const validCursor = writeNested(
+      dir,
+      ".cursor/mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          sibling: { command: "npx", args: ["-y", "valid-sibling-mcp"] },
+        },
+      }),
+    );
+
+    const { checker, calls } = stubChecker();
+
+    // Explicit directory scan
+    const dirReport = await scanLocalConfigs(checker, { paths: [dir] });
+    expect(dirReport.scope).toBe("explicit");
+    expect(calls).toEqual(["npm:valid-sibling-mcp"]);
+    expect(dirReport.results).toHaveLength(1);
+    expect(dirReport.results[0]).toMatchObject({
+      source: validCursor,
+      agent: "Cursor",
+      name: "sibling",
+      target: "npm:valid-sibling-mcp",
+    });
+    expect(dirReport.summary.unreadable).toBe(1);
+    expect(dirReport.unreadable).toMatchObject([
+      { source: brokenMcp, agent: "Claude Code", error: "syntax error at line 1" },
+    ]);
+
+    // Explicit multi-path list scan
+    const multiReport = await scanLocalConfigs(checker, { paths: [brokenMcp, validCursor] });
+    expect(multiReport.scope).toBe("explicit");
+    expect(multiReport.results).toHaveLength(1);
+    expect(multiReport.results[0]).toMatchObject({
+      source: validCursor,
+      agent: "Cursor",
+      name: "sibling",
+      target: "npm:valid-sibling-mcp",
+    });
+    expect(multiReport.summary.unreadable).toBe(1);
+    expect(multiReport.unreadable).toMatchObject([
+      { source: brokenMcp, agent: "Claude Code", error: "syntax error at line 1" },
+    ]);
+  });
+
   it("does not quote a file it cannot parse", async () => {
     const dir = makeTempDir("lurecheck-quote-");
     const files = {
@@ -502,11 +565,13 @@ MY_SECRET = "${secrets[2]}"
     };
     const { checker } = stubChecker();
     for (const [name, content] of Object.entries(files)) {
-      const err = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] }).catch(
-        (e: unknown) => e,
-      );
-      expect(err, name).toBeInstanceOf(ScanPathError);
-      expect((err as Error).message, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+      const report = await scanLocalConfigs(checker, { paths: [writeNested(dir, name, content)] });
+      expect(report.summary.unreadable, name).toBe(1);
+      expect(report.unreadable, name).toHaveLength(1);
+      expect(report.unreadable[0]!.error, name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+      expect(JSON.stringify(report), name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+      expect(formatScanReport(report, "en", false), name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
+      expect(formatScanReport(report, "zh", false), name).not.toMatch(/SECRET|sk-|API_KEY|hunter/);
     }
   });
 
@@ -738,5 +803,47 @@ args = [
     expect(report.uncheckedTargets).toEqual(["npm:cli-trunc-11"]);
     expect(report.summary.truncated).toBe(true);
     expect(report.summary.uncheckedTargets).toBe(1);
+  });
+
+  it("validates caller-supplied cwd and reports the scanned project directory on empty project/all scans", async () => {
+    const emptyProj = makeTempDir("lurecheck-empty-proj-");
+    const emptyHome = makeTempDir("lurecheck-empty-home-");
+    const notADir = writeNested(emptyProj, "plain.txt", "hello");
+    const { checker } = stubChecker();
+
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: join(emptyProj, "missing") })).rejects.toThrow(
+      ScanPathError,
+    );
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: notADir })).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: "   " })).rejects.toThrow(ScanPathError);
+
+    const projectReport = await scanLocalConfigs(checker, { scope: "project", cwd: emptyProj, homeDir: emptyHome });
+    expect(projectReport.cwd).toBe(emptyProj);
+    expect(formatScanReport(projectReport, "en", false)).toContain(
+      `No local MCP config files or skill directories found (project directory: ${emptyProj}).`,
+    );
+    expect(formatScanReport(projectReport, "zh", false)).toContain(
+      `未发现本地 MCP 配置文件或技能目录（已扫描项目目录：${emptyProj}）。`,
+    );
+
+    const allReport = await scanLocalConfigs(checker, {
+      scope: "all",
+      cwd: emptyProj,
+      homeDir: emptyHome,
+      env: { XDG_CONFIG_HOME: emptyHome, CODEX_HOME: join(emptyHome, ".codex") },
+    });
+    expect(allReport.cwd).toBe(emptyProj);
+    expect(formatScanReport(allReport, "en", false)).toContain(`project directory: ${emptyProj}`);
+
+    const userReport = await scanLocalConfigs(checker, {
+      scope: "user",
+      cwd: emptyProj,
+      homeDir: emptyHome,
+      env: { XDG_CONFIG_HOME: emptyHome, CODEX_HOME: join(emptyHome, ".codex") },
+    });
+    expect(userReport.cwd).toBeUndefined();
+    expect(formatScanReport(userReport, "en", false)).toBe(
+      "lurecheck scan · user\nNo local MCP config files or skill directories found.",
+    );
   });
 });

@@ -143,7 +143,7 @@ If one command installs more than three things, lurecheck checks the first three
 
 **Not inspected by the hook:** ordinary project dependencies (`npm install <pkg>`, `pip install <pkg>`, `uv add`), which are a package scanner's job; well-known tools such as `prettier` or `pytest`; container images; and scripts from other sites (`curl https://example.com/install.sh | sh`). Commands that install nothing are skipped without any network request.
 
-Run `npx lurecheck parse "<command>"` to see what lurecheck finds in a command.
+Run `npx lurecheck parse "<command>"` to preview what the hook would inspect (pass `--all` to list all targets, including project dependencies and common tools).
 
 ### MCP server
 
@@ -254,10 +254,10 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             show what a command would install
+lurecheck parse [--hook|--all] "<command>"    preview hook targets (default --hook; --all for all)
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
-lurecheck update-ioc                          refresh the known-malicious lists
+lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 ```
 
 **Targets:** `owner/repo`, any GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.

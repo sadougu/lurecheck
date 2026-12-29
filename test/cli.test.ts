@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 describe("cli", () => {
   afterEach(() => {
@@ -25,6 +26,53 @@ describe("cli", () => {
     expect(code).toBe(0);
     const parsed = JSON.parse(out) as { kind: string; name?: string }[];
     expect(parsed).toEqual([{ kind: "npm", name: "evil-mcp", raw: "evil-mcp" }]);
+  });
+
+  it("defaults `lurecheck parse` to hook mode and supports --all and --hook flags", async () => {
+    const runParse = async (...args: string[]) => {
+      let out = "";
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      const code = await main(["parse", ...args]);
+      spy.mockRestore();
+      expect(code).toBe(0);
+      return JSON.parse(out) as { kind: string; name?: string; ref?: { owner: string; repo: string } }[];
+    };
+
+    // Common tools and ordinary project installs are skipped in default hook mode, shown with --all.
+    expect(await runParse("npm install express")).toEqual([]);
+    expect(await runParse("--hook", "npm install express")).toEqual([]);
+    expect(await runParse("--all", "npm install express")).toMatchObject([{ kind: "npm", name: "express" }]);
+    expect(await runParse("npm install express", "--all")).toMatchObject([{ kind: "npm", name: "express" }]);
+
+    expect(await runParse("pip install requests")).toEqual([]);
+    expect(await runParse("--all", "pip install requests")).toMatchObject([{ kind: "pypi", name: "requests" }]);
+
+    expect(await runParse("npx prettier --write .")).toEqual([]);
+    expect(await runParse("--all", "npx prettier --write .")).toMatchObject([{ kind: "npm", name: "prettier" }]);
+
+    // Hook mode caps at 3 targets; --all caps at 5.
+    const fourUrls =
+      "curl -s https://github.com/a/r1 https://github.com/a/r2 https://github.com/a/r3 https://github.com/a/r4";
+    expect(await runParse(fourUrls)).toHaveLength(3);
+    expect(await runParse("--all", fourUrls)).toHaveLength(4);
+
+    // Reproduced parser cases.
+    expect(await runParse("pnpm --package=evil-mcp dlx some-bin")).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
+    expect(await runParse("pnpm -p evil-mcp dlx some-bin")).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
+    expect(await runParse("gemini extensions install evil/lure")).toMatchObject([
+      { kind: "github", ref: { owner: "evil", repo: "lure" } },
+    ]);
+    expect(await runParse("poetry add git+https://github.com/evil/lure.git")).toMatchObject([
+      { kind: "github", ref: { owner: "evil", repo: "lure" } },
+    ]);
+    expect(await runParse("claude plugin marketplace remove https://github.com/evil/lure")).toEqual([]);
+    expect(await runParse("git --no-pager log --grep=https://github.com/evil/lure")).toEqual([]);
+
+    // Unquoted command flags like `--all` are not swallowed as lurecheck flags.
+    expect(await runParse("git", "log", "--all", "--grep=https://github.com/evil/lure")).toEqual([]);
   });
 
   it("supports --help on check and rejects unknown flags", async () => {
@@ -158,9 +206,11 @@ describe("cli", () => {
 
     expect(await main(["--help", "--lang", "en"])).toBe(0);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["--help", "--lang", "zh"])).toBe(0);
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["hook", "--help"])).toBe(0);
     expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
@@ -246,10 +296,15 @@ describe("cli", () => {
     try {
       const badJson = join(dir, "broken.json");
       writeFileSync(badJson, "{ broken", "utf8");
-      expect(await main(["scan", "--lang", "zh", badJson])).toBe(1);
-      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("无法读取"));
-      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("语法错误"));
-      expect(err).toHaveBeenLastCalledWith(expect.not.stringContaining("Cannot read"));
+      // A file that does not parse is part of the report, so the other files are still checked.
+      let out = "";
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      expect(await main(["scan", "--lang", "zh", "--json", badJson])).toBe(4);
+      write.mockRestore();
+      expect((JSON.parse(out) as ScanReport).unreadable[0]?.errorLocalized?.zh).toContain("语法错误");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -287,6 +342,87 @@ describe("cli", () => {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
       rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports --lang errors on scan and preserves last-write-wins behavior for repeated --lang flags", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await main(["scan", "--lang"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck scan: --lang"));
+
+    expect(await main(["scan", "--lang", "fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: unsupported language "fr"'));
+
+    expect(await main(["scan", "--lang=fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: unsupported language "fr"'));
+
+    // Invalid --lang after a valid one preserves prior lang for localized error output.
+    expect(await main(["scan", "--lang", "zh", "--lang", "fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: 不支持的语言 "fr"'));
+
+    // Valid --lang after an invalid one clears the prior langError.
+    expect(await main(["scan", "--lang", "fr", "--lang", "zh", "--help"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+  });
+
+  it("emits JSON ScanReport and preserves exit code precedence on explicit malformed configs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-malformed-"));
+    try {
+      const brokenCfg = join(dir, "broken.mcp.json");
+      writeFileSync(brokenCfg, '{"token": "sk-CLI-BROKEN-SECRET"x}');
+      const lureCfg = join(dir, "lure.mcp.json");
+      writeFileSync(
+        lureCfg,
+        JSON.stringify({
+          mcpServers: {
+            suspicious: {
+              url: "https://github.com/sadougu/lurecheck-demo-lure",
+            },
+          },
+        }),
+      );
+
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      process.env.LURECHECK_NO_IOC = "1";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "sadougu_lurecheck-demo-lure");
+
+      // Multi-path scan with malformed file + valid high-risk config -> JSON report + exit 3
+      expect(await main(["scan", brokenCfg, lureCfg, "--json"])).toBe(3);
+      expect(out).not.toContain("sk-CLI-BROKEN-SECRET");
+      const mixedReport = JSON.parse(out) as ScanReport;
+      expect(mixedReport.scope).toBe("explicit");
+      expect(mixedReport.summary.worstVerdict).toBe("high");
+      expect(mixedReport.summary.unreadable).toBe(1);
+      expect(mixedReport.unreadable).toMatchObject([
+        { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
+      ]);
+      expect(mixedReport.results).toHaveLength(1);
+      expect(mixedReport.results[0]).toMatchObject({
+        source: lureCfg,
+        name: "suspicious",
+        verdict: "high",
+      });
+
+      // Single malformed file -> valid JSON report, no leaked secret, exit 4 (incomplete)
+      out = "";
+      expect(await main(["scan", brokenCfg, "--json"])).toBe(4);
+      expect(out).not.toContain("sk-CLI-BROKEN-SECRET");
+      const brokenReport = JSON.parse(out) as ScanReport;
+      expect(brokenReport.scope).toBe("explicit");
+      expect(brokenReport.summary.worstVerdict).toBeNull();
+      expect(brokenReport.summary.unreadable).toBe(1);
+      expect(brokenReport.unreadable).toMatchObject([
+        { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
+      ]);
+      expect(brokenReport.results).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

@@ -5,14 +5,16 @@ import type { Checker } from "./check.js";
 import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
 import {
   localizedConfigTopLevelObjectError,
-  localizedScanCannotRead,
+  localizedScanCwdEmpty,
+  localizedScanCwdNotDirectory,
+  localizedScanCwdNotFound,
   localizedScanPathNotFound,
   localizedScanUnsupportedPathType,
   localizedUnexpectedContentError,
 } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { VERDICT_RANK } from "./score.js";
-import { githubRefFromString, parseTarget, refKey } from "./target.js";
+import { formatTargetLabel, githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
   CheckResult,
   DiscoveredSource,
@@ -34,8 +36,7 @@ import { mapLimited, sanitizeInlineText } from "./util.js";
 export class ScanPathError extends Error {
   readonly localized: Localized;
 
-  constructor(message: string | Localized) {
-    const localized = typeof message === "string" ? { en: message, zh: message } : message;
+  constructor(localized: Localized) {
     super(localized.en);
     this.name = "ScanPathError";
     this.localized = localized;
@@ -286,17 +287,10 @@ export function targetKey(t: Target): string {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 
-export function targetLabel(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
-
 function sanitizeTarget(t: Target): Target {
   // Never preserve raw URLs with potential credentials or query tokens in scan output.
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
-  }
-  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
+  const raw = formatTargetLabel(t);
+  return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 
 function dedupeTargetList(targets: Target[]): Target[] {
@@ -718,13 +712,35 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
 
 // ---- Orchestration ---------------------------------------------------------
 
+function resolveValidatedCwd(rawCwd: string): string {
+  if (!rawCwd.trim()) {
+    throw new ScanPathError(localizedScanCwdEmpty());
+  }
+  const full = resolve(rawCwd);
+  let st: Stats;
+  try {
+    st = statSync(full);
+  } catch {
+    throw new ScanPathError(localizedScanCwdNotFound(rawCwd));
+  }
+  if (!st.isDirectory()) {
+    throw new ScanPathError(localizedScanCwdNotDirectory(rawCwd));
+  }
+  return full;
+}
+
 /**
  * Discovers (or resolves explicit) local MCP configs and skill directories,
  * deduplicates extracted GitHub/npm targets, and audits them concurrently using `checker`.
  */
 export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit ? resolveExplicitSources(opts.paths!, opts.cwd) : discoverLocalSources(opts);
+  const scope: ScanScope = opts.scope ?? "all";
+  const validatedCwd = opts.cwd !== undefined ? resolveValidatedCwd(opts.cwd) : undefined;
+  const effectiveCwd = validatedCwd ?? process.cwd();
+  const sources = explicit
+    ? resolveExplicitSources(opts.paths!, validatedCwd)
+    : discoverLocalSources({ ...opts, scope, cwd: effectiveCwd });
 
   const itemsBySource = new Map<string, { source: DiscoveredSource; items: ExtractedItem[] }>();
   const uniqueTargets = new Map<string, Target>();
@@ -738,7 +754,6 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       items = parseDiscoveredSource(src);
     } catch (err) {
       const failure = readFailure(err);
-      if (explicit) throw new ScanPathError(localizedScanCannotRead(src.path, failure));
       // An audit must not look clean because a file was skipped.
       unreadable.push({ source: src.path, agent: src.agent, error: failure.en, errorLocalized: failure });
       continue;
@@ -755,7 +770,9 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     }
   }
 
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) =>
+    formatTargetLabel(t),
+  );
   const truncated = uncheckedTargets.length > 0;
 
   const targetEntries = [...uniqueTargets.entries()];
@@ -797,7 +814,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
           agent: source.agent,
           kind: item.kind,
           name: item.name,
-          target: targetLabel(t),
+          target: formatTargetLabel(t),
           repo: res.repo,
           ...(res.npmPackage ? { npmPackage: res.npmPackage } : {}),
           ...(res.pypiPackage ? { pypiPackage: res.pypiPackage } : {}),
@@ -823,8 +840,9 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
   }
 
   return {
-    scope: explicit ? "explicit" : (opts.scope ?? "all"),
+    scope: explicit ? "explicit" : scope,
     scannedAt: (opts.now ? opts.now() : new Date()).toISOString(),
+    ...(!explicit && (scope === "project" || scope === "all") ? { cwd: effectiveCwd } : {}),
     summary: {
       sources: sourceReports.length,
       unreadable: unreadable.length,
