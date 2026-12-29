@@ -4,7 +4,7 @@ import {
   localizeCheckError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-3QFKEFKS.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -217,6 +217,55 @@ function formatResult(r, lang, color = false) {
   }
   return lines.join("\n");
 }
+var SUMMARY_VERDICT_ORDER = [
+  "known-malicious",
+  "high",
+  "review",
+  "no-lure-signals",
+  "incomplete",
+  "not-found",
+  "error"
+];
+var SUMMARY_VERDICT_LABELS = {
+  "known-malicious": { en: "known malicious", zh: "\u5DF2\u77E5\u6076\u610F" },
+  high: { en: "high risk", zh: "\u9AD8\u98CE\u9669" },
+  review: { en: "review", zh: "\u9700\u8981\u6838\u5B9E" },
+  "no-lure-signals": { en: "no lure signals", zh: "\u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7" },
+  incomplete: { en: "incomplete", zh: "\u6570\u636E\u4E0D\u5168" },
+  "not-found": { en: "not found", zh: "\u672A\u627E\u5230" },
+  error: { en: "error", zh: "\u51FA\u9519" }
+};
+function summaryVerdictColor(v) {
+  if (v === "known-malicious" || v === "high") return "red";
+  if (v === "review" || v === "incomplete" || v === "error") return "yellow";
+  if (v === "no-lure-signals") return "green";
+  return "dim";
+}
+function formatResults(results, lang, color = false) {
+  if (results.length === 0) return "";
+  if (results.length === 1) return formatResult(results[0], lang, color);
+  const paint = painter(color);
+  const divider = paint("dim", "\u2500".repeat(48));
+  const blocks = results.map((r) => formatResult(r, lang, color));
+  const counts = /* @__PURE__ */ new Map();
+  for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
+  const parts = [];
+  for (const v of SUMMARY_VERDICT_ORDER) {
+    const n = counts.get(v) ?? 0;
+    if (n === 0) continue;
+    const text = lang === "zh" ? `${n} \u4E2A${SUMMARY_VERDICT_LABELS[v].zh}` : `${n} ${SUMMARY_VERDICT_LABELS[v].en}`;
+    parts.push(paint(summaryVerdictColor(v), text));
+  }
+  const summaryLine = lang === "zh" ? `${paint("bold", "\u6C47\u603B")}\uFF1A\u5171 ${results.length} \u4E2A\u76EE\u6807 \xB7 ${parts.join("\u3001")}` : `${paint("bold", "Summary")}: ${results.length} targets \xB7 ${parts.join(", ")}`;
+  return `${blocks.join(`
+
+${divider}
+
+`)}
+
+${divider}
+${summaryLine}`;
+}
 function skipReasonLabel(reason, lang) {
   switch (reason) {
     case "local-only":
@@ -336,5 +385,6 @@ export {
   VERDICT_LABEL,
   resultSubject,
   formatResult,
+  formatResults,
   formatScanReport
 };

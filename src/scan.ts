@@ -38,12 +38,21 @@ export interface DiscoverOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+export interface ScanProgressEvent {
+  phase: "discovering" | "checking";
+  completed: number;
+  total: number;
+  target?: string;
+}
+
 export interface ScanOptions extends DiscoverOptions {
   /** Explicit config files or directories to scan. When non-empty, skips global auto-discovery. */
   paths?: string[];
   /** Maximum concurrent Checker.check calls across unique targets (default: 4). */
   concurrency?: number;
   now?: () => Date;
+  /** Optional progress callback invoked during local discovery and target checking. */
+  onProgress?: (event: ScanProgressEvent) => void;
 }
 
 interface CandidatePath {
@@ -710,6 +719,7 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
  * deduplicates extracted GitHub/npm targets, and audits them concurrently using `checker`.
  */
 export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
+  opts.onProgress?.({ phase: "discovering", completed: 0, total: 0 });
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
   const sources = explicit ? resolveExplicitSources(opts.paths!, opts.cwd) : discoverLocalSources(opts);
 
@@ -747,10 +757,30 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
 
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
-  const checkedList = await mapLimited(targetEntries, concurrency, async ([key, target]) => {
-    const result = await checker.check(target);
-    return [key, result] as const;
-  });
+  if (targetEntries.length > 0) {
+    opts.onProgress?.({
+      phase: "checking",
+      completed: 0,
+      total: targetEntries.length,
+      target: targetLabel(targetEntries[0]![1]),
+    });
+  }
+  const checkedList = await mapLimited(
+    targetEntries,
+    concurrency,
+    async ([key, target]) => {
+      const result = await checker.check(target);
+      return [key, result] as const;
+    },
+    (_res, [, target], completed, total) => {
+      opts.onProgress?.({
+        phase: "checking",
+        completed,
+        total,
+        target: targetLabel(target),
+      });
+    },
+  );
   const resultMap = new Map<string, CheckResult>(checkedList);
 
   const sourceReports: ScanSourceReport[] = [];

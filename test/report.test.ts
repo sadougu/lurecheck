@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult, oneLineReason, verdictLabel } from "../src/report.js";
+import { formatResult, formatResults, oneLineReason, verdictLabel } from "../src/report.js";
 import type { CheckResult, FailureReason } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
@@ -1026,5 +1026,42 @@ describe("score breakdown and localized presentation layer", () => {
     expect(missing.error).toContain("provenance: no");
     expect(formatResult(missing, "en")).toContain("missing repository metadata");
     expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+  });
+
+  it("formats multiple check results with dividers and localized verdict summaries", () => {
+    const mk = (target: string, verdict: CheckResult["verdict"], score: number): CheckResult => ({
+      target,
+      repo: target,
+      verdict,
+      score,
+      evidence: [],
+      trust: [],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 2,
+      checkedAt: "2026-12-25T20:00:00.000Z",
+    });
+
+    const single = mk("acme/clean", "no-lure-signals", 0);
+    expect(formatResults([], "en", false)).toBe("");
+    expect(formatResults([single], "en", false)).toBe(formatResult(single, "en", false));
+
+    const multi = [
+      mk("acme/lure", "high", 100),
+      mk("acme/maybe", "review", 40),
+      mk("acme/clean", "no-lure-signals", 0),
+    ];
+    const enPlain = formatResults(multi, "en", false);
+    expect(enPlain).toContain("────────────────────────────────────────────────");
+    expect(enPlain).toContain("Summary: 3 targets · 1 high risk, 1 review, 1 no lure signals");
+    expect(enPlain).not.toContain("\x1b[");
+
+    const zhPlain = formatResults(multi, "zh", false);
+    expect(zhPlain).toContain("────────────────────────────────────────────────");
+    expect(zhPlain).toContain("汇总：共 3 个目标 · 1 个高风险、1 个需要核实、1 个未发现诱饵信号");
+    expect(zhPlain).not.toContain("\x1b[");
+
+    const enColor = formatResults(multi, "en", true);
+    expect(enColor).toContain("\x1b[");
+    expect(enColor).toContain("Summary");
   });
 });

@@ -731,4 +731,32 @@ args = [
     expect(report.summary.truncated).toBe(true);
     expect(report.summary.uncheckedTargets).toBe(1);
   });
+
+  it("emits discovering and checking progress events via ScanOptions.onProgress", async () => {
+    const dir = makeTempDir("lurecheck-scan-progress-");
+    const cfgPath = writeNested(
+      dir,
+      "mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          a: { command: "npx", args: ["-y", "github:acme/alpha"] },
+          b: { command: "npx", args: ["-y", "github:acme/beta"] },
+        },
+      }),
+    );
+
+    const { checker } = stubChecker();
+    const events: { phase: string; completed: number; total: number; target?: string }[] = [];
+    const report = await scanLocalConfigs(checker, {
+      paths: [cfgPath],
+      onProgress: (ev) => events.push({ ...ev }),
+    });
+
+    expect(report.summary.targets).toBe(2);
+    expect(events[0]).toEqual({ phase: "discovering", completed: 0, total: 0 });
+    expect(events[1]).toMatchObject({ phase: "checking", completed: 0, total: 2 });
+    const doneEvents = events.filter((e) => e.phase === "checking" && e.completed > 0);
+    expect(doneEvents.map((e) => e.completed)).toEqual([1, 2]);
+    expect(doneEvents.every((e) => e.total === 2 && Boolean(e.target))).toBe(true);
+  });
 });

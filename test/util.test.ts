@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { safeDecodeURIComponent, sanitizeInlineText } from "../src/util.js";
+import { mapLimited, safeDecodeURIComponent, sanitizeInlineText } from "../src/util.js";
 
 describe("safeDecodeURIComponent", () => {
   it("decodes valid percent-encoded strings", () => {
@@ -87,5 +87,32 @@ describe("sanitizeInlineText", () => {
   it("preserves readable English and Chinese text", () => {
     expect(sanitizeInlineText("高风险 —— 不要安装 (score 100/100)")).toBe("高风险 —— 不要安装 (score 100/100)");
     expect(sanitizeInlineText("")).toBe("");
+  });
+});
+
+describe("mapLimited", () => {
+  it("invokes onItemDone as each item settles while preserving positional output order", async () => {
+    const items = [
+      { id: "slow", delay: 30 },
+      { id: "fast", delay: 5 },
+      { id: "mid", delay: 15 },
+    ];
+    const events: { id: string; completed: number; total: number; index: number }[] = [];
+    const results = await mapLimited(
+      items,
+      3,
+      async (item) => {
+        await new Promise((r) => setTimeout(r, item.delay));
+        return item.id.toUpperCase();
+      },
+      (_res, item, completed, total, index) => {
+        events.push({ id: item.id, completed, total, index });
+      },
+    );
+    expect(results).toEqual(["SLOW", "FAST", "MID"]);
+    expect(events.map((e) => e.completed)).toEqual([1, 2, 3]);
+    expect(events.every((e) => e.total === 3)).toBe(true);
+    expect(events[0]?.id).toBe("fast");
+    expect(events[2]?.id).toBe("slow");
   });
 });

@@ -179,15 +179,16 @@ export function cliHelpText(version: string, lang: Lang): string {
     return `lurecheck ${version} —— 检查 GitHub 仓库、skill 或 MCP server 是否名副其实
 
 用法
-  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <目标...> [--format text|json|jsonl] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
-  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [路径...] [--scope user|project|all] [--format text|json] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
-  lurecheck update-ioc                  刷新公开的已知恶意仓库列表
+  lurecheck update-ioc [--lang en|zh] [--no-progress]
+      刷新公开的已知恶意仓库列表
 
 退出码：0 未发现诱饵信号 · 1 出错/未找到 · 2 需要核实 · 3 高风险 · 4 数据不全
 GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每小时 60 → 5,000 次请求）。`;
@@ -195,15 +196,16 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
   return `lurecheck ${version} — is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--format text|json|jsonl] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [path...] [--scope user|project|all] [--format text|json] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh] [--no-progress]
+      refresh the public malicious-repo lists
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
@@ -287,4 +289,52 @@ export function cliLangError(command: string, value: string | null, lang: Lang):
   return lang === "zh"
     ? `lurecheck ${command}: 不支持的语言 "${value}"（支持：${SUPPORTED_LANGS.join("、")}）。`
     : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+
+export type FormatFlagError =
+  { kind: "missing" } | { kind: "invalid"; value: string } | { kind: "conflict"; flags: [string, string] };
+
+export function cliFormatError(
+  command: string,
+  error: FormatFlagError,
+  validFormats: readonly string[],
+  lang: Lang,
+): string {
+  if (error.kind === "missing") {
+    return lang === "zh"
+      ? `lurecheck ${command}: --format 需要指定输出格式（可选：${validFormats.join("、")}）。`
+      : `lurecheck ${command}: --format requires a value (expected ${validFormats.join(", ")}).`;
+  }
+  if (error.kind === "conflict") {
+    return lang === "zh"
+      ? `lurecheck ${command}: 输出格式选项冲突：${error.flags[0]} 与 ${error.flags[1]} 不能同时使用。`
+      : `lurecheck ${command}: conflicting output format options: ${error.flags[0]} cannot be combined with ${error.flags[1]}.`;
+  }
+  return lang === "zh"
+    ? `lurecheck ${command}: 不支持的输出格式 "${error.value}"（可选：${validFormats.join("、")}）。`
+    : `lurecheck ${command}: invalid --format "${error.value}" (expected ${validFormats.join(", ")}).`;
+}
+
+export function cliCheckProgress(completed: number, total: number, target: string | undefined, lang: Lang): string {
+  if (target) {
+    return lang === "zh" ? `正在检查 ${completed}/${total}：${target}` : `Checking ${completed}/${total}: ${target}`;
+  }
+  return lang === "zh" ? `正在检查 ${completed}/${total} 个目标…` : `Checking ${completed}/${total} target(s)…`;
+}
+
+export function cliScanDiscoverProgress(lang: Lang): string {
+  return lang === "zh" ? "正在扫描本地 MCP 配置与技能目录…" : "Scanning local MCP configs and skills…";
+}
+
+export function cliScanProgress(completed: number, total: number, target: string | undefined, lang: Lang): string {
+  if (target) {
+    return lang === "zh" ? `正在扫描 ${completed}/${total}：${target}` : `Scanning ${completed}/${total}: ${target}`;
+  }
+  return lang === "zh" ? `正在扫描 ${completed}/${total} 个目标…` : `Scanning ${completed}/${total} target(s)…`;
+}
+
+export function cliUpdateIocProgress(current: number, total: number, sourceId: string, lang: Lang): string {
+  return lang === "zh"
+    ? `正在更新已知恶意仓库列表 ${current}/${total}：${sourceId}…`
+    : `Updating IOC list ${current}/${total}: ${sourceId}…`;
 }

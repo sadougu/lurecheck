@@ -316,6 +316,60 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   return lines.join("\n");
 }
 
+const SUMMARY_VERDICT_ORDER: readonly Verdict[] = [
+  "known-malicious",
+  "high",
+  "review",
+  "no-lure-signals",
+  "incomplete",
+  "not-found",
+  "error",
+];
+
+const SUMMARY_VERDICT_LABELS: Record<Verdict, { en: string; zh: string }> = {
+  "known-malicious": { en: "known malicious", zh: "已知恶意" },
+  high: { en: "high risk", zh: "高风险" },
+  review: { en: "review", zh: "需要核实" },
+  "no-lure-signals": { en: "no lure signals", zh: "未发现诱饵信号" },
+  incomplete: { en: "incomplete", zh: "数据不全" },
+  "not-found": { en: "not found", zh: "未找到" },
+  error: { en: "error", zh: "出错" },
+};
+
+function summaryVerdictColor(v: Verdict): keyof typeof COLORS {
+  if (v === "known-malicious" || v === "high") return "red";
+  if (v === "review" || v === "incomplete" || v === "error") return "yellow";
+  if (v === "no-lure-signals") return "green";
+  return "dim";
+}
+
+export function formatResults(results: CheckResult[], lang: Lang, color = false): string {
+  if (results.length === 0) return "";
+  if (results.length === 1) return formatResult(results[0]!, lang, color);
+
+  const paint = painter(color);
+  const divider = paint("dim", "─".repeat(48));
+  const blocks = results.map((r) => formatResult(r, lang, color));
+
+  const counts = new Map<Verdict, number>();
+  for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
+
+  const parts: string[] = [];
+  for (const v of SUMMARY_VERDICT_ORDER) {
+    const n = counts.get(v) ?? 0;
+    if (n === 0) continue;
+    const text = lang === "zh" ? `${n} 个${SUMMARY_VERDICT_LABELS[v].zh}` : `${n} ${SUMMARY_VERDICT_LABELS[v].en}`;
+    parts.push(paint(summaryVerdictColor(v), text));
+  }
+
+  const summaryLine =
+    lang === "zh"
+      ? `${paint("bold", "汇总")}：共 ${results.length} 个目标 · ${parts.join("、")}`
+      : `${paint("bold", "Summary")}: ${results.length} targets · ${parts.join(", ")}`;
+
+  return `${blocks.join(`\n\n${divider}\n\n`)}\n\n${divider}\n${summaryLine}`;
+}
+
 function skipReasonLabel(reason: SkipReason, lang: Lang): string {
   switch (reason) {
     case "local-only":

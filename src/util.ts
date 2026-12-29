@@ -31,14 +31,24 @@ export function daysBetween(a: string | Date, b: string | Date): number {
   return (new Date(b).getTime() - new Date(a).getTime()) / 86_400_000;
 }
 
-export async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimited<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  onItemDone?: (result: R, item: T, completed: number, total: number, index: number) => void,
+): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let completed = 0;
   const concurrency = Math.min(Math.max(1, limit), items.length);
   const workers = Array.from({ length: concurrency }, async () => {
     while (next < items.length) {
       const idx = next++;
-      out[idx] = await fn(items[idx]!);
+      const item = items[idx]!;
+      const res = await fn(item, idx);
+      out[idx] = res;
+      completed++;
+      onItemDone?.(res, item, completed, items.length, idx);
     }
   });
   await Promise.all(workers);

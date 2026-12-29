@@ -1,8 +1,8 @@
 import {
   detectLang,
-  formatResult,
+  formatResults,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-BD3H3YM4.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -11,11 +11,16 @@ import {
   IocStore,
   VERDICT_RANK,
   checkerOptionsFromEnv,
+  cliCheckProgress,
+  cliFormatError,
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
   cliMissingTargetError,
+  cliScanDiscoverProgress,
+  cliScanProgress,
   cliUnknownOptionsError,
+  cliUpdateIocProgress,
   defaultCacheDir,
   extractTargets,
   extractTargetsDetailed,
@@ -26,7 +31,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-3QFKEFKS.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -771,6 +776,7 @@ function parseDiscoveredSource(source) {
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
 async function scanLocalConfigs(checker, opts = {}) {
+  opts.onProgress?.({ phase: "discovering", completed: 0, total: 0 });
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
   const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
   const itemsBySource = /* @__PURE__ */ new Map();
@@ -802,10 +808,30 @@ async function scanLocalConfigs(checker, opts = {}) {
   const truncated = uncheckedTargets.length > 0;
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
-  const checkedList = await mapLimited(targetEntries, concurrency, async ([key, target]) => {
-    const result = await checker.check(target);
-    return [key, result];
-  });
+  if (targetEntries.length > 0) {
+    opts.onProgress?.({
+      phase: "checking",
+      completed: 0,
+      total: targetEntries.length,
+      target: targetLabel(targetEntries[0][1])
+    });
+  }
+  const checkedList = await mapLimited(
+    targetEntries,
+    concurrency,
+    async ([key, target]) => {
+      const result = await checker.check(target);
+      return [key, result];
+    },
+    (_res, [, target], completed, total) => {
+      opts.onProgress?.({
+        phase: "checking",
+        completed,
+        total,
+        target: targetLabel(target)
+      });
+    }
+  );
   const resultMap = new Map(checkedList);
   const sourceReports = [];
   const allResults = [];
@@ -885,19 +911,64 @@ async function scanLocalConfigs(checker, opts = {}) {
   };
 }
 
+// src/progress.ts
+var CLEAR_LINE = "\r\x1B[K";
+function isCiEnv(env) {
+  const ci = env.CI?.trim().toLowerCase();
+  return Boolean(ci && ci !== "0" && ci !== "false");
+}
+var ProgressReporter = class {
+  stream;
+  enabled;
+  active = false;
+  constructor(opts = {}) {
+    this.stream = opts.stream ?? process.stderr;
+    const env = opts.env ?? process.env;
+    this.enabled = !opts.disabled && Boolean(this.stream.isTTY) && !isCiEnv(env);
+  }
+  update(message) {
+    if (!this.enabled) return;
+    const cols = typeof this.stream.columns === "number" && this.stream.columns > 0 ? this.stream.columns : 80;
+    const maxLen = Math.max(20, cols - 2);
+    const line = sanitizeInlineText(message, maxLen);
+    this.stream.write(`${CLEAR_LINE}${line}`);
+    this.active = true;
+  }
+  clear() {
+    if (!this.enabled || !this.active) return;
+    this.stream.write(CLEAR_LINE);
+    this.active = false;
+  }
+};
+
 // src/cli.ts
 var VERSION = "0.1.8";
+var VALID_FORMATS = /* @__PURE__ */ new Set(["text", "json", "jsonl"]);
+var CHECK_FORMATS = ["text", "json", "jsonl"];
+var SCAN_FORMATS = ["text", "json"];
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 function parseFlags(args) {
   const f = {
-    json: false,
+    format: null,
+    formatSource: null,
+    formatError: null,
     lang: null,
     langError: null,
     noIoc: false,
+    noProgress: false,
     scope: null,
     help: false,
     unknown: [],
     positional: []
+  };
+  const applyFormat = (next, sourceFlag) => {
+    if (f.formatError) return;
+    if (f.format !== null && f.format !== next) {
+      f.formatError = { kind: "conflict", flags: [f.formatSource, sourceFlag] };
+      return;
+    }
+    f.format = next;
+    f.formatSource = sourceFlag;
   };
   let restPositional = false;
   for (let i = 0; i < args.length; i++) {
@@ -907,9 +978,38 @@ function parseFlags(args) {
     } else if (a === "--") {
       restPositional = true;
     } else if (a === "--json") {
-      f.json = true;
+      applyFormat("json", "--json");
+    } else if (a === "--text") {
+      applyFormat("text", "--text");
+    } else if (a === "--format") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        if (!f.formatError) f.formatError = { kind: "missing" };
+      } else {
+        i++;
+        const normalized = next.trim().toLowerCase();
+        if (VALID_FORMATS.has(normalized)) {
+          applyFormat(normalized, `--format ${next}`);
+        } else if (!f.formatError) {
+          f.formatError = { kind: "invalid", value: next };
+        }
+      }
+    } else if (a.startsWith("--format=")) {
+      const raw = a.slice(9);
+      if (!raw.trim()) {
+        if (!f.formatError) f.formatError = { kind: "missing" };
+      } else {
+        const normalized = raw.trim().toLowerCase();
+        if (VALID_FORMATS.has(normalized)) {
+          applyFormat(normalized, a);
+        } else if (!f.formatError) {
+          f.formatError = { kind: "invalid", value: raw };
+        }
+      }
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (a === "--no-progress") {
+      f.noProgress = true;
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -961,6 +1061,10 @@ async function cmdCheck(flags) {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.formatError) {
+    console.error(cliFormatError("check", flags.formatError, CHECK_FORMATS, lang));
+    return 1;
+  }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
@@ -970,14 +1074,38 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
+  const format = flags.format ?? "text";
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
-  if (flags.json || !process.stdout.isTTY) {
+  const progress = new ProgressReporter({ disabled: flags.noProgress });
+  progress.update(cliCheckProgress(0, flags.positional.length, flags.positional[0], lang));
+  let results;
+  try {
+    results = await mapLimited(
+      flags.positional,
+      4,
+      (t) => checker.check(t),
+      (result, target, completed, total) => {
+        if (format === "jsonl") {
+          progress.clear();
+          process.stdout.write(`${JSON.stringify(result)}
+`);
+          if (completed < total) {
+            progress.update(cliCheckProgress(completed, total, target, lang));
+          }
+        } else {
+          progress.update(cliCheckProgress(completed, total, target, lang));
+        }
+      }
+    );
+  } finally {
+    progress.clear();
+  }
+  if (format === "json") {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
 `);
-  } else {
-    const color = !process.env.NO_COLOR;
-    process.stdout.write(`${results.map((r) => formatResult(r, lang, color)).join("\n\n")}
+  } else if (format === "text") {
+    const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+    process.stdout.write(`${formatResults(results, lang, color)}
 `);
   }
   const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
@@ -994,6 +1122,14 @@ async function cmdScan(flags) {
     console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.formatError) {
+    console.error(cliFormatError("scan", flags.formatError, SCAN_FORMATS, lang));
+    return 1;
+  }
+  if (flags.format === "jsonl") {
+    console.error(cliFormatError("scan", { kind: "invalid", value: "jsonl" }, SCAN_FORMATS, lang));
+    return 1;
+  }
   if (flags.unknown.length > 0) {
     console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
@@ -1006,25 +1142,37 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
+  const format = flags.format ?? "text";
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const progress = new ProgressReporter({ disabled: flags.noProgress });
   let report;
   try {
     report = await scanLocalConfigs(checker, {
       paths: flags.positional.length > 0 ? flags.positional : void 0,
-      scope
+      scope,
+      onProgress: (ev) => {
+        if (ev.phase === "discovering") {
+          progress.update(cliScanDiscoverProgress(lang));
+        } else {
+          progress.update(cliScanProgress(ev.completed, ev.total, ev.target, lang));
+        }
+      }
     });
   } catch (err) {
+    progress.clear();
     if (err instanceof ScanPathError) {
       console.error(`lurecheck scan: ${err.message}`);
       return 1;
     }
     throw err;
+  } finally {
+    progress.clear();
   }
-  if (flags.json || !process.stdout.isTTY) {
+  if (format === "json") {
     process.stdout.write(`${JSON.stringify(report, null, 2)}
 `);
   } else {
-    const color = !process.env.NO_COLOR;
+    const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
     process.stdout.write(`${formatScanReport(report, lang, color)}
 `);
   }
@@ -1042,24 +1190,47 @@ function cmdParse(args) {
 `);
   return 0;
 }
-async function cmdUpdateIoc(args) {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
+async function cmdUpdateIoc(flags) {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
     return 0;
   }
+  if (flags.langError) {
+    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unsupported = [...flags.unknown];
+  if (flags.scope !== null) unsupported.push("--scope");
+  if (flags.noIoc) unsupported.push("--no-ioc");
+  if (flags.formatSource !== null) unsupported.push(flags.formatSource);
+  else if (flags.formatError) unsupported.push("--format");
+  if (unsupported.length > 0) {
+    console.error(cliUnknownOptionsError("update-ioc", unsupported, lang));
+    return 1;
+  }
   const http = new Http({ cacheDir: defaultCacheDir() });
+  const progress = new ProgressReporter({ disabled: flags.noProgress });
   let failed = 0;
-  for (const src of IOC_SOURCES) {
-    try {
-      const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
-      if (response.status !== 200) {
+  try {
+    for (let i = 0; i < IOC_SOURCES.length; i++) {
+      const src = IOC_SOURCES[i];
+      progress.update(cliUpdateIocProgress(i + 1, IOC_SOURCES.length, src.id, lang));
+      try {
+        const { response } = await http.get(src.url, { Accept: "text/plain" }, 0);
+        if (response.status !== 200) {
+          failed++;
+          progress.clear();
+          console.error(`\u2716 ${src.id}: HTTP ${response.status}`);
+        }
+      } catch (err) {
         failed++;
-        console.error(`\u2716 ${src.id}: HTTP ${response.status}`);
+        progress.clear();
+        console.error(`\u2716 ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (err) {
-      failed++;
-      console.error(`\u2716 ${src.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  } finally {
+    progress.clear();
   }
   const store = await IocStore.load(http);
   const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
@@ -1077,16 +1248,16 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-L4DT2WQT.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-C5SJ3XS6.mjs");
       await runMcpServer();
       return -1;
     }
     case "update-ioc":
-      return cmdUpdateIoc(rest);
+      return cmdUpdateIoc(parseFlags(rest));
     case "--version":
     case "-v":
       console.log(VERSION);

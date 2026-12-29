@@ -500,14 +500,19 @@ function looksLikeAgentArtifact(meta) {
 function daysBetween(a, b) {
   return (new Date(b).getTime() - new Date(a).getTime()) / 864e5;
 }
-async function mapLimited(items, limit, fn) {
+async function mapLimited(items, limit, fn, onItemDone) {
   const out = new Array(items.length);
   let next = 0;
+  let completed = 0;
   const concurrency = Math.min(Math.max(1, limit), items.length);
   const workers = Array.from({ length: concurrency }, async () => {
     while (next < items.length) {
       const idx = next++;
-      out[idx] = await fn(items[idx]);
+      const item = items[idx];
+      const res = await fn(item, idx);
+      out[idx] = res;
+      completed++;
+      onItemDone?.(res, item, completed, items.length, idx);
     }
   });
   await Promise.all(workers);
@@ -693,15 +698,16 @@ function cliHelpText(version, lang) {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
 
 \u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <\u76EE\u6807...> [--format text|json|jsonl] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--format text|json] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
-  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck update-ioc [--lang en|zh] [--no-progress]
+      \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -709,15 +715,16 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
   return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--format text|json|jsonl] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [path...] [--scope user|project|all] [--format text|json] [--text|--json] [--lang en|zh] [--no-ioc] [--no-progress]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh] [--no-progress]
+      refresh the public malicious-repo lists
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -780,6 +787,33 @@ function cliLangError(command, value, lang) {
     return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
   }
   return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+function cliFormatError(command, error, validFormats, lang) {
+  if (error.kind === "missing") {
+    return lang === "zh" ? `lurecheck ${command}: --format \u9700\u8981\u6307\u5B9A\u8F93\u51FA\u683C\u5F0F\uFF08\u53EF\u9009\uFF1A${validFormats.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --format requires a value (expected ${validFormats.join(", ")}).`;
+  }
+  if (error.kind === "conflict") {
+    return lang === "zh" ? `lurecheck ${command}: \u8F93\u51FA\u683C\u5F0F\u9009\u9879\u51B2\u7A81\uFF1A${error.flags[0]} \u4E0E ${error.flags[1]} \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528\u3002` : `lurecheck ${command}: conflicting output format options: ${error.flags[0]} cannot be combined with ${error.flags[1]}.`;
+  }
+  return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8F93\u51FA\u683C\u5F0F "${error.value}"\uFF08\u53EF\u9009\uFF1A${validFormats.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: invalid --format "${error.value}" (expected ${validFormats.join(", ")}).`;
+}
+function cliCheckProgress(completed, total, target, lang) {
+  if (target) {
+    return lang === "zh" ? `\u6B63\u5728\u68C0\u67E5 ${completed}/${total}\uFF1A${target}` : `Checking ${completed}/${total}: ${target}`;
+  }
+  return lang === "zh" ? `\u6B63\u5728\u68C0\u67E5 ${completed}/${total} \u4E2A\u76EE\u6807\u2026` : `Checking ${completed}/${total} target(s)\u2026`;
+}
+function cliScanDiscoverProgress(lang) {
+  return lang === "zh" ? "\u6B63\u5728\u626B\u63CF\u672C\u5730 MCP \u914D\u7F6E\u4E0E\u6280\u80FD\u76EE\u5F55\u2026" : "Scanning local MCP configs and skills\u2026";
+}
+function cliScanProgress(completed, total, target, lang) {
+  if (target) {
+    return lang === "zh" ? `\u6B63\u5728\u626B\u63CF ${completed}/${total}\uFF1A${target}` : `Scanning ${completed}/${total}: ${target}`;
+  }
+  return lang === "zh" ? `\u6B63\u5728\u626B\u63CF ${completed}/${total} \u4E2A\u76EE\u6807\u2026` : `Scanning ${completed}/${total} target(s)\u2026`;
+}
+function cliUpdateIocProgress(current, total, sourceId, lang) {
+  return lang === "zh" ? `\u6B63\u5728\u66F4\u65B0\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868 ${current}/${total}\uFF1A${sourceId}\u2026` : `Updating IOC list ${current}/${total}: ${sourceId}\u2026`;
 }
 
 // src/target.ts
@@ -4640,6 +4674,11 @@ export {
   cliMissingTargetError,
   cliInvalidScopeError,
   cliLangError,
+  cliFormatError,
+  cliCheckProgress,
+  cliScanDiscoverProgress,
+  cliScanProgress,
+  cliUpdateIocProgress,
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,

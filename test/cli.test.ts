@@ -290,4 +290,252 @@ describe("cli", () => {
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it("defaults check and scan to plain text without ANSI codes on non-TTY stdout", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-text-default-"));
+    const prevStdoutTty = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+    try {
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      process.env.LURECHECK_NO_IOC = "1";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "github_github-mcp-server");
+
+      expect(await main(["check", "github/github-mcp-server"])).toBe(0);
+      expect(out).toContain("lurecheck · github/github-mcp-server");
+      expect(out).toContain("NO LURE SIGNALS FOUND");
+      expect(out).not.toContain("\x1b[");
+
+      const cfgPath = join(dir, "clean.mcp.json");
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          servers: {
+            githubMcp: { command: "npx", args: ["-y", "github:github/github-mcp-server"] },
+          },
+        }),
+      );
+      out = "";
+      expect(await main(["scan", cfgPath])).toBe(0);
+      expect(out).toContain("lurecheck scan");
+      expect(out).toContain("githubMcp");
+      expect(out).not.toContain("\x1b[");
+    } finally {
+      Object.defineProperty(process.stdout, "isTTY", { value: prevStdoutTty, configurable: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports --format jsonl for single and multi-target check with one CheckResult per line", async () => {
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const target = typeof input === "string" ? input : input.raw;
+      return {
+        target,
+        repo: target,
+        verdict: target.includes("bad") ? "high" : "no-lure-signals",
+        score: target.includes("bad") ? 100 : 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-12-25T00:00:00Z",
+      };
+    });
+
+    expect(await main(["check", "acme/good", "--format", "jsonl", "--no-ioc"])).toBe(0);
+    const singleLines = out.trim().split("\n");
+    expect(singleLines).toHaveLength(1);
+    expect(JSON.parse(singleLines[0]!) as CheckResult).toMatchObject({
+      target: "acme/good",
+      verdict: "no-lure-signals",
+    });
+
+    out = "";
+    expect(await main(["check", "acme/good", "acme/bad", "--format=jsonl", "--no-ioc"])).toBe(3);
+    const multiLines = out.trim().split("\n");
+    expect(multiLines).toHaveLength(2);
+    const parsed = multiLines.map((line) => JSON.parse(line) as CheckResult);
+    expect(parsed.map((r) => r.target).sort()).toEqual(["acme/bad", "acme/good"]);
+    expect(parsed.every((r) => typeof r.verdict === "string" && typeof r.score === "number")).toBe(true);
+  });
+
+  it("rejects conflicting and invalid format flags with localized errors in en and zh", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checkSpy = vi.spyOn(Checker.prototype, "check");
+
+    expect(await main(["check", "owner/repo", "--json", "--text"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("conflicting output format options"));
+
+    expect(await main(["check", "owner/repo", "--lang", "zh", "--json", "--text"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("输出格式选项冲突"));
+
+    expect(await main(["check", "owner/repo", "--format", "xml"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid --format "xml"'));
+
+    expect(await main(["check", "owner/repo", "--lang", "zh", "--format=xml"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('不支持的输出格式 "xml"'));
+
+    expect(await main(["check", "owner/repo", "--format"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--format requires a value"));
+
+    expect(await main(["scan", "--format", "jsonl"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid --format "jsonl"'));
+
+    expect(checkSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders dividers and localized summary for multi-target check text output", async () => {
+    const prevStdoutTty = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const target = typeof input === "string" ? input : input.raw;
+      const verdict: Verdict = target.includes("lure") ? "high" : "no-lure-signals";
+      return {
+        target,
+        repo: target,
+        verdict,
+        score: verdict === "high" ? 100 : 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-12-25T00:00:00Z",
+      };
+    });
+
+    try {
+      expect(await main(["check", "acme/clean", "acme/lure", "--text", "--no-ioc"])).toBe(3);
+      expect(out).toContain("────────────────────────────────────────────────");
+      expect(out).toContain("Summary: 2 targets · 1 high risk, 1 no lure signals");
+      expect(out).not.toContain("\x1b[");
+
+      out = "";
+      expect(await main(["check", "acme/clean", "acme/lure", "--text", "--lang", "zh", "--no-ioc"])).toBe(3);
+      expect(out).toContain("汇总：共 2 个目标 · 1 个高风险、1 个未发现诱饵信号");
+      expect(out).not.toContain("\x1b[");
+    } finally {
+      Object.defineProperty(process.stdout, "isTTY", { value: prevStdoutTty, configurable: true });
+    }
+  });
+
+  it("writes and clears stderr progress on TTY for check, scan, and update-ioc, and stays silent with --no-progress, CI, or non-TTY", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-progress-"));
+    const prevStderrTty = process.stderr.isTTY;
+    const prevCi = process.env.CI;
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    delete process.env.CI;
+
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const target = typeof input === "string" ? input : input.raw;
+      return {
+        target,
+        repo: target,
+        verdict: "no-lure-signals",
+        score: 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-12-25T00:00:00Z",
+      };
+    });
+
+    try {
+      Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+
+      // 1. check on TTY stderr with --json keeps stdout pure JSON and writes+clears stderr progress
+      stdout = "";
+      stderr = "";
+      expect(await main(["check", "acme/one", "acme/two", "--json", "--no-ioc"])).toBe(0);
+      expect(JSON.parse(stdout)).toHaveLength(2);
+      expect(stderr).toContain("\r\x1b[KChecking");
+      expect(stderr.endsWith("\r\x1b[K")).toBe(true);
+
+      // 2. scan on TTY stderr writes+clears stderr progress and keeps stdout clean JSON
+      const cfgPath = join(dir, "mcp.json");
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({ mcpServers: { demo: { command: "npx", args: ["-y", "github:acme/one"] } } }),
+      );
+      stdout = "";
+      stderr = "";
+      expect(await main(["scan", cfgPath, "--json", "--no-ioc"])).toBe(0);
+      expect((JSON.parse(stdout) as ScanReport).summary.targets).toBe(1);
+      expect(stderr).toContain("\r\x1b[KScanning");
+      expect(stderr.endsWith("\r\x1b[K")).toBe(true);
+
+      // 3. update-ioc on TTY stderr writes+clears stderr progress
+      process.env.LURECHECK_CACHE_DIR = join(dir, "cache");
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("owner/evil\n", { status: 200 }));
+      stderr = "";
+      expect(await main(["update-ioc"])).toBe(0);
+      expect(stderr).toContain("\r\x1b[KUpdating IOC list");
+      expect(stderr.endsWith("\r\x1b[K")).toBe(true);
+
+      // 4. --no-progress suppresses stderr progress even on TTY
+      stderr = "";
+      expect(await main(["check", "acme/one", "--json", "--no-ioc", "--no-progress"])).toBe(0);
+      expect(stderr).toBe("");
+
+      // 5. CI=true suppresses stderr progress even on TTY
+      process.env.CI = "true";
+      stderr = "";
+      expect(await main(["check", "acme/one", "--json", "--no-ioc"])).toBe(0);
+      expect(stderr).toBe("");
+      delete process.env.CI;
+
+      // 6. non-TTY stderr suppresses progress
+      Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
+      stderr = "";
+      expect(await main(["check", "acme/one", "--json", "--no-ioc"])).toBe(0);
+      expect(stderr).toBe("");
+    } finally {
+      Object.defineProperty(process.stderr, "isTTY", { value: prevStderrTty, configurable: true });
+      if (prevCi === undefined) delete process.env.CI;
+      else process.env.CI = prevCi;
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("documents --format, --text, and --no-progress in en and zh help", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(["--help", "--lang", "en"])).toBe(0);
+    const enHelp = String(log.mock.lastCall?.[0]);
+    expect(enHelp).toContain("--format text|json|jsonl");
+    expect(enHelp).toContain("--text|--json");
+    expect(enHelp).toContain("--no-progress");
+
+    expect(await main(["--help", "--lang", "zh"])).toBe(0);
+    const zhHelp = String(log.mock.lastCall?.[0]);
+    expect(zhHelp).toContain("--format text|json|jsonl");
+    expect(zhHelp).toContain("--text|--json");
+    expect(zhHelp).toContain("--no-progress");
+  });
 });
