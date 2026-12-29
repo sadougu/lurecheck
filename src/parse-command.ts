@@ -1062,6 +1062,9 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1094,10 +1097,10 @@ function extractPackageFlags(args: string[]): string[] {
   return explicit;
 }
 
-/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
-function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate packages with their position, plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; index: number }[]; explicit: string[] } {
   const explicit: string[] = [];
-  const candidates: { pkg: string; rest: string[] }[] = [];
+  const candidates: { pkg: string; index: number }[] = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -1117,12 +1120,12 @@ function runnerPackage(args: string[]): { candidates: { pkg: string; rest: strin
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
       prevUnknownFlag = false;
@@ -1724,9 +1727,15 @@ function analyzeSegment(
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    // Reading a tool's arguments once is enough, and keeps a command padded with thousands of flags from holding the hook
+    // until it times out: the first occurrence already sees everything after the later ones.
+    const tools = new Set<string>();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;

@@ -854,6 +854,14 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["pipx install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["pipx install --python 3.12 tool-a tool-b==2", ["pypi:tool-a", "pypi:tool-b"]],
   ["pipx install --preinstall dep-x tool-a", ["pypi:dep-x", "pypi:tool-a"]],
+  ["pipx install --preinstall=demo-lure-pkg -e .", ["pypi:demo-lure-pkg"]],
+  ["pipx install --preinstall=demo-lure-pkg pytest", ["pypi:demo-lure-pkg"]],
+  [
+    "pipx install --preinstall=dep-a==1.0 --preinstall=dep-b[extra] tool-a",
+    ["pypi:dep-a", "pypi:dep-b", "pypi:tool-a"],
+  ],
+  ["pipx install --preinstall= -e .", []],
+  ["pipx install --preinstall= tool-a", ["pypi:tool-a"]],
   ["claude mcp add fetch -- uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["claude mcp add fetch uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ['claude mcp add-json fetch \'{"command":"uvx","args":["mcp-server-fetch"]}\'', ["pypi:mcp-server-fetch"]],
@@ -1000,5 +1008,22 @@ describe("extractTargets (env -S and --split-string)", () => {
     const nested = 'env -S "env -S \\"env -S \'env -S npx\\\\_-y\\\\_example-lure-pkg\'\\""';
     expect(fmt(nested)).toEqual([]);
     expect(extractTargetsDetailed(nested).depthExceeded).toBe(true);
+  });
+});
+
+describe("extractTargets (padded commands)", () => {
+  it("reads commands padded with unknown flags in linear time", () => {
+    for (const pad of ["--x y ", "--x degit ", "--x skills "]) {
+      const start = performance.now();
+      const { targets, uncheckedTargets } = extractTargetsDetailed(`npx ${pad.repeat(100_000)}example-lure-pkg`, {
+        limit: 5,
+      });
+      expect(performance.now() - start, pad).toBeLessThan(3000);
+      expect(
+        [...targets, ...uncheckedTargets].some((t) => t.kind === "npm" && t.name === "example-lure-pkg"),
+        pad,
+      ).toBe(true);
+    }
+    expect(fmt("npx --x degit --x degit someone/template")).toEqual(["npm:degit", "gh:someone/template"]);
   });
 });
