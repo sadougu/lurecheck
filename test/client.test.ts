@@ -22,14 +22,17 @@ import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../
 import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
 import {
   BudgetError,
+  fetchTransport,
   Http,
   type HttpResponse,
   HttpStatusError,
   RateLimitError,
+  readJsonObjectPrefix,
   readResponseBody,
   type Transport,
 } from "../src/github/http.js";
 import { IocStore } from "../src/sources/ioc.js";
+import { lookupPypi } from "../src/sources/registries.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
 function fakeTransport(): { transport: Transport; urls: string[] } {
@@ -2295,6 +2298,305 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
       const ro2 = await roHttp.get("https://example.com/ro", {}, 60_000);
       expect(ro2.fromNetwork).toBe(false);
       expect(roCalls).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PyPI streaming prefix extraction and trimmed caching", () => {
+  function chunkedStream(
+    payload: Uint8Array,
+    chunkSize: number,
+  ): { stream: ReadableStream<Uint8Array>; stats: { bytesSent: number; canceled: boolean } } {
+    const stats = { bytesSent: 0, canceled: false };
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= payload.byteLength) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(offset + chunkSize, payload.byteLength);
+        const chunk = payload.subarray(offset, end);
+        offset = end;
+        stats.bytesSent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        stats.canceled = true;
+      },
+    });
+    return { stream, stats };
+  }
+
+  it("fetchTransport cancels a 3.3 MB boto3-shaped stream once info closes, reading under 32 KB", async () => {
+    const infoObj = {
+      name: "boto3",
+      version: "1.35.99",
+      summary: "The AWS SDK for Python",
+      description: `Boto3 docs ${"x".repeat(6000)}`,
+      home_page: "https://github.com/boto/boto3",
+      project_urls: {
+        Documentation: "https://boto3.amazonaws.com/v1/documentation/api/latest/index.html",
+        Source: "https://github.com/boto/boto3",
+      },
+    };
+    const releasesPadding = `"releases":{"1.0.0":[{"comment_text":"${"r".repeat(3_350_000)}"}]}`;
+    const fullPayload = `{"info":${JSON.stringify(infoObj)},"last_serial":123456,${releasesPadding}}`;
+    const bytes = new TextEncoder().encode(fullPayload);
+    expect(bytes.byteLength).toBeGreaterThan(3_300_000);
+
+    const { stream, stats } = chunkedStream(bytes, 4096);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(stream, { status: 200, headers: { "content-type": "application/json", etag: '"boto3-etag"' } }),
+      );
+    try {
+      const res = await fetchTransport("https://pypi.org/pypi/boto3/json", { Accept: "application/json" }, undefined, {
+        jsonPrefixKey: "info",
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.etag).toBe('"boto3-etag"');
+      expect(stats.canceled).toBe(true);
+      expect(stats.bytesSent).toBeLessThan(32 * 1024);
+      const parsed = JSON.parse(res.body) as { info: typeof infoObj };
+      expect(parsed.info).toEqual(infoObj);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("handles chunk-split multi-byte UTF-8, braces inside strings, and escaped quotes/backslashes", async () => {
+    const infoObj = {
+      name: "tricky-pkg",
+      version: "2.3.4",
+      summary: 'Emoji 🚀 Euro € braces }{{{}}} quote \\" slash \\\\ combo \\\\" } end',
+      description: 'Path C:\\\\users\\\\"quoted}"\\\\{nested}',
+      home_page: "https://example.com",
+      project_urls: {
+        Repository: "https://github.com/acme/tricky-pkg",
+      },
+      nested: { a: { b: "}}}" } },
+    };
+    const fullPayload = `{"info":${JSON.stringify(infoObj)},"releases":{"2.3.4":[{"padding":"${"z".repeat(65_536)}"}]}}`;
+    const bytes = new TextEncoder().encode(fullPayload);
+
+    // Test 1-byte chunks so every multi-byte UTF-8 sequence and every `\` / `"` escape is split across chunks.
+    const { stream, stats } = chunkedStream(bytes, 1);
+    const body = await readJsonObjectPrefix(new Response(stream), "info");
+    expect(stats.canceled).toBe(true);
+    expect(stats.bytesSent).toBeLessThan(2048);
+    expect(JSON.parse(body)).toEqual({ info: infoObj });
+  });
+
+  it("falls back to reading the full body when info is not the leading key", async () => {
+    const payload = JSON.stringify({
+      last_serial: 99,
+      releases: { "1.0.0": [] },
+      info: {
+        version: "1.0.0",
+        home_page: "https://github.com/acme/reordered",
+        project_urls: null,
+      },
+    });
+    const bytes = new TextEncoder().encode(payload);
+    const { stream, stats } = chunkedStream(bytes, 16);
+    const body = await readJsonObjectPrefix(new Response(stream), "info");
+    expect(stats.canceled).toBe(false);
+    expect(stats.bytesSent).toBe(bytes.byteLength);
+    expect(JSON.parse(body)).toEqual(JSON.parse(payload));
+  });
+
+  it("does not fabricate a closing brace or cache when the stream is truncated before info closes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-trunc-"));
+    try {
+      const truncated = '{"info":{"version":"1.0.0","description":"unterminated';
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(truncated, { status: 200 }));
+      try {
+        const http = new Http({ transport: fetchTransport, cacheDir: dir });
+        await expect(lookupPypi(http, "broken-pkg")).rejects.toThrow(SyntaxError);
+        // Must not have written a corrupted cache file to disk.
+        const httpCacheDir = join(dir, "http");
+        expect(() => readdirSync(httpCacheDir)).toThrow();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to readResponseBody on HTTP 404 and 5xx responses and preserves lookupPypi behavior", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response('{"message":"Not Found"}', { status: 404 }))
+      .mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }));
+    try {
+      const http = new Http({ transport: fetchTransport, cacheDir: null });
+      expect(await lookupPypi(http, "missing-pkg")).toBeNull();
+      await expect(lookupPypi(http, "flaky-pkg")).rejects.toMatchObject({
+        name: "HttpStatusError",
+        status: 503,
+        reason: "server-error",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("caches only trimmed three-field PyPI metadata in memory and on disk while preserving ETag 304 revalidation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-cache-"));
+    try {
+      const seenIfNoneMatch: Array<string | undefined> = [];
+      let calls = 0;
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        calls++;
+        seenIfNoneMatch.push(headers["If-None-Match"]);
+        if (calls === 2) {
+          return { status: 304, headers: { etag: '"pypi-v1"' }, body: "" };
+        }
+        return {
+          status: 200,
+          headers: { etag: '"pypi-v1"', "content-type": "application/json" },
+          body: JSON.stringify({
+            info: {
+              name: "pydantic",
+              version: "2.10.0",
+              summary: "Data validation using Python type hints",
+              description: "Huge README ".repeat(10_000),
+              home_page: "https://docs.pydantic.dev/",
+              project_urls: {
+                Source: "https://github.com/pydantic/pydantic",
+                Homepage: "https://docs.pydantic.dev/",
+              },
+              classifiers: ["Programming Language :: Python :: 3"],
+            },
+            releases: {
+              "2.10.0": [{ filename: "pydantic-2.10.0.tar.gz", comment_text: "x".repeat(500_000) }],
+            },
+          }),
+        };
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const info1 = await lookupPypi(http, "pydantic");
+      expect(info1).toEqual({
+        name: "pydantic",
+        repository: { owner: "pydantic", repo: "pydantic" },
+        latest: "2.10.0",
+      });
+
+      // Inspect the disk cache entry: must be compact (< 2 KB), trimmed to 3 fields, and keep etag.
+      const files = readdirSync(join(dir, "http"));
+      expect(files).toHaveLength(1);
+      const cachePath = join(dir, "http", files[0]!);
+      const rawDisk = readFileSync(cachePath, "utf8");
+      expect(Buffer.byteLength(rawDisk, "utf8")).toBeLessThan(2048);
+      const diskEntry = JSON.parse(rawDisk) as {
+        headers: Record<string, string>;
+        body: string;
+        fetchedAt: number;
+      };
+      expect(diskEntry.headers.etag).toBe('"pypi-v1"');
+      expect(JSON.parse(diskEntry.body)).toEqual({
+        info: {
+          version: "2.10.0",
+          home_page: "https://docs.pydantic.dev/",
+          project_urls: {
+            Source: "https://github.com/pydantic/pydantic",
+            Homepage: "https://docs.pydantic.dev/",
+          },
+        },
+      });
+
+      // Expire the cache entry on disk and use a fresh Http instance to verify If-None-Match + 304.
+      diskEntry.fetchedAt = Date.now() - 24 * 60 * 60 * 1000;
+      writeFileSync(cachePath, JSON.stringify(diskEntry));
+
+      const http2 = new Http({ transport, cacheDir: dir });
+      const info2 = await lookupPypi(http2, "pydantic");
+      expect(info2).toEqual(info1);
+      expect(seenIfNoneMatch).toEqual([undefined, '"pypi-v1"']);
+      expect(calls).toBe(2);
+
+      // Verify a fresh Http instance reads the refreshed disk cache without hitting the network.
+      const http3 = new Http({ transport, cacheDir: dir });
+      const info3 = await lookupPypi(http3, "pydantic");
+      expect(info3).toEqual(info1);
+      expect(calls).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stays compatible with legacy unprojected disk cache files and stale-if-error callbacks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-legacy-"));
+    try {
+      // Seed cache via a regular Http.get without transformBody (simulating a pre-existing legacy disk cache entry).
+      const seedHttp = new Http({
+        cacheDir: dir,
+        transport: async () => ({
+          status: 200,
+          headers: { etag: '"legacy-etag"' },
+          body: JSON.stringify({
+            info: {
+              name: "legacy-pkg",
+              version: "0.9.1",
+              description: "Full legacy body",
+              home_page: "https://github.com/acme/legacy-pkg",
+              project_urls: null,
+            },
+            releases: { "0.9.1": [] },
+          }),
+        }),
+      });
+      await seedHttp.get("https://pypi.org/pypi/legacy-pkg/json", { Accept: "application/json" }, 60_000);
+
+      // lookupPypi reads the legacy disk cache entry without cache-key invalidation.
+      let networkCalls = 0;
+      const http = new Http({
+        cacheDir: dir,
+        transport: async () => {
+          networkCalls++;
+          return { status: 503, headers: {}, body: "down" };
+        },
+      });
+      expect(await lookupPypi(http, "legacy-pkg")).toEqual({
+        name: "legacy-pkg",
+        repository: { owner: "acme", repo: "legacy-pkg" },
+        latest: "0.9.1",
+      });
+      expect(networkCalls).toBe(0);
+
+      // Expire the entry within maxStaleMs and verify stale-if-error + onStale still work on 503.
+      const files = readdirSync(join(dir, "http"));
+      const cachePath = join(dir, "http", files[0]!);
+      const entry = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: number };
+      const staleTs = Date.now() - 8 * 60 * 60 * 1000;
+      entry.fetchedAt = staleTs;
+      writeFileSync(cachePath, JSON.stringify(entry));
+
+      const staleHttp = new Http({
+        cacheDir: dir,
+        transport: async () => {
+          networkCalls++;
+          return { status: 503, headers: {}, body: "down" };
+        },
+      });
+      let reportedStaleAt: number | undefined;
+      expect(
+        await lookupPypi(staleHttp, "legacy-pkg", undefined, (ts) => {
+          reportedStaleAt = ts;
+        }),
+      ).toEqual({
+        name: "legacy-pkg",
+        repository: { owner: "acme", repo: "legacy-pkg" },
+        latest: "0.9.1",
+      });
+      expect(networkCalls).toBe(1);
+      expect(reportedStaleAt).toBe(staleTs);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

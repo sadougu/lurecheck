@@ -121,6 +121,20 @@ function combinedSignal(timeoutMs, signal) {
   }
   return ac.signal;
 }
+function decodeChunks(chunks, total) {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+function isJsonWhitespace(ch) {
+  return ch === " " || ch === "	" || ch === "\n" || ch === "\r";
+}
 async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false) {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {
@@ -160,15 +174,145 @@ async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = 
     reader.releaseLock();
   }
   if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
-  if (chunks.length === 0) return "";
-  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  return decodeChunks(chunks, total);
+}
+async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = true) {
+  if (maxBytes <= 0 || !res.body) {
+    return readResponseBody(res, maxBytes, whole);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const chunks = [];
+  const decoded = [];
+  let total = 0;
+  let truncated = false;
+  let extracted = null;
+  let phase = "open-root";
+  let keyPos = 0;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      let slice = value;
+      const exceeded = total + value.byteLength > maxBytes;
+      if (exceeded) {
+        const remaining = maxBytes - total;
+        slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0);
+      }
+      if (slice.byteLength > 0) {
+        chunks.push(slice);
+        total += slice.byteLength;
+        if (phase !== "mismatch") {
+          const text = decoder.decode(slice, { stream: true });
+          let closeIdx = -1;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (phase === "in-object") {
+              if (inString) {
+                if (escaped) {
+                  escaped = false;
+                } else if (ch === "\\") {
+                  escaped = true;
+                } else if (ch === '"') {
+                  inString = false;
+                }
+                continue;
+              }
+              if (ch === '"') {
+                inString = true;
+              } else if (ch === "{") {
+                depth++;
+              } else if (ch === "}") {
+                depth--;
+                if (depth === 0) {
+                  closeIdx = i;
+                  break;
+                }
+              }
+              continue;
+            }
+            if (phase === "key") {
+              if (keyPos < key.length) {
+                if (ch === key[keyPos]) {
+                  keyPos++;
+                } else {
+                  phase = "mismatch";
+                  break;
+                }
+              } else if (ch === '"') {
+                phase = "colon";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+              continue;
+            }
+            if (isJsonWhitespace(ch)) continue;
+            if (phase === "open-root") {
+              if (ch === "{") {
+                phase = "open-key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-key") {
+              if (ch === '"') {
+                keyPos = 0;
+                phase = "key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "colon") {
+              if (ch === ":") {
+                phase = "open-value";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-value") {
+              if (ch === "{") {
+                depth = 1;
+                inString = false;
+                escaped = false;
+                phase = "in-object";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            }
+          }
+          if (closeIdx !== -1) {
+            decoded.push(text.slice(0, closeIdx + 1));
+            extracted = `${decoded.join("")}}`;
+            break;
+          }
+          if (phase === "mismatch") {
+            decoded.length = 0;
+          } else {
+            decoded.push(text);
+          }
+        }
+      }
+      if (exceeded) {
+        truncated = true;
+        break;
+      }
+    }
+  } finally {
+    if (extracted !== null || truncated) {
+      await reader.cancel().catch(() => {
+      });
+    }
+    reader.releaseLock();
+  }
+  if (extracted !== null) return extracted;
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  return decodeChunks(chunks, total);
 }
 var fetchTransport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
@@ -177,7 +321,7 @@ var fetchTransport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
+  const body = opts?.jsonPrefixKey && res.status === 200 ? await readJsonObjectPrefix(res, opts.jsonPrefixKey, opts.maxBodyBytes, opts.maxBodyBytes === void 0) : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
   return { status: res.status, headers: out, body };
 };
 function defaultCacheDir(env = process.env) {
@@ -400,12 +544,11 @@ var Http = class {
   async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
-      res = await this.transport(
-        url,
-        reqHeaders,
-        signal,
-        opts?.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : void 0
-      );
+      const transportOpts = opts?.maxBodyBytes !== void 0 || opts?.jsonPrefixKey !== void 0 ? {
+        ...opts.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : {},
+        ...opts.jsonPrefixKey !== void 0 ? { jsonPrefixKey: opts.jsonPrefixKey } : {}
+      } : void 0;
+      res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -422,6 +565,9 @@ var Http = class {
     if (staleEligible && cached && (opts?.staleIfError ? res.status !== 200 : isStaleFallbackStatus(res))) {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
+    }
+    if (res.status === 200 && opts?.transformBody) {
+      res = { ...res, body: opts.transformBody(res.body, res) };
     }
     const fetchedAt = Date.now();
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
@@ -3575,10 +3721,25 @@ function extractPypiRepo(info) {
   }
   return { repository: null };
 }
+function projectPypiBody(body) {
+  const data = JSON.parse(body);
+  const info = data?.info;
+  if (!info || typeof info !== "object") {
+    return "{}";
+  }
+  const projected = {};
+  if ("version" in info) projected.version = info.version;
+  if ("home_page" in info) projected.home_page = info.home_page;
+  if ("project_urls" in info) projected.project_urls = info.project_urls;
+  return JSON.stringify({ info: projected });
+}
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
+    jsonPrefixKey: "info",
+    transformBody: projectPypiBody
+  });
   if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
