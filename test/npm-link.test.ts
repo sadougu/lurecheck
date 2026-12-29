@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
+import { extractTargets } from "../src/parse-command.js";
+import { npmLinkFiles, runRules } from "../src/rules.js";
+import type { RepoData } from "../src/types.js";
+
+vi.mock("../src/parse-command.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/parse-command.js")>();
+  return { ...actual, extractTargets: vi.fn(actual.extractTargets) };
+});
 
 interface Claim {
   pkg: string;
@@ -514,5 +522,166 @@ describe("reading files of the claimed repository", () => {
     expect(mismatch).toBe(true);
     expect(result.verdict).toBe("review");
     expect(result.coverage.missing).toContain("npmLinkFiles");
+  });
+});
+
+function makeRepoData(overrides: Partial<RepoData> = {}): RepoData {
+  return {
+    ref: { owner: "acme", repo: "platform" },
+    meta: {
+      owner: "acme",
+      name: "platform",
+      fullName: "acme/platform",
+      description: "",
+      stars: 10_000,
+      forks: 1_000,
+      watchers: 200,
+      openIssues: 50,
+      defaultBranch: "main",
+      createdAt: "2018-01-01T00:00:00Z",
+      archived: false,
+      fork: false,
+      parent: null,
+      hasIssues: true,
+      topics: [],
+      ownerType: "Organization",
+    },
+    npm: {
+      name: "widget",
+      hasProvenance: false,
+      repository: { owner: "acme", repo: "platform" },
+      latest: "1.0.0",
+    },
+    readme: "# Acme\n",
+    tree: { files: [{ path: "package.json", size: 100 }], truncated: false },
+    missing: [],
+    rateLimited: false,
+    notFound: false,
+    ...overrides,
+  };
+}
+
+describe("README pre-filtering and npm mention caching", () => {
+  const extractTargetsMock = vi.mocked(extractTargets);
+
+  it.each([
+    ["npm", "npm install widget"],
+    ["npx", "npx -y widget"],
+    ["pnpm", "pnpm add widget"],
+    ["pnpx", "pnpx widget"],
+    ["yarn", "yarn add widget"],
+    ["bun", "bun add widget"],
+    ["bunx", "bunx widget"],
+    ["degit", "degit widget"],
+    ["giget", "giget widget"],
+    ["claude", "claude plugin marketplace add widget"],
+    ["codex", "codex plugin marketplace add widget"],
+    ["gemini", "gemini plugin marketplace add widget"],
+    ["deno run npm:<pkg>", "deno run npm:widget"],
+    ["sh wrapper", 'sh -c "npm install widget"'],
+    ["env wrapper", "env NODE_ENV=production npx -y widget"],
+    ["sudo wrapper", "sudo npm i -g widget"],
+    ["npm badge URL", "![v](https://img.shields.io/npm/v/widget.svg)"],
+    ["npmjs package URL", "[widget](https://www.npmjs.com/package/widget)"],
+  ])("recognizes README install or link via %s", async (_, readme) => {
+    const { mismatch, reads } = await check({
+      pkg: "widget",
+      repo: "acme/widget",
+      readme,
+      files: { "package.json": manifest("@acme/widget") },
+    });
+    expect(mismatch).toBe(false);
+    expect(reads).toEqual([]);
+  });
+
+  it("skips extractTargets on prose-only lines mentioning the package name", () => {
+    extractTargetsMock.mockClear();
+    const data = makeRepoData({
+      meta: { ...makeRepoData().meta!, name: "widget", fullName: "acme/widget" },
+      readme: "# Widget\n\nThis widget works everywhere.\nConfigure widget before running.\n",
+      npmLinkFiles: [{ path: "package.json", text: manifest("@acme/widget") }],
+    });
+    expect(npmLinkFiles(data)).toEqual(["package.json"]);
+    const evidence = runRules(data);
+    expect(evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(true);
+    expect(extractTargetsMock).not.toHaveBeenCalled();
+  });
+
+  it("short-circuits matchesTree when matchesName or matchesReadme is already true", () => {
+    const countTreeAccess = (data: RepoData) => {
+      let accesses = 0;
+      const tree = {
+        get files() {
+          accesses += 1;
+          return [{ path: "packages/widget/package.json", size: 100 }];
+        },
+        truncated: false,
+      };
+      data.tree = tree;
+      expect(npmLinkFiles(data)).toEqual([]);
+      return accesses;
+    };
+
+    const byName = makeRepoData({
+      meta: { ...makeRepoData().meta!, name: "widget", fullName: "acme/widget" },
+      readme: "npm install widget",
+    });
+    expect(countTreeAccess(byName)).toBe(0);
+
+    const byReadme = makeRepoData({
+      readme: "npm install widget",
+    });
+    expect(countTreeAccess(byReadme)).toBe(0);
+  });
+
+  it("evaluates readmeOrPathsNameNpm only once across npmLinkFiles and runRules for the same RepoData", () => {
+    extractTargetsMock.mockClear();
+    const data = makeRepoData({
+      readme: "npm install widget",
+    });
+    expect(npmLinkFiles(data)).toEqual([]);
+    const evidence = runRules(data);
+    expect(evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(false);
+    expect(extractTargetsMock).toHaveBeenCalledTimes(1);
+
+    const files = [{ path: "packages/widget/package.json", size: 100 }];
+    const someSpy = vi.spyOn(files, "some");
+    const treeData = makeRepoData({
+      readme: "# Acme\n",
+      tree: { files, truncated: false },
+    });
+    expect(npmLinkFiles(treeData)).toEqual(["packages/widget/package.json"]);
+    runRules(treeData);
+    expect(someSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the cached mention when RepoData fields are mutated", () => {
+    const data = makeRepoData({
+      readme: "# Acme\n",
+      tree: { files: [{ path: "package.json", size: 100 }], truncated: false },
+    });
+    expect(npmLinkFiles(data)).toEqual(["package.json"]);
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(true);
+
+    // Mutate readme -> becomes "named"
+    data.readme = "npm install widget";
+    expect(npmLinkFiles(data)).toEqual([]);
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(false);
+
+    // Mutate npm -> no longer mentioned in readme ("none")
+    data.npm = { ...data.npm!, name: "other-pkg" };
+    expect(npmLinkFiles(data)).toEqual(["package.json"]);
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(true);
+
+    // Mutate meta -> repo name matches ("word", and without a conflicting package.json it clears)
+    data.meta = { ...data.meta!, name: "other-pkg", fullName: "acme/other-pkg" };
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(false);
+
+    // Mutate meta back to "platform" ("none") and mutate tree to add packages/other-pkg/package.json ("word")
+    data.meta = { ...data.meta!, name: "platform", fullName: "acme/platform" };
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(true);
+    data.tree = { files: [{ path: "packages/other-pkg/package.json", size: 100 }], truncated: false };
+    expect(npmLinkFiles(data)).toEqual(["packages/other-pkg/package.json"]);
+    expect(runRules(data).some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(false);
   });
 });

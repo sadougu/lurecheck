@@ -592,6 +592,9 @@ function splitNpmName(name: string): { pkg: string; scope: string | null; unscop
   return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
 }
 
+/** CLI verbs in `src/parse-command.ts` that can emit `kind: "npm"` targets (`deno ... npm:<pkg>` also matches `npm`). */
+const NPM_INSTALL_VERB = /\b(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|degit|giget|claude|codex|gemini)\b/i;
+
 /** Whether the README links to the package, or to some package of the scope `@owner/`, on npm or installs it from there. */
 function readmeInstallsNpm(readme: string, wanted: string): boolean {
   const isScope = wanted.endsWith("/");
@@ -602,6 +605,7 @@ function readmeInstallsNpm(readme: string, wanted: string): boolean {
   return readme.split("\n").some((line) => {
     if (!line.toLowerCase().includes(wanted)) return false;
     if (link.test(line)) return true;
+    if (!NPM_INSTALL_VERB.test(line)) return false;
     const command = line.replace(/^\s*[$>]\s+/, "");
     return extractTargets(command, { skipCommon: false }).some((t) => {
       const name = t.kind === "npm" ? t.name.toLowerCase() : "";
@@ -626,6 +630,18 @@ function readmeImports(readme: string, name: string): boolean {
   return new RegExp(example, "i").test(readme);
 }
 
+type NpmMention = "named" | "word" | "none";
+
+interface NpmMentionCacheEntry {
+  npm: NpmInfo;
+  meta: RepoMeta;
+  readme: string;
+  tree: TreeInfo;
+  mention: NpmMention;
+}
+
+const npmMentionCache = new WeakMap<RepoData, NpmMentionCacheEntry>();
+
 /**
  * What the README and the file paths of the claimed repository say about the npm package:
  * - `named`: they point to this package.
@@ -633,7 +649,7 @@ function readmeImports(readme: string, name: string): boolean {
  *   just as true if the repository publishes `@x/foo` and somebody else took `foo`.
  * - `none`: they do not mention it.
  */
-function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): "named" | "word" | "none" {
+function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): NpmMention {
   const { pkg, scope, unscoped } = splitNpmName(npm.name);
   const owner = meta.owner.toLowerCase();
   const repoName = meta.name.toLowerCase();
@@ -648,7 +664,7 @@ function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree
   const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
 
   const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
-  const matchesTree =
+  const matchesTree = () =>
     allowRepoOrTreeMatch &&
     unscoped.length >= 2 &&
     !GENERIC_TREE_NAMES.has(unscoped) &&
@@ -659,11 +675,27 @@ function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && parts[1] === unscoped;
       return false;
     });
-  if (matchesName || matchesReadme || matchesTree) {
+  if (matchesName || matchesReadme || matchesTree()) {
     const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
     return named ? "named" : "word";
   }
   return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
+}
+
+function cachedReadmeOrPathsNameNpm(
+  data: RepoData,
+  npm: NpmInfo,
+  meta: RepoMeta,
+  readme: string,
+  tree: TreeInfo,
+): NpmMention {
+  const cached = npmMentionCache.get(data);
+  if (cached && cached.npm === npm && cached.meta === meta && cached.readme === readme && cached.tree === tree) {
+    return cached.mention;
+  }
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  npmMentionCache.set(data, { npm, meta, readme, tree, mention });
+  return mention;
 }
 
 const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
@@ -678,7 +710,7 @@ const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? []
 export function npmLinkFiles(data: RepoData): string[] {
   const { npm, meta, readme, tree } = data;
   if (!npm || npm.hasProvenance || !meta || readme === undefined || !tree) return [];
-  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  const mention = cachedReadmeOrPathsNameNpm(data, npm, meta, readme, tree);
   if (mention === "named") return [];
 
   const { scope, unscoped } = splitNpmName(npm.name);
@@ -766,7 +798,7 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
   if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
-  const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
+  const mention = cachedReadmeOrPathsNameNpm(ctx.data, npm, ctx.meta, ctx.data.readme, ctx.data.tree);
   if (mention === "named") return null;
   const owner = ctx.meta.owner.toLowerCase();
   const files = ctx.data.npmLinkFiles ?? [];

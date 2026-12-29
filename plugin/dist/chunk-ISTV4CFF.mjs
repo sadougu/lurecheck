@@ -3560,6 +3560,7 @@ function splitNpmName(name) {
   const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : null;
   return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
 }
+var NPM_INSTALL_VERB = /\b(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|degit|giget|claude|codex|gemini)\b/i;
 function readmeInstallsNpm(readme, wanted) {
   const isScope = wanted.endsWith("/");
   const end = isScope ? "" : "(?![a-z0-9_-]|\\.(?!svg|png)[a-z0-9_-])";
@@ -3567,6 +3568,7 @@ function readmeInstallsNpm(readme, wanted) {
   return readme.split("\n").some((line) => {
     if (!line.toLowerCase().includes(wanted)) return false;
     if (link.test(line)) return true;
+    if (!NPM_INSTALL_VERB.test(line)) return false;
     const command = line.replace(/^\s*[$>]\s+/, "");
     return extractTargets(command, { skipCommon: false }).some((t) => {
       const name = t.kind === "npm" ? t.name.toLowerCase() : "";
@@ -3582,6 +3584,7 @@ function readmeImports(readme, name) {
   const example = `(\\brequire\\(\\s*|\\bfrom\\s+|\\bimport\\s+)["']${quoted}["'/]|"${quoted}"\\s*:\\s*"[\\^~]?[\\dx*]`;
   return new RegExp(example, "i").test(readme);
 }
+var npmMentionCache = /* @__PURE__ */ new WeakMap();
 function readmeOrPathsNameNpm(npm, meta, readme, tree) {
   const { pkg, scope, unscoped } = splitNpmName(npm.name);
   const owner = meta.owner.toLowerCase();
@@ -3592,24 +3595,33 @@ function readmeOrPathsNameNpm(npm, meta, readme, tree) {
   const readmeIndicatesScopedOnly = scope === null && !matchesReadme && (readmeHasScopedVariant(readmeL, unscoped) || readmeHasToken(readmeL, `@${owner}/${repoName}`));
   const allowRepoOrTreeMatch = scopeMatchesOwner && !readmeIndicatesScopedOnly;
   const matchesName = allowRepoOrTreeMatch && repoName === unscoped;
-  const matchesTree = allowRepoOrTreeMatch && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && tree.files.some((f) => {
+  const matchesTree = () => allowRepoOrTreeMatch && unscoped.length >= 2 && !GENERIC_TREE_NAMES.has(unscoped) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     if (parts[parts.length - 1] !== "package.json") return false;
     if (parts.length === 2) return parts[0] === unscoped;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && parts[1] === unscoped;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) {
+  if (matchesName || matchesReadme || matchesTree()) {
     const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
     return named ? "named" : "word";
   }
   return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
 }
+function cachedReadmeOrPathsNameNpm(data, npm, meta, readme, tree) {
+  const cached = npmMentionCache.get(data);
+  if (cached && cached.npm === npm && cached.meta === meta && cached.readme === readme && cached.tree === tree) {
+    return cached.mention;
+  }
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  npmMentionCache.set(data, { npm, meta, readme, tree, mention });
+  return mention;
+}
 var wordsOf = (value) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 function npmLinkFiles(data) {
   const { npm, meta, readme, tree } = data;
   if (!npm || npm.hasProvenance || !meta || readme === void 0 || !tree) return [];
-  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  const mention = cachedReadmeOrPathsNameNpm(data, npm, meta, readme, tree);
   if (mention === "named") return [];
   const { scope, unscoped } = splitNpmName(npm.name);
   const nameWords = /* @__PURE__ */ new Set([...wordsOf(scope ?? ""), ...wordsOf(unscoped)]);
@@ -3677,7 +3689,7 @@ var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
   if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
-  const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
+  const mention = cachedReadmeOrPathsNameNpm(ctx.data, npm, ctx.meta, ctx.data.readme, ctx.data.tree);
   if (mention === "named") return null;
   const owner = ctx.meta.owner.toLowerCase();
   const files = ctx.data.npmLinkFiles ?? [];
