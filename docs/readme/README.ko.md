@@ -129,7 +129,7 @@ npx lurecheck scan
 
 특정 `high` 대상만 통과시키려면 `LURECHECK_ALLOW=owner/repo`를 설정하세요. 차단 대신 확인을 받으려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code와 Cursor). 두 설정 모두 `known-malicious` 대상은 통과시키지 않습니다.
 
-명령 하나가 네 개 이상을 설치하면 처음 세 개를 확인한 뒤 여러분에게 확인을 요청합니다(Codex에서는 거부). lurecheck 자체에 오류가 나거나 15초를 넘기면 명령은 그대로 실행됩니다. 검사가 실패해도 작업을 막지 않습니다.
+명령 하나가 네 개 이상을 설치하면 처음 세 개를 확인한 뒤 여러분에게 확인을 요청합니다(Codex에서는 거부). lurecheck 자체에 오류가 나거나 15초를 넘기면 명령은 그대로 실행됩니다. 검사가 실패해도 작업을 막지 않습니다. 시간이 다 되기 전에 찾은 문제는 그대로 적용됩니다.
 
 ### 검사하는 명령
 
@@ -257,7 +257,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    훅 검사 대상 미리보기(기본 --hook, --all로 전체 표시)
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
-lurecheck update-ioc                          알려진 악성 저장소 목록 갱신
+lurecheck update-ioc [--lang en|zh]           알려진 악성 저장소 목록 갱신
 ```
 
 **대상:** `owner/repo`, 모든 GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, npmjs.com이나 pypi.org의 패키지 페이지, 또는 npm 패키지 이름.
