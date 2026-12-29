@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-MOWDILHU.mjs";
 import {
   Checker,
   VERDICT_RANK,

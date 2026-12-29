@@ -122,6 +122,101 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
       return lang === "zh" ? "\u56E0\u7F51\u7EDC\u9519\u8BEF\u65E0\u6CD5\u8FDE\u63A5\u8FDC\u7A0B\u670D\u52A1\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u8BBE\u7F6E\u540E\u91CD\u8BD5\u3002" : "Could not reach the remote service due to a network error. Check your internet connection or proxy settings and retry.";
   }
 }
+function isStaleResult(r) {
+  return Boolean(r.stale || r.coverage.stale);
+}
+function isTokenInvalidResult(r) {
+  return Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
+}
+function isUnauthenticatedPrivateRepo404(r) {
+  return r.verdict === "not-found" && Boolean(r.unauthenticated) && !r.npmPackage && !r.pypiPackage;
+}
+function resolveFailureReason(r) {
+  return r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : void 0);
+}
+function resolveResetAt(r) {
+  const raw = r.resetAt ?? r.coverage.resetAt;
+  return raw ? sanitizeInlineText(raw, 80) : void 0;
+}
+function pickEarliestTimestamp(timestamps) {
+  let bestRaw;
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (const raw of timestamps) {
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) {
+      if (ms < bestMs) {
+        bestMs = ms;
+        bestRaw = raw;
+      }
+    } else if (!bestRaw) {
+      bestRaw = raw;
+    }
+  }
+  return bestRaw ? sanitizeInlineText(bestRaw, 80) : void 0;
+}
+function trustIgnoredNote(lang) {
+  return lang === "zh" ? "\u8BF4\u660E\uFF1A\u8BE5\u5305\u58F0\u79F0\u7684\u4ED3\u5E93\u672A\u7ECF\u9A8C\u8BC1\uFF0C\u6240\u4EE5\u4EE5\u4E0A\u4FE1\u4EFB\u4FE1\u53F7\u4E0D\u8BA1\u5165\u8BC4\u5206\u3002" : "Note: these trust signals do not count, because the package's link to this repository is unverified.";
+}
+function formatMissingCollectors(missing, lang) {
+  if (missing.length === 0) return null;
+  const missingNames = missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
+  return lang === "zh" ? `\u7F3A\u5C11\uFF1A${missingNames.join("\u3001")}` : `missing: ${missingNames.join(", ")}`;
+}
+function staleCacheWarning(lang, staleFetchedAt) {
+  const ts = staleFetchedAt ? sanitizeInlineText(staleFetchedAt, 80) : void 0;
+  if (ts) {
+    return lang === "zh" ? `\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF08\u6293\u53D6\u4E8E ${ts}\uFF09\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002` : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.`;
+  }
+  return lang === "zh" ? "\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002" : "Served from stale cache because a live request failed; results may be outdated.";
+}
+function missingIocWarning(lang) {
+  return lang === "zh" ? "\u672A\u80FD\u52A0\u8F7D\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\uFF1B\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u5237\u65B0\u3002" : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it.";
+}
+function staleIocWarning(lang, iocStaleFetchedAt) {
+  const ts = iocStaleFetchedAt ? sanitizeInlineText(iocStaleFetchedAt, 80) : void 0;
+  if (ts) {
+    return lang === "zh" ? `\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF08\u7F13\u5B58\u4E8E ${ts}\uFF09\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C \`lurecheck update-ioc\` \u66F4\u65B0\u3002` : `Known-malicious IOC list is stale (cached ${ts}) because refresh failed; run \`lurecheck update-ioc\` when online.`;
+  }
+  return lang === "zh" ? "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u66F4\u65B0\u3002" : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
+}
+function tokenInvalidWarning(lang) {
+  return lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.";
+}
+function privateRepoHint(lang) {
+  return lang === "zh" ? "\u672A\u8BA4\u8BC1\u65F6\uFF0CGitHub \u5BF9\u79C1\u6709\u4ED3\u5E93\u4E5F\u4F1A\u8FD4\u56DE 404\u3002\u5982\u679C\u8FD9\u662F\u79C1\u6709\u4ED3\u5E93\uFF0C\u8BF7\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "GitHub also returns 404 for private repositories when unauthenticated. If this is a private repo, set GITHUB_TOKEN or run `gh auth login`.";
+}
+function provenanceDisclaimer(lang) {
+  return lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EE3\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.";
+}
+function formatScanEntryDiagnostics(r, lang) {
+  if (r.verdict !== "incomplete" && r.verdict !== "error" && r.verdict !== "not-found") return [];
+  const diagnostics = [];
+  const error = localizeCheckError(r, lang);
+  if (error) {
+    diagnostics.push(sanitizeInlineText(error, 300));
+  }
+  if (r.verdict === "incomplete" || r.verdict === "error") {
+    if (!error) {
+      const reason = resolveFailureReason(r);
+      if (reason) {
+        const hint = failureHint(reason, lang, resolveResetAt(r), false);
+        if (hint) diagnostics.push(hint);
+      }
+    }
+    if (r.verdict === "incomplete") {
+      const missingSummary = formatMissingCollectors(r.coverage.missing, lang);
+      if (missingSummary) diagnostics.push(missingSummary);
+      if (diagnostics.length === 0 && isStaleResult(r)) {
+        diagnostics.push(staleCacheWarning(lang, r.coverage.staleFetchedAt));
+      }
+    }
+  }
+  if (isUnauthenticatedPrivateRepo404(r)) {
+    diagnostics.push(privateRepoHint(lang));
+  }
+  return diagnostics;
+}
 function formatResult(r, lang, color = false) {
   const paint = painter(color);
   const lines = [];
@@ -148,14 +243,12 @@ function formatResult(r, lang, color = false) {
     if (r.evidence.length) lines.push("");
     for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
     if (trustIgnored) {
-      const note = lang === "zh" ? "  \u8BF4\u660E\uFF1A\u8BE5\u5305\u58F0\u79F0\u7684\u4ED3\u5E93\u672A\u7ECF\u9A8C\u8BC1\uFF0C\u6240\u4EE5\u4EE5\u4E0A\u4FE1\u4EFB\u4FE1\u53F7\u4E0D\u8BA1\u5165\u8BC4\u5206\u3002" : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
-      lines.push(paint("dim", note));
+      lines.push(paint("dim", `  ${trustIgnoredNote(lang)}`));
     }
   }
   if (r.evidence.length || r.trust.length) lines.push("");
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const missingNames = r.coverage.missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
-    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : lang === "zh" ? `\u7F3A\u5C11\uFF1A${missingNames.join("\u3001")}` : `missing: ${missingNames.join(", ")}`;
+    const cov = r.coverage.complete ? lang === "zh" ? "\u6570\u636E\u5B8C\u6574" : "complete" : formatMissingCollectors(r.coverage.missing, lang) ?? (lang === "zh" ? "\u7F3A\u5C11\uFF1A" : "missing: ");
     lines.push(
       paint(
         "dim",
@@ -163,57 +256,30 @@ function formatResult(r, lang, color = false) {
       )
     );
   }
-  const isStale = Boolean(r.stale || r.coverage.stale);
-  if (isStale) {
-    const ts = r.coverage.staleFetchedAt ? sanitizeInlineText(r.coverage.staleFetchedAt, 80) : void 0;
-    const staleMsg = ts ? lang === "zh" ? `\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF08\u6293\u53D6\u4E8E ${ts}\uFF09\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002` : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.` : lang === "zh" ? "\u5B9E\u65F6\u8BF7\u6C42\u5931\u8D25\uFF0C\u672C\u6B21\u7ED3\u679C\u6765\u81EA\u8FC7\u671F\u7F13\u5B58\uFF0C\u4FE1\u53F7\u53EF\u80FD\u5DF2\u8FC7\u671F\u3002" : "Served from stale cache because a live request failed; results may be outdated.";
-    lines.push(paint("yellow", staleMsg));
+  if (isStaleResult(r)) {
+    lines.push(paint("yellow", staleCacheWarning(lang, r.coverage.staleFetchedAt)));
   }
   if (r.verdict !== "error") {
     if (r.coverage.missing.includes("ioc")) {
-      lines.push(
-        paint(
-          "yellow",
-          lang === "zh" ? "\u672A\u80FD\u52A0\u8F7D\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\uFF1B\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u5237\u65B0\u3002" : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it."
-        )
-      );
+      lines.push(paint("yellow", missingIocWarning(lang)));
     } else if (r.coverage.iocStale) {
-      const iocTs = r.coverage.iocStaleFetchedAt;
-      const iocStaleMsg = iocTs ? lang === "zh" ? `\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF08\u7F13\u5B58\u4E8E ${iocTs}\uFF09\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C \`lurecheck update-ioc\` \u66F4\u65B0\u3002` : `Known-malicious IOC list is stale (cached ${iocTs}) because refresh failed; run \`lurecheck update-ioc\` when online.` : lang === "zh" ? "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\uFF08IOC\uFF09\u5217\u8868\u5DF2\u8FC7\u671F\uFF0C\u5237\u65B0\u5931\u8D25\u540E\u4F7F\u7528\u4E86\u672C\u5730\u7F13\u5B58\uFF1B\u8054\u7F51\u540E\u8BF7\u8FD0\u884C `lurecheck update-ioc` \u66F4\u65B0\u3002" : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
-      lines.push(paint("yellow", iocStaleMsg));
+      lines.push(paint("yellow", staleIocWarning(lang, r.coverage.iocStaleFetchedAt)));
     }
   }
-  const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
+  const isTokenInvalid = isTokenInvalidResult(r);
   if (isTokenInvalid) {
-    lines.push(
-      paint(
-        "yellow",
-        lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
-      )
-    );
+    lines.push(paint("yellow", tokenInvalidWarning(lang)));
   }
-  const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : void 0);
-  const rawResetAt = r.resetAt ?? r.coverage.resetAt;
-  const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
+  const reason = resolveFailureReason(r);
   if (reason) {
-    const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
+    const hint = failureHint(reason, lang, resolveResetAt(r), isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));
   }
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
-    lines.push(
-      paint(
-        "yellow",
-        lang === "zh" ? "\u672A\u8BA4\u8BC1\u65F6\uFF0CGitHub \u5BF9\u79C1\u6709\u4ED3\u5E93\u4E5F\u4F1A\u8FD4\u56DE 404\u3002\u5982\u679C\u8FD9\u662F\u79C1\u6709\u4ED3\u5E93\uFF0C\u8BF7\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "GitHub also returns 404 for private repositories when unauthenticated. If this is a private repo, set GITHUB_TOKEN or run `gh auth login`."
-      )
-    );
+  if (isUnauthenticatedPrivateRepo404(r)) {
+    lines.push(paint("yellow", privateRepoHint(lang)));
   }
   if (r.verdict === "no-lure-signals") {
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EE3\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox."
-      )
-    );
+    lines.push(paint("dim", provenanceDisclaimer(lang)));
   }
   return lines.join("\n");
 }
@@ -260,7 +326,7 @@ function formatScanReport(report, lang, color = false) {
     lines.push(
       paint(
         "dim",
-        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repositories or npm packages were found in the scanned configs."
+        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repositories, npm packages, or PyPI packages were found in the scanned configs."
       )
     );
     return lines.join("\n");
@@ -283,9 +349,33 @@ function formatScanReport(report, lang, color = false) {
         const mark = e.severity === "critical" ? paint("red", "\u2716") : paint("yellow", "!");
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
-      if (r.verdict === "incomplete" || r.verdict === "error") {
-        const error = localizeCheckError(r, lang);
-        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
+      const remainingRisk = r.evidence.length - 3;
+      if (remainingRisk > 0) {
+        lines.push(
+          paint(
+            "dim",
+            lang === "zh" ? `      \u2026\u2026\u53E6\u6709 ${remainingRisk} \u6761\u98CE\u9669\u4FE1\u53F7` : `      ... and ${remainingRisk} more risk signal${remainingRisk === 1 ? "" : "s"}`
+          )
+        );
+      }
+      const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
+      const trustIgnored = breakdown.trustIgnoredReason !== void 0;
+      if (r.trust.length > 0 && (r.evidence.length > 0 || trustIgnored)) {
+        for (const e of r.trust) {
+          const title = sanitizeInlineText(e.title[lang], 240);
+          if (trustIgnored) {
+            const weightTag = paint("dim", formatWeightTag(e, lang, true));
+            lines.push(`      ${paint("dim", "\u2013")} ${paint("dim", title)}  ${weightTag}`);
+          } else {
+            lines.push(`      ${paint("green", "\u2713")} ${title}`);
+          }
+        }
+        if (trustIgnored) {
+          lines.push(paint("dim", `      ${trustIgnoredNote(lang)}`));
+        }
+      }
+      for (const diag of formatScanEntryDiagnostics(r, lang)) {
+        lines.push(paint("dim", `      ${diag}`));
       }
     }
     for (const sk of src.skipped) {
@@ -293,10 +383,17 @@ function formatScanReport(report, lang, color = false) {
       lines.push(paint("dim", `  \xB7 ${sanitizeInlineText(sk.name)} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
     }
   }
-  const rateLimitedEntry = report.results.find(
+  const rateLimitedEntries = report.results.filter(
     (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit"
   );
-  const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
+  const tokenInvalid = report.results.some((e) => isTokenInvalidResult(e.result));
+  const staleEntries = report.results.filter((e) => isStaleResult(e.result));
+  const nonErrorResults = report.results.filter((e) => e.result.verdict !== "error");
+  const missingIoc = nonErrorResults.some((e) => e.result.coverage.missing.includes("ioc"));
+  const staleIocEntries = nonErrorResults.filter(
+    (e) => !e.result.coverage.missing.includes("ioc") && e.result.coverage.iocStale
+  );
+  const hasUnauthPrivateRepo404 = report.results.some((e) => isUnauthenticatedPrivateRepo404(e.result));
   const warnings = [];
   if (report.truncated && report.uncheckedTargets.length > 0) {
     const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
@@ -305,15 +402,28 @@ function formatScanReport(report, lang, color = false) {
     );
   }
   if (tokenInvalid) {
-    warnings.push(
-      lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
-    );
+    warnings.push(tokenInvalidWarning(lang));
   }
-  if (rateLimitedEntry) {
-    const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
-    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
-    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+  if (rateLimitedEntries.length > 0) {
+    const earliestResetAt = pickEarliestTimestamp(
+      rateLimitedEntries.map((e) => e.result.resetAt ?? e.result.coverage.resetAt)
+    );
+    const hint = failureHint("rate-limit", lang, earliestResetAt, tokenInvalid);
     if (hint) warnings.push(hint);
+  }
+  if (staleEntries.length > 0) {
+    const oldestStaleAt = pickEarliestTimestamp(staleEntries.map((e) => e.result.coverage.staleFetchedAt));
+    warnings.push(staleCacheWarning(lang, oldestStaleAt));
+  }
+  if (missingIoc) {
+    warnings.push(missingIocWarning(lang));
+  }
+  if (staleIocEntries.length > 0) {
+    const oldestIocStaleAt = pickEarliestTimestamp(staleIocEntries.map((e) => e.result.coverage.iocStaleFetchedAt));
+    warnings.push(staleIocWarning(lang, oldestIocStaleAt));
+  }
+  if (hasUnauthPrivateRepo404) {
+    warnings.push(privateRepoHint(lang));
   }
   if (warnings.length > 0) {
     lines.push("");
@@ -321,12 +431,7 @@ function formatScanReport(report, lang, color = false) {
   }
   if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
     lines.push("");
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EE3\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox."
-      )
-    );
+    lines.push(paint("dim", provenanceDisclaimer(lang)));
   }
   return lines.join("\n");
 }
