@@ -23,7 +23,7 @@ import { isTopLevelTargetShortcut } from "./target.js";
 import type { CheckResult, Lang, ScanReport, ScanScope } from "./types.js";
 import { levenshtein, mapLimited } from "./util.js";
 
-const VERSION = "0.1.8";
+const VERSION = "0.1.9";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
 type MinPackageAgeError = { kind: "missing" } | { kind: "invalid"; value: string };
