@@ -794,4 +794,46 @@ args = [
     expect(report.summary.truncated).toBe(true);
     expect(report.summary.uncheckedTargets).toBe(1);
   });
+
+  it("validates caller-supplied cwd and reports the scanned project directory on empty project/all scans", async () => {
+    const emptyProj = makeTempDir("lurecheck-empty-proj-");
+    const emptyHome = makeTempDir("lurecheck-empty-home-");
+    const notADir = writeNested(emptyProj, "plain.txt", "hello");
+    const { checker } = stubChecker();
+
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: join(emptyProj, "missing") })).rejects.toThrow(
+      ScanPathError,
+    );
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: notADir })).rejects.toThrow(ScanPathError);
+    await expect(scanLocalConfigs(checker, { scope: "project", cwd: "   " })).rejects.toThrow(ScanPathError);
+
+    const projectReport = await scanLocalConfigs(checker, { scope: "project", cwd: emptyProj, homeDir: emptyHome });
+    expect(projectReport.cwd).toBe(emptyProj);
+    expect(formatScanReport(projectReport, "en", false)).toContain(
+      `No local MCP config files or skill directories found (project directory: ${emptyProj}).`,
+    );
+    expect(formatScanReport(projectReport, "zh", false)).toContain(
+      `未发现本地 MCP 配置文件或技能目录（已扫描项目目录：${emptyProj}）。`,
+    );
+
+    const allReport = await scanLocalConfigs(checker, {
+      scope: "all",
+      cwd: emptyProj,
+      homeDir: emptyHome,
+      env: { XDG_CONFIG_HOME: emptyHome, CODEX_HOME: join(emptyHome, ".codex") },
+    });
+    expect(allReport.cwd).toBe(emptyProj);
+    expect(formatScanReport(allReport, "en", false)).toContain(`project directory: ${emptyProj}`);
+
+    const userReport = await scanLocalConfigs(checker, {
+      scope: "user",
+      cwd: emptyProj,
+      homeDir: emptyHome,
+      env: { XDG_CONFIG_HOME: emptyHome, CODEX_HOME: join(emptyHome, ".codex") },
+    });
+    expect(userReport.cwd).toBeUndefined();
+    expect(formatScanReport(userReport, "en", false)).toBe(
+      "lurecheck scan · user\nNo local MCP config files or skill directories found.",
+    );
+  });
 });

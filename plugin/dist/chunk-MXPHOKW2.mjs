@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-SX6ZUUD6.mjs";
+} from "./chunk-K72A2N3W.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -766,9 +766,28 @@ function parseDiscoveredSource(source) {
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
+function resolveValidatedCwd(rawCwd) {
+  if (!rawCwd.trim()) {
+    throw new ScanPathError("Project directory (cwd) must not be empty.");
+  }
+  const full = resolve(rawCwd);
+  let st;
+  try {
+    st = statSync(full);
+  } catch {
+    throw new ScanPathError(`Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`);
+  }
+  if (!st.isDirectory()) {
+    throw new ScanPathError(`Project directory (cwd) is not a directory: ${rawCwd}`);
+  }
+  return full;
+}
 async function scanLocalConfigs(checker, opts = {}) {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
+  const scope = opts.scope ?? "all";
+  const validatedCwd = opts.cwd !== void 0 ? resolveValidatedCwd(opts.cwd) : void 0;
+  const effectiveCwd = validatedCwd ?? process.cwd();
+  const sources = explicit ? resolveExplicitSources(opts.paths, validatedCwd) : discoverLocalSources({ ...opts, scope, cwd: effectiveCwd });
   const itemsBySource = /* @__PURE__ */ new Map();
   const uniqueTargets = /* @__PURE__ */ new Map();
   const rawUnchecked = [];
@@ -858,8 +877,9 @@ async function scanLocalConfigs(checker, opts = {}) {
     });
   }
   return {
-    scope: explicit ? "explicit" : opts.scope ?? "all",
+    scope: explicit ? "explicit" : scope,
     scannedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
+    ...!explicit && (scope === "project" || scope === "all") ? { cwd: effectiveCwd } : {},
     summary: {
       sources: sourceReports.length,
       unreadable: unreadable.length,
@@ -1095,11 +1115,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-NPJT6R7C.mjs");
+      const { runHook } = await import("./hook-MXY4D6KP.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-S4SEOOBM.mjs");
+      const { runMcpServer } = await import("./mcp-V3HFIBZN.mjs");
       await runMcpServer();
       return -1;
     }

@@ -124,7 +124,7 @@ export function resultSubject(r: CheckResult): string {
   return repo ?? sanitizeInlineText(r.target);
 }
 
-function failureHint(
+export function failureHint(
   reason: FailureReason,
   lang: Lang,
   resetAt?: string,
@@ -420,12 +420,16 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
 
   if (report.sources.length === 0) {
     if (report.unreadable.length > 0) return lines.join("\n");
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh" ? "未发现本地 MCP 配置文件或技能目录。" : "No local MCP config files or skill directories found.",
-      ),
-    );
+    const includesProject = report.scope === "project" || report.scope === "all";
+    const scannedCwd = includesProject && report.cwd ? sanitizeInlineText(report.cwd, Infinity) : undefined;
+    const emptyMsg = scannedCwd
+      ? lang === "zh"
+        ? `未发现本地 MCP 配置文件或技能目录（已扫描项目目录：${scannedCwd}）。`
+        : `No local MCP config files or skill directories found (project directory: ${scannedCwd}).`
+      : lang === "zh"
+        ? "未发现本地 MCP 配置文件或技能目录。"
+        : "No local MCP config files or skill directories found.";
+    lines.push(paint("dim", emptyMsg));
     return lines.join("\n");
   }
 

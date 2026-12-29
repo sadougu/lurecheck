@@ -698,13 +698,35 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
 
 // ---- Orchestration ---------------------------------------------------------
 
+function resolveValidatedCwd(rawCwd: string): string {
+  if (!rawCwd.trim()) {
+    throw new ScanPathError("Project directory (cwd) must not be empty.");
+  }
+  const full = resolve(rawCwd);
+  let st: Stats;
+  try {
+    st = statSync(full);
+  } catch {
+    throw new ScanPathError(`Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`);
+  }
+  if (!st.isDirectory()) {
+    throw new ScanPathError(`Project directory (cwd) is not a directory: ${rawCwd}`);
+  }
+  return full;
+}
+
 /**
  * Discovers (or resolves explicit) local MCP configs and skill directories,
  * deduplicates extracted GitHub/npm targets, and audits them concurrently using `checker`.
  */
 export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit ? resolveExplicitSources(opts.paths!, opts.cwd) : discoverLocalSources(opts);
+  const scope: ScanScope = opts.scope ?? "all";
+  const validatedCwd = opts.cwd !== undefined ? resolveValidatedCwd(opts.cwd) : undefined;
+  const effectiveCwd = validatedCwd ?? process.cwd();
+  const sources = explicit
+    ? resolveExplicitSources(opts.paths!, validatedCwd)
+    : discoverLocalSources({ ...opts, scope, cwd: effectiveCwd });
 
   const itemsBySource = new Map<string, { source: DiscoveredSource; items: ExtractedItem[] }>();
   const uniqueTargets = new Map<string, Target>();
@@ -803,8 +825,9 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
   }
 
   return {
-    scope: explicit ? "explicit" : (opts.scope ?? "all"),
+    scope: explicit ? "explicit" : scope,
     scannedAt: (opts.now ? opts.now() : new Date()).toISOString(),
+    ...(!explicit && (scope === "project" || scope === "all") ? { cwd: effectiveCwd } : {}),
     summary: {
       sources: sourceReports.length,
       unreadable: unreadable.length,
