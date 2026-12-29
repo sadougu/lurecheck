@@ -318,11 +318,8 @@ const RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
 
 function isKnownBooleanFlag(arg: string, booleanFlags?: ReadonlySet<string>): boolean {
   if (!booleanFlags) return false;
-  if (booleanFlags.has(arg)) return true;
-  if (booleanFlags === RUNNER_BOOLEAN_FLAGS) {
-    return arg.startsWith("--no-") || RUNNER_SHORT_BOOLEAN_RE.test(arg);
-  }
-  return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
 }
 
 const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
@@ -331,10 +328,10 @@ const phrases = (group: string, subs: string): string[] => [...words(subs)].map(
 interface RunnerToolDescriptor {
   /** Flags for this tool that consume the next argument as a value. */
   valueFlags: ReadonlySet<string>;
+  /** Flags for this tool that take no value. After any other flag, the next argument may be its value or the target. */
+  booleanFlags: ReadonlySet<string>;
   /** Optional required subcommand before the target positional argument (e.g. `add` for `skills`). */
   subcommands?: ReadonlySet<string>;
-  /** 0-based index into positional arguments (after any required subcommand) for the target spec. */
-  targetIndex: number;
 }
 
 const SKILLS_VALUE_FLAGS = words(
@@ -343,13 +340,18 @@ const SKILLS_VALUE_FLAGS = words(
 );
 const DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 const GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+const SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+const DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+const GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent",
+);
 
 /** Declarative rules for runner-invoked (and direct) repository/skill fetchers. */
 const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 },
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS },
 };
 
 interface PackageManagerDescriptor {
@@ -410,6 +412,7 @@ const GH_REPO_VALUE_FLAGS = new Set([
   ...GH_GLOBAL_VALUE_FLAGS,
   ...words("-u --upstream-remote-name --remote-name --org --fork-name"),
 ]);
+const GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 const GH_EXT_VALUE_FLAGS = new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
 const GH_DOWNLOAD_VALUE_FLAGS = new Set([
   ...GH_GLOBAL_VALUE_FLAGS,
@@ -873,23 +876,21 @@ function createPackageTarget(spec: string, out: Target[], opts: { skipCommon: bo
   out.push({ kind: "npm", name: normalized, raw: spec });
 }
 
-/** Extracts targets from a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor. */
+/**
+ * Extracts the target of a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor.
+ * What follows the target is a local folder (`degit owner/repo packages/app`), so it is not read as a second target.
+ */
 function extractRunnerToolTarget(toolName: string, args: string[], out: Target[]): void {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    const subIdx = pos.findIndex((p) => desc.subcommands!.has(p));
-    if (subIdx === -1) return;
-    for (const target of pos.slice(subIdx + 1 + desc.targetIndex)) {
-      packageTarget(target, out, { skipCommon: false });
-    }
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
-  for (const p of pos.slice(desc.targetIndex + 1)) {
-    if (isExplicitGithubSpec(p) || githubRefFromString(p)) packageTarget(p, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
   }
 }
 
@@ -1507,13 +1508,14 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   const sub = positionalArgs(args);
 
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs: (string | undefined)[] = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(...rulePos.slice(2));
+        // The next argument is the folder to clone into: `gh repo clone cli/cli work/cli`.
+        const rest = args.slice(ghSub[1]!.index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -1632,7 +1634,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
     const global =
       installSub.value === "global" ||
       flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||

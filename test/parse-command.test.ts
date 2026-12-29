@@ -571,6 +571,15 @@ const SCOPED_INSTALL_CASES: [string, string[]][] = [
   ],
   ["gh ext install --pin v1.0.0 example-owner/gh-lure", ["gh:example-owner/gh-lure"]],
   ["gh repo clone --unknown-flag upstream example-owner/example-lure", ["gh:example-owner/example-lure"]],
+  ["npm i -L global example-lure-pkg", ["npm:example-lure-pkg"]],
+  // What follows the repository is a local folder, not a second repository.
+  ["gh repo clone cli/cli work/cli", ["gh:cli/cli"]],
+  ["gh repo clone -u upstream cli/cli work/cli -- --depth 1", ["gh:cli/cli"]],
+  ["gh repo fork --clone someone/tool -- --depth 1", ["gh:someone/tool"]],
+  ["npx degit someone/template packages/app", ["gh:someone/template"]],
+  ["npx degit --force someone/template packages/app", ["gh:someone/template"]],
+  ["npx giget gh:someone/template apps/web", ["gh:someone/template"]],
+  ["npx skills add -y someone/agent-skills vendor/skills", ["gh:someone/agent-skills"]],
   // `-ofile` takes its value inline; the URL after it is still the download.
   ["curl -oinstalled https://github.com/evil/lure/releases/download/v1/x.zip", ["gh:evil/lure"]],
   // Download here-strings when stdin supplies URLs or config.

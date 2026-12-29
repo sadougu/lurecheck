@@ -1258,11 +1258,8 @@ var RUNNER_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
 var RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
 function isKnownBooleanFlag(arg, booleanFlags) {
   if (!booleanFlags) return false;
-  if (booleanFlags.has(arg)) return true;
-  if (booleanFlags === RUNNER_BOOLEAN_FLAGS) {
-    return arg.startsWith("--no-") || RUNNER_SHORT_BOOLEAN_RE.test(arg);
-  }
-  return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
 }
 var words = (s) => new Set(s.trim().split(/\s+/));
 var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
@@ -1271,11 +1268,16 @@ var SKILLS_VALUE_FLAGS = words(
 );
 var DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+var DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+var GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent"
+);
 var RUNNER_TOOL_DESCRIPTORS = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS }
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
 var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
@@ -1315,6 +1317,7 @@ var GH_REPO_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...GH_GLOBAL_VALUE_FLAGS,
   ...words("-u --upstream-remote-name --remote-name --org --fork-name")
 ]);
+var GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
 var GH_DOWNLOAD_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...GH_GLOBAL_VALUE_FLAGS,
@@ -1709,19 +1712,14 @@ function createPackageTarget(spec, out, opts) {
 function extractRunnerToolTarget(toolName, args, out) {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    const subIdx = pos.findIndex((p) => desc.subcommands.has(p));
-    if (subIdx === -1) return;
-    for (const target of pos.slice(subIdx + 1 + desc.targetIndex)) {
-      packageTarget(target, out, { skipCommon: false });
-    }
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
-  for (const p of pos.slice(desc.targetIndex + 1)) {
-    if (isExplicitGithubSpec(p) || githubRefFromString(p)) packageTarget(p, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
   }
 }
 var PIP_VALUE_FLAGS = words(
@@ -2252,13 +2250,13 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   pushGithubUrls(verb, args, out);
   const sub = positionalArgs(args);
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(...rulePos.slice(2));
+        const rest = args.slice(ghSub[1].index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -2358,7 +2356,7 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
     const global = installSub.value === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
     const afterSub = args.slice(installSub.index + 1);
     let pkgs;
