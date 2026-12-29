@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-XMKPRXOC.mjs";
+} from "./chunk-DWHJW36T.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -15,7 +15,9 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMissingParseCommandError,
   cliMissingTargetError,
+  cliUnknownCommandError,
   cliUnknownOptionsError,
   defaultCacheDir,
   extractTargets,
@@ -24,6 +26,8 @@ import {
   formatTargetLabel,
   formatUpdateIocSummary,
   githubRefFromString,
+  isTopLevelTargetShortcut,
+  levenshtein,
   localizedConfigSyntaxError,
   localizedConfigTopLevelObjectError,
   localizedScanCwdEmpty,
@@ -37,7 +41,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-OTSZ7LFB.mjs";
+} from "./chunk-A546U5MH.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1091,6 +1095,10 @@ function cmdParse(args) {
     for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
     cmdArgs = [cmdArgs[0]];
   }
+  if (cmdArgs.length === 0 || cmdArgs.every((a) => !a.trim())) {
+    console.error(cliMissingParseCommandError(detectLang(null)));
+    return 1;
+  }
   const targets = mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}
 `);
@@ -1135,6 +1143,24 @@ async function cmdUpdateIoc(flags) {
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
+var KNOWN_COMMANDS = ["check", "scan", "parse", "hook", "mcp", "update-ioc", "help", "--version", "--help"];
+function suggestCommand(raw) {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 3) {
+    const prefixMatch = KNOWN_COMMANDS.find((c) => c.startsWith(`${lower}-`));
+    if (prefixMatch) return prefixMatch;
+  }
+  let best = null;
+  let bestDist = 3;
+  for (const candidate of KNOWN_COMMANDS) {
+    const d = levenshtein(lower, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
+}
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -1145,11 +1171,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-Y6VDX6AE.mjs");
+      const { runHook } = await import("./hook-2WPUSQD4.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-PCCKEWPX.mjs");
+      const { runMcpServer } = await import("./mcp-PVWVMYKK.mjs");
       await runMcpServer();
       return -1;
     }
@@ -1167,8 +1193,13 @@ async function main(argv) {
       console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
     }
-    default:
-      return cmdCheck(parseFlags(argv));
+    default: {
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === void 0 || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
+      return 1;
+    }
   }
 }
 

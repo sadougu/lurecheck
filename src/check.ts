@@ -13,7 +13,8 @@ import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
-import { parseTarget } from "./target.js";
+
+import { parseTargetDiagnostic } from "./target.js";
 import type { CheckResult, Localized, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
@@ -255,7 +256,7 @@ export class Checker {
   }
 
   async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : ({ ok: true, target: input } as const);
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -267,8 +268,8 @@ export class Checker {
       apiCalls: 0,
       checkedAt,
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -278,6 +279,7 @@ export class Checker {
         errorLocalized: errLoc,
       };
     }
+    const target = parsed.target;
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);

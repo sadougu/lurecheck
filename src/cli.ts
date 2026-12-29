@@ -4,7 +4,9 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMissingParseCommandError,
   cliMissingTargetError,
+  cliUnknownCommandError,
   cliUnknownOptionsError,
   formatUpdateIocSummary,
   parseLang,
@@ -14,8 +16,10 @@ import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
+
+import { isTopLevelTargetShortcut } from "./target.js";
 import type { CheckResult, Lang, ScanReport, ScanScope } from "./types.js";
-import { mapLimited } from "./util.js";
+import { levenshtein, mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
 
@@ -219,6 +223,10 @@ function cmdParse(args: string[]): number {
     for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
     cmdArgs = [cmdArgs[0]!];
   }
+  if (cmdArgs.length === 0 || cmdArgs.every((a) => !a.trim())) {
+    console.error(cliMissingParseCommandError(detectLang(null)));
+    return 1;
+  }
   const targets =
     mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
@@ -266,6 +274,26 @@ async function cmdUpdateIoc(flags: Flags): Promise<number> {
   return failed ? 1 : 0;
 }
 
+const KNOWN_COMMANDS = ["check", "scan", "parse", "hook", "mcp", "update-ioc", "help", "--version", "--help"] as const;
+
+function suggestCommand(raw: string): string | null {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 3) {
+    const prefixMatch = KNOWN_COMMANDS.find((c) => c.startsWith(`${lower}-`));
+    if (prefixMatch) return prefixMatch;
+  }
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const candidate of KNOWN_COMMANDS) {
+    const d = levenshtein(lower, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -298,9 +326,15 @@ export async function main(argv: string[]): Promise<number> {
       console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
     }
-    default:
-      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`.
-      return cmdCheck(parseFlags(argv));
+    default: {
+      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`, gated on explicit target syntax.
+      // Options may come first: `lurecheck --json owner/repo`.
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === undefined || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
+      return 1;
+    }
   }
 }
 
