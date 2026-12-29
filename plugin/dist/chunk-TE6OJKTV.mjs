@@ -2664,6 +2664,18 @@ var GitHubClient = class _GitHubClient {
   get remaining() {
     return this.state.remainingBy.core ?? null;
   }
+  /** True once the search quota is used up. */
+  get searchRateLimited() {
+    return this.state.limited.has("search");
+  }
+  /** Remaining search quota, as last reported by GitHub. */
+  get searchRemaining() {
+    return this.state.remainingBy.search ?? null;
+  }
+  /** True when the client is configured to wait for search quota resets (batch runs). */
+  get isWaitOnSearchLimit() {
+    return this.waitOnSearchLimit;
+  }
   /** True once the configured GitHub token was rejected with HTTP 401. */
   get tokenInvalid() {
     return this.state.tokenInvalid;
@@ -2676,6 +2688,7 @@ var GitHubClient = class _GitHubClient {
   resetLimits() {
     this.state.limited.clear();
     delete this.state.remainingBy.core;
+    delete this.state.remainingBy.search;
   }
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
@@ -4692,6 +4705,21 @@ function runRules(data, now = /* @__PURE__ */ new Date(), opts = {}) {
 
 // src/collect.ts
 var MAX_README_BYTES = 512 * 1024;
+var SPECULATIVE_SEARCH_MIN_REMAINING = 5;
+function sameNameSearchPath(repoName) {
+  const q = encodeURIComponent(`${repoName} in:name fork:false`);
+  return `/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`;
+}
+function startSpeculativeSearch(gh, repoName) {
+  return gh.json(sameNameSearchPath(repoName)).then(
+    (value) => ({ ok: true, value }),
+    (error) => ({ ok: false, error })
+  );
+}
+var IMPERSONATION_MAX_STARS = 5e4;
+function skipsImpersonation(meta) {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
 function parseMeta(j) {
   return {
     fullName: j.full_name,
@@ -4771,8 +4799,8 @@ async function nullIfBlocked(probe) {
     throw err;
   }
 }
-async function findImpersonation(gh, meta, commits) {
-  if (meta.fork || meta.stars >= 5e4) return null;
+async function findImpersonation(gh, meta, commits, speculativeSearch) {
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
   const foreign = commits?.find(
@@ -4796,8 +4824,14 @@ async function findImpersonation(gh, meta, commits) {
     }
   }
   if (meta.stars < 2e3 && meta.name.length >= 4) {
-    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
-    const s = await gh.json(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    let s;
+    if (speculativeSearch) {
+      const result = await speculativeSearch;
+      if (!result.ok) throw result.error;
+      s = result.value;
+    } else {
+      s = await gh.json(sameNameSearchPath(meta.name));
+    }
     const hit = (s?.items ?? []).find(
       (i) => String(i.name).toLowerCase() === meta.name.toLowerCase() && String(i.full_name).toLowerCase() !== self && (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20)
     );
@@ -4913,6 +4947,7 @@ async function collectRepo(ref, deps) {
   const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
   const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
+  const canSpeculateSearch = !meta.fork && meta.stars < 2e3 && meta.name.length >= 4 && gh.hasActiveToken && !gh.isWaitOnSearchLimit && !gh.searchRateLimited && (gh.searchRemaining === null || gh.searchRemaining >= SPECULATIVE_SEARCH_MIN_REMAINING) && !gh.signal?.aborted;
   const runTask = async (name, fn) => {
     try {
       await fn();
@@ -4920,6 +4955,7 @@ async function collectRepo(ref, deps) {
       note(name, err);
     }
   };
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -4928,18 +4964,22 @@ async function collectRepo(ref, deps) {
       const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
       data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
-    runTask("commits", async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
-      data.commits = list ? parseCommits(list) : [];
-    }).then(() => {
-      if (gh.signal?.aborted) {
-        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
-        return;
-      }
-      return runTask("impersonation", async () => {
-        data.impersonation = await findImpersonation(gh, meta, data.commits);
+    (() => {
+      const commitsTask = runTask("commits", async () => {
+        const list = await gh.json(`${base}/commits?per_page=${commitsPerPage}`);
+        data.commits = list ? parseCommits(list) : [];
       });
-    }),
+      const speculativeSearch = canSpeculateSearch ? startSpeculativeSearch(gh, meta.name) : void 0;
+      return commitsTask.then(() => {
+        if (gh.signal?.aborted) {
+          note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        return runTask("impersonation", async () => {
+          data.impersonation = await findImpersonation(gh, meta, data.commits, speculativeSearch);
+        });
+      });
+    })(),
     runTask("tree", async () => {
       const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
       const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
