@@ -4782,15 +4782,21 @@ async function collectRepo(ref, deps) {
       note(name, err);
     }
   };
+  const readmeTask = runTask("readme", async () => {
+    const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+    data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+  });
+  const treeTask = runTask("tree", async () => {
+    const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+    const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
+    data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+  });
   const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
     }),
-    runTask("readme", async () => {
-      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
-      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
-    }),
+    readmeTask,
     (() => {
       const commitsTask = runTask("commits", async () => {
         const list = await gh.json(`${base}/commits?per_page=${commitsPerPage}`);
@@ -4807,11 +4813,33 @@ async function collectRepo(ref, deps) {
         });
       });
     })(),
-    runTask("tree", async () => {
-      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
-      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    }),
+    treeTask,
+    ...deps.npm && !deps.npm.hasProvenance ? [
+      Promise.all([readmeTask, treeTask]).then(() => {
+        const linkFiles = npmLinkFiles(data);
+        if (linkFiles.length === 0) return;
+        if (gh.signal?.aborted) {
+          note("npmLinkFiles", gh.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        return runTask("npmLinkFiles", async () => {
+          const reads = await Promise.allSettled(
+            linkFiles.map(async (path) => {
+              const encoded = path.split("/").map(encodeURIComponent).join("/");
+              return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+            })
+          );
+          data.npmLinkFiles = reads.flatMap(
+            (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
+          );
+          const failed = reads.find((read) => read.status === "rejected");
+          if (failed) throw failed.reason;
+          if (reads.some((read) => read.status === "fulfilled" && read.value === null)) {
+            data.missing.push("npmLinkFiles");
+          }
+        });
+      })
+    ] : [],
     runTask("releases", async () => {
       const list = await gh.json(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
@@ -4836,23 +4864,6 @@ async function collectRepo(ref, deps) {
     ] : []
   ];
   await Promise.all(parallelTasks);
-  const linkFiles = npmLinkFiles(data);
-  if (linkFiles.length > 0) {
-    await runTask("npmLinkFiles", async () => {
-      const reads = await Promise.allSettled(
-        linkFiles.map(async (path) => {
-          const encoded = path.split("/").map(encodeURIComponent).join("/");
-          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-        })
-      );
-      data.npmLinkFiles = reads.flatMap(
-        (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
-      );
-      const failed = reads.find((read) => read.status === "rejected");
-      if (failed) throw failed.reason;
-      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
-    });
-  }
   return finalize();
 }
 
