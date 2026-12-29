@@ -137,20 +137,206 @@ interface NpmVersionMeta {
   bugs?: string | { url?: string };
 }
 
-function extractProvenance(version: NpmVersionMeta | undefined): boolean {
-  const att = version?.dist?.attestations;
-  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+interface NpmPackument {
+  repository?: string | { url?: string };
+  homepage?: string;
+  bugs?: string | { url?: string };
+  "dist-tags"?: { latest?: string };
+  versions?: Record<string, NpmVersionMeta>;
+  time?: Record<string, unknown>;
 }
 
-/** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
+/** Only new packages matter for their age, and those have small metadata; reading stops here for the rest. */
+const MAX_NPM_PACKUMENT_TIMESTAMP_BYTES = 2 * 1024 * 1024;
+const MAX_PYPI_HISTORY_BYTES = 256 * 1024;
+
+export interface LookupNpmOptions {
+  /** Also read when the package and its latest version were published, which takes one more request. */
+  includeTimestamps?: boolean;
+}
+
+interface PackageTimestamps {
+  createdAt?: string;
+  publishedAt?: string;
+}
+
+function parseValidTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+function extractNpmTimestamps(time: Record<string, unknown> | undefined, latest: string | null): PackageTimestamps {
+  if (!time || typeof time !== "object") return {};
+  const createdAt = parseValidTimestamp(time.created);
+  const publishedAt = latest ? parseValidTimestamp(time[latest]) : null;
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+  };
+}
+
+/** Keeps the two dates of an npm packument, so megabytes of metadata are neither cached nor downloaded again. */
+function projectNpmTimes(body: string): string {
+  try {
+    const pack = JSON.parse(body) as NpmPackument;
+    const latest = pack["dist-tags"]?.latest;
+    return JSON.stringify({
+      time: { created: pack.time?.created, ...(latest ? { [latest]: pack.time?.[latest] } : {}) },
+    });
+  } catch {
+    // Cut at the size limit: a package with that much history is not new.
+    return "{}";
+  }
+}
+
+async function lookupNpmTimestamps(
+  http: Http,
+  packumentUrl: string,
+  latest: string | null,
+  signal?: AbortSignal,
+): Promise<PackageTimestamps> {
+  try {
+    const { response } = await http.get(packumentUrl, { Accept: "application/json" }, DAY / 4, signal, {
+      maxBodyBytes: MAX_NPM_PACKUMENT_TIMESTAMP_BYTES,
+      cacheVariant: "times",
+      transformBody: projectNpmTimes,
+    });
+    return response.status === 200
+      ? extractNpmTimestamps((JSON.parse(response.body) as NpmPackument).time, latest)
+      : {};
+  } catch {
+    // The age is one signal among many; a check must not fail for want of it.
+    return {};
+  }
+}
+
+const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
+const MAX_ATTESTATION_BODY_BYTES = 1024 * 1024;
+const IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
+const SLSA_PROVENANCE_PREFIX = "https://slsa.dev/provenance/";
+
+function extractProvenance(version: NpmVersionMeta | undefined): boolean {
+  const att = version?.dist?.attestations;
+  return Boolean(att && typeof att === "object" && att.provenance);
+}
+
+function parseNpmAttestationUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.origin !== NPM_REGISTRY_ORIGIN || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function isDirectGithubRepoUri(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim().replace(/^git\+/i, ""));
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      (host === "github.com" || host === "www.github.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractSlsaRepoUri(statement: unknown): string | null {
+  if (!statement || typeof statement !== "object") return null;
+  const s = statement as {
+    predicateType?: unknown;
+    predicate?: {
+      buildDefinition?: { externalParameters?: { workflow?: { repository?: unknown } } };
+      invocation?: { configSource?: { uri?: unknown } };
+    };
+  };
+  if (typeof s.predicateType !== "string" || !s.predicateType.startsWith(SLSA_PROVENANCE_PREFIX)) return null;
+  const v1Repo = s.predicate?.buildDefinition?.externalParameters?.workflow?.repository;
+  if (typeof v1Repo === "string" && v1Repo.trim()) return v1Repo.trim();
+  const v02Uri = s.predicate?.invocation?.configSource?.uri;
+  if (typeof v02Uri === "string" && v02Uri.trim()) return v02Uri.trim();
+  return null;
+}
+
+function attestationMatchesRepo(body: string, claimedRepo: RepoRef): boolean {
+  if (Buffer.byteLength(body, "utf8") > MAX_ATTESTATION_BODY_BYTES) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object") return false;
+  const attestations = (parsed as { attestations?: unknown }).attestations;
+  if (!Array.isArray(attestations)) return false;
+
+  const want = refKey(claimedRepo);
+  for (const entry of attestations) {
+    if (!entry || typeof entry !== "object") continue;
+    const envelope = (entry as { bundle?: { dsseEnvelope?: { payloadType?: unknown; payload?: unknown } } }).bundle
+      ?.dsseEnvelope;
+    if (!envelope || envelope.payloadType !== IN_TOTO_PAYLOAD_TYPE) continue;
+    if (typeof envelope.payload !== "string" || !envelope.payload) continue;
+
+    let statement: unknown;
+    try {
+      const decoded = Buffer.from(envelope.payload, "base64").toString("utf8");
+      statement = JSON.parse(decoded);
+    } catch {
+      continue;
+    }
+
+    const repoUri = extractSlsaRepoUri(statement);
+    if (!repoUri || !isDirectGithubRepoUri(repoUri)) continue;
+    const attestedRef = githubRefFromString(repoUri);
+    if (attestedRef && refKey(attestedRef) === want) return true;
+  }
+  return false;
+}
+
+async function verifyProvenanceRepo(
+  http: Http,
+  version: NpmVersionMeta | undefined,
+  claimedRepo: RepoRef | null,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<boolean> {
+  if (!claimedRepo || !extractProvenance(version)) return false;
+  const attestationUrl = parseNpmAttestationUrl(version?.dist?.attestations?.url);
+  if (!attestationUrl) return false;
+
+  try {
+    const { response, stale, fetchedAt } = await http.get(
+      attestationUrl,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal,
+      { maxBodyBytes: MAX_ATTESTATION_BODY_BYTES },
+    );
+    if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+    if (response.status !== 200) return false;
+    return attestationMatchesRepo(response.body, claimedRepo);
+  } catch {
+    return false;
+  }
+}
+
+/** Reads npm metadata: which repository the package claims, whether the latest version has provenance, and timestamps. */
 export async function lookupNpm(
   http: Http,
   name: string,
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
+  opts?: LookupNpmOptions,
 ): Promise<NpmInfo | null> {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const packumentUrl = `https://registry.npmjs.org/${packumentPath}`;
   const fetchUrl = async (url: string) => {
     const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
@@ -169,26 +355,28 @@ export async function lookupNpm(
       const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repoFields.repository || repoFields.repositoryHost) {
+        const latest = version.version ?? null;
+        const hasProvenance = extractProvenance(version);
+        const [provenanceMatchesRepo, timestamps] = await Promise.all([
+          verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale),
+          opts?.includeTimestamps ? lookupNpmTimestamps(http, packumentUrl, latest, signal) : {},
+        ]);
         return {
           name,
           ...repoFields,
-          hasProvenance: extractProvenance(version),
-          latest: version.version ?? null,
+          hasProvenance,
+          provenanceMatchesRepo,
+          latest,
+          ...timestamps,
         };
       }
     }
   }
 
-  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
+  const response = await fetchUrl(packumentUrl);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("npm registry", response);
-  const data = JSON.parse(response.body) as {
-    repository?: string | { url?: string };
-    homepage?: string;
-    bugs?: string | { url?: string };
-    "dist-tags"?: { latest?: string };
-    versions?: Record<string, NpmVersionMeta>;
-  };
+  const data = JSON.parse(response.body) as NpmPackument;
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
   const repoFields = extractNpmRepoFields(
@@ -196,7 +384,10 @@ export async function lookupNpm(
     version?.bugs ?? data.bugs,
     version?.homepage ?? data.homepage,
   );
-  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
+  const hasProvenance = extractProvenance(version);
+  const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
+  const timestamps = extractNpmTimestamps(data.time, latest);
+  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest, ...timestamps };
 }
 
 const PYPI_URL_PRIORITY = [
@@ -212,6 +403,27 @@ const PYPI_URL_PRIORITY = [
   "tracker",
 ];
 
+interface PypiFileEntry {
+  upload_time_iso_8601?: string | null;
+}
+const PYPI_EXTERNAL_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "sourcehut",
+  "codeberg",
+  "bug tracker",
+  "issues",
+  "tracker",
+];
+
+const KNOWN_GIT_HOSTS = new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
+const EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+
 interface PypiJsonResponse {
   info?: {
     name?: string;
@@ -219,36 +431,132 @@ interface PypiJsonResponse {
     home_page?: string | null;
     project_urls?: Record<string, string | null> | null;
   };
+  urls?: PypiFileEntry[] | null;
+  releases?: Record<string, PypiFileEntry[] | null> | null;
+  /** Written by `projectPypiBody`; missing when the release history was too long to read. */
+  times?: PackageTimestamps;
 }
 
-function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
-  if (!info) return null;
-  const urls = info.project_urls;
-  if (urls && typeof urls === "object") {
-    const entries: [string, string][] = [];
-    for (const [k, v] of Object.entries(urls)) {
-      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+function extractPypiTimestamps(data: PypiJsonResponse): PackageTimestamps {
+  let publishedAt: string | null = null;
+  let publishedMs = Number.NEGATIVE_INFINITY;
+  if (Array.isArray(data.urls)) {
+    for (const file of data.urls) {
+      const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (ms > publishedMs) {
+        publishedMs = ms;
+        publishedAt = ts;
+      }
     }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+  }
+
+  let createdAt: string | null = null;
+  let createdMs = Number.POSITIVE_INFINITY;
+  if (data.releases && typeof data.releases === "object") {
+    for (const files of Object.values(data.releases)) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+        if (!ts) continue;
+        const ms = Date.parse(ts);
+        if (ms < createdMs) {
+          createdMs = ms;
+          createdAt = ts;
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
-    }
   }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
-  }
-  return null;
+
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+  };
 }
 
-/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+function isKnownExternalRepo(parsed: ParsedRepoField | null): parsed is { github: null; url: string; host: string } {
+  return Boolean(
+    parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url)),
+  );
+}
+
+function extractPypiRepo(info: PypiJsonResponse["info"]): {
+  repository: RepoRef | null;
+  repositoryUrl?: string;
+  repositoryHost?: string;
+} {
+  if (!info) return { repository: null };
+  const urls = info.project_urls;
+  const entries: [string, string][] = [];
+  if (urls && typeof urls === "object") {
+    for (const [k, v] of Object.entries(urls)) {
+      if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
+    }
+  }
+
+  // First pass: prefer any GitHub repository in PYPI_URL_PRIORITY order, then remaining project_urls, then home_page.
+  for (const key of PYPI_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.github) return { repository: parsed.github };
+      }
+    }
+  }
+  for (const [, v] of entries) {
+    const parsed = parseRepoField(v);
+    if (parsed?.github) return { repository: parsed.github };
+  }
+  const homeParsed = typeof info.home_page === "string" ? parseRepoField(info.home_page) : null;
+  if (homeParsed?.github) return { repository: homeParsed.github };
+
+  // Second pass: preserve non-GitHub repository hosts in priority order (excluding generic homepage/docs URLs).
+  for (const key of PYPI_EXTERNAL_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
+    }
+  }
+  // Legacy packages sometimes put a GitLab/Bitbucket/SourceHut URL only in Homepage or home_page.
+  for (const key of ["homepage", "home"]) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (isKnownExternalRepo(parsed)) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
+    }
+  }
+  if (isKnownExternalRepo(homeParsed)) {
+    return { repository: null, repositoryUrl: homeParsed.url, repositoryHost: homeParsed.host };
+  }
+  return { repository: null };
+}
+
+function projectPypiBody(body: string): string {
+  const data = JSON.parse(body) as PypiJsonResponse;
+  const info = data?.info;
+  if (!info || typeof info !== "object") {
+    return "{}";
+  }
+  const projected: {
+    version?: string | null;
+    home_page?: string | null;
+    project_urls?: Record<string, string | null> | null;
+  } = {};
+  if ("version" in info) projected.version = info.version;
+  if ("home_page" in info) projected.home_page = info.home_page;
+  if ("project_urls" in info) projected.project_urls = info.project_urls;
+  return JSON.stringify({ info: projected, times: extractPypiTimestamps(data) });
+}
+
+/** Reads PyPI metadata: which repository the package claims in `project_urls` or `home_page`, and its dates. */
 export async function lookupPypi(
   http: Http,
   name: string,
@@ -257,14 +565,19 @@ export async function lookupPypi(
 ): Promise<PypiInfo | null> {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
+    jsonPrefixKey: "info",
+    jsonPrefixExtraBytes: MAX_PYPI_HISTORY_BYTES,
+    transformBody: projectPypiBody,
+  });
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body) as PypiJsonResponse;
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null,
+    ...data.times,
   };
 }

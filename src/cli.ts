@@ -1,30 +1,40 @@
-import { Checker, checkerOptionsFromEnv } from "./check.js";
+import { Checker, checkerOptionsFromEnv, parseMinPackageAgeHours } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMinPackageAgeError,
+  cliMissingParseCommandError,
   cliMissingTargetError,
+  cliUnknownCommandError,
   cliUnknownOptionsError,
+  formatUpdateIocSummary,
   parseLang,
 } from "./i18n.js";
+
 import { extractTargets, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanReport, ScanScope } from "./types.js";
-import { mapLimited } from "./util.js";
+
+import { isTopLevelTargetShortcut } from "./target.js";
+import type { CheckResult, Lang, ScanReport, ScanScope } from "./types.js";
+import { levenshtein, mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
+type MinPackageAgeError = { kind: "missing" } | { kind: "invalid"; value: string };
 
 interface Flags {
   json: boolean;
   lang: Lang | null;
   langError: LangError | null;
   noIoc: boolean;
+  minPackageAgeHours: number | null;
+  minPackageAgeHoursError: MinPackageAgeError | null;
   scope: string | null;
   help: boolean;
   unknown: string[];
@@ -48,12 +58,28 @@ function applyLangValue(f: Flags, raw: string | null): void {
   }
 }
 
+function applyMinPackageAgeValue(f: Flags, raw: string | null): void {
+  if (raw === null || !raw.trim()) {
+    f.minPackageAgeHoursError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseMinPackageAgeHours(raw);
+  if (parsed !== null) {
+    f.minPackageAgeHours = parsed;
+    f.minPackageAgeHoursError = null;
+  } else {
+    f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+  }
+}
+
 function parseFlags(args: string[]): Flags {
   const f: Flags = {
     json: false,
     lang: null,
     langError: null,
     noIoc: false,
+    minPackageAgeHours: null,
+    minPackageAgeHoursError: null,
     scope: null,
     help: false,
     unknown: [],
@@ -82,6 +108,16 @@ function parseFlags(args: string[]): Flags {
       }
     } else if (a.startsWith("--lang=")) {
       applyLangValue(f, a.slice(7));
+    } else if (a === "--min-package-age-hours") {
+      const next = args[i + 1];
+      if (!next || (next.startsWith("-") && !/^-\d/.test(next))) {
+        applyMinPackageAgeValue(f, null);
+      } else {
+        i++;
+        applyMinPackageAgeValue(f, next);
+      }
+    } else if (a.startsWith("--min-package-age-hours=")) {
+      applyMinPackageAgeValue(f, a.slice("--min-package-age-hours=".length));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -107,6 +143,16 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
     console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return { ok: false, exitCode: 1 };
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        command,
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang,
+      ),
+    );
+    return { ok: false, exitCode: 1 };
+  }
   const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
@@ -123,8 +169,17 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
+  let results: CheckResult[];
+  try {
+    results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  } finally {
+    checker.dispose();
+  }
 
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);
@@ -151,7 +206,11 @@ async function cmdScan(flags: Flags): Promise<number> {
     scope = flags.scope as ScanScope;
   }
 
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
   let report: ScanReport;
   try {
     report = await scanLocalConfigs(checker, {
@@ -160,10 +219,12 @@ async function cmdScan(flags: Flags): Promise<number> {
     });
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck scan: ${err.localized[lang]}`);
       return 1;
     }
     throw err;
+  } finally {
+    checker.dispose();
   }
 
   if (flags.json || !process.stdout.isTTY) {
@@ -211,16 +272,35 @@ function cmdParse(args: string[]): number {
     for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
     cmdArgs = [cmdArgs[0]!];
   }
+  if (cmdArgs.length === 0 || cmdArgs.every((a) => !a.trim())) {
+    console.error(cliMissingParseCommandError(detectLang(null)));
+    return 1;
+  }
   const targets =
     mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
   return 0;
 }
 
-async function cmdUpdateIoc(args: string[]): Promise<number> {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
+async function cmdUpdateIoc(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
     return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...(flags.json ? ["--json"] : []),
+    ...(flags.noIoc ? ["--no-ioc"] : []),
+    ...(flags.scope !== null ? ["--scope"] : []),
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("update-ioc", unknown, lang));
+    return 1;
   }
   // ttl 0 forces revalidation against the source.
   const http = new Http({ cacheDir: defaultCacheDir() });
@@ -238,10 +318,29 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
+  console.log(formatUpdateIocSummary(store.size, store.loaded, store.stale, lang));
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
+}
+
+const KNOWN_COMMANDS = ["check", "scan", "parse", "hook", "mcp", "update-ioc", "help", "--version", "--help"] as const;
+
+function suggestCommand(raw: string): string | null {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 3) {
+    const prefixMatch = KNOWN_COMMANDS.find((c) => c.startsWith(`${lower}-`));
+    if (prefixMatch) return prefixMatch;
+  }
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const candidate of KNOWN_COMMANDS) {
+    const d = levenshtein(lower, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -263,7 +362,7 @@ export async function main(argv: string[]): Promise<number> {
       return -1; // keep running
     }
     case "update-ioc":
-      return cmdUpdateIoc(rest);
+      return cmdUpdateIoc(parseFlags(rest));
     case "--version":
     case "-v":
       console.log(VERSION);
@@ -276,9 +375,15 @@ export async function main(argv: string[]): Promise<number> {
       console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
     }
-    default:
-      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`.
-      return cmdCheck(parseFlags(argv));
+    default: {
+      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`, gated on explicit target syntax.
+      // Options may come first: `lurecheck --json owner/repo`.
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === undefined || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
+      return 1;
+    }
   }
 }
 

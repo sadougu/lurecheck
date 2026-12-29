@@ -1,4 +1,6 @@
-import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
+import type { TargetParseFailureReason } from "./target.js";
+import type { CheckResult, FailureReason, Lang, Localized, ScanScope, UnreadableSource } from "./types.js";
+
 import { sanitizeInlineText } from "./util.js";
 
 export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
@@ -26,6 +28,7 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   npm: { en: "npm registry", zh: "npm 仓库" },
   npmLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "仓库内的 Python 包描述文件" },
   ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },
   timeout: { en: "timed-out checks", zh: "超时未完成的检查" },
@@ -96,10 +99,24 @@ export function formatPatternList(ids: string[], labels: Record<string, Localize
 
 export type Ecosystem = "npm" | "PyPI";
 
-export function localizedInvalidTargetError(raw: string): Localized {
+const TARGET_EXAMPLES_EN =
+  "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
+const TARGET_EXAMPLES_ZH =
+  "支持格式如 owner/repo、https://github.com/owner/repo、gh:owner/repo、npm:<包名> 或 pypi:<包名>。运行 `lurecheck --help` 查看全部格式。";
+
+export function localizedInvalidTargetError(
+  raw: string,
+  diagnostic?: { reason: TargetParseFailureReason; reservedOwner?: string },
+): Localized {
+  if (diagnostic?.reason === "reserved-github-path" && diagnostic.reservedOwner) {
+    return {
+      en: `"${diagnostic.reservedOwner}" is a GitHub page, not a repository: ${raw}. ${TARGET_EXAMPLES_EN}`,
+      zh: `"${diagnostic.reservedOwner}" 是 GitHub 页面路径而非仓库：${raw}。${TARGET_EXAMPLES_ZH}`,
+    };
+  }
   return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `不是有效的 GitHub 仓库、npm 包或 PyPI 包：${raw}`,
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}. ${TARGET_EXAMPLES_EN}`,
+    zh: `不是有效的 GitHub 仓库、npm 包或 PyPI 包：${raw}。${TARGET_EXAMPLES_ZH}`,
   };
 }
 
@@ -137,13 +154,6 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
-  };
-}
-
 export function localizedNpmWithoutRepo(opts: {
   host?: string;
   latest: string | null;
@@ -167,9 +177,109 @@ export function localizedNpmWithoutRepo(opts: {
   };
 }
 
+export function localizedPypiWithoutRepo(opts: { host?: string; latest: string | null }): Localized {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "未知";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `该 PyPI 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}），因此无法检查其来源。`,
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `该 PyPI 包缺少仓库元数据（最新版本：${latestZh}），因此无法检查其来源。`,
+  };
+}
+
 /** The error of a result in the reader's language. */
 export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
   return r.errorLocalized?.[lang] ?? r.error;
+}
+
+// ---- Local scan & config localized labels / errors ------------------------
+
+export const SCAN_SCOPE_LABELS: Record<ScanScope | "explicit", Localized> = {
+  all: { en: "all", zh: "全部" },
+  user: { en: "user", zh: "用户级" },
+  project: { en: "project", zh: "项目级" },
+  explicit: { en: "explicit paths", zh: "指定路径" },
+};
+
+export function formatScanScope(scope: ScanScope | "explicit", lang: Lang): string {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+
+export function localizedConfigSyntaxError(line: number | null): Localized {
+  return line === null
+    ? { en: "syntax error", zh: "语法错误" }
+    : { en: `syntax error at line ${line}`, zh: `第 ${line} 行语法错误` };
+}
+
+export function localizedScanPathNotFound(rawPath: string): Localized {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `路径不存在或无法访问：${rawPath}`,
+  };
+}
+
+export function localizedScanUnsupportedPathType(rawPath: string): Localized {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `不支持的路径类型（既不是文件也不是目录）：${rawPath}`,
+  };
+}
+
+export function localizedConfigTopLevelObjectError(): Localized {
+  return {
+    en: "expected an object at the top level",
+    zh: "配置文件顶层应为对象",
+  };
+}
+
+export function localizedUnexpectedContentError(): Localized {
+  return {
+    en: "unexpected content",
+    zh: "内容格式异常",
+  };
+}
+
+export function localizedScanCwdEmpty(): Localized {
+  return { en: "Project directory (cwd) must not be empty.", zh: "项目目录（cwd）不能为空。" };
+}
+
+export function localizedScanCwdNotFound(rawCwd: string): Localized {
+  return {
+    en: `Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`,
+    zh: `项目目录（cwd）不存在或无法访问：${rawCwd}`,
+  };
+}
+
+export function localizedScanCwdNotDirectory(rawCwd: string): Localized {
+  return {
+    en: `Project directory (cwd) is not a directory: ${rawCwd}`,
+    zh: `项目目录（cwd）不是目录：${rawCwd}`,
+  };
+}
+
+export function localizeUnreadableError(u: Pick<UnreadableSource, "error" | "errorLocalized">, lang: Lang): string {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+
+export function formatUpdateIocSummary(size: number, loaded: string[], stale: string[], lang: Lang): string {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources = [...loaded, ...stale.map((id) => `${id}（已过期）`)];
+    return `IOC 条目：${count} 条（来源：${sources.join("、") || "无"}）`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+
+export function hookExpectedJsonObjectError(lang: Lang): string {
+  return lang === "zh" ? "标准输入应为 JSON 对象" : "expected a JSON object on stdin";
 }
 
 // ---- CLI help & usage errors ----------------------------------------------
@@ -179,16 +289,21 @@ export function cliHelpText(version: string, lang: Lang): string {
     return `lurecheck ${version} —— 检查 GitHub 仓库、skill 或 MCP server 是否名副其实
 
 用法
-  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
-  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+      显式目标快捷方式：owner/repo、GitHub URL、github:owner/repo、gh:owner/repo、
+      npmjs.com / pypi.org URL、npm:<包名>、pypi:<包名> 或 @scope/package
+      （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
+  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse [--hook|--all] "<shell 命令>"
       预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
-  lurecheck hook [--agent claude|codex|cursor|copilot|gemini]
+  lurecheck hook [--agent claude|codex|cursor|copilot]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
-  lurecheck update-ioc                  刷新公开的已知恶意仓库列表
+  lurecheck update-ioc [--lang en|zh]   刷新公开的已知恶意仓库列表
+  lurecheck -v, --version               显示 CLI 版本号
+  lurecheck -h, --help                  显示此帮助信息
 
 退出码：0 未发现诱饵信号 · 1 出错/未找到 · 2 需要核实 · 3 高风险 · 4 数据不全
 GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每小时 60 → 5,000 次请求）。`;
@@ -196,16 +311,21 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
   return `lurecheck ${version} — is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+      shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
+      npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
+      (use \`lurecheck check <package>\` for bare npm package names)
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
-  lurecheck hook [--agent claude|codex|cursor|copilot|gemini]
+  lurecheck hook [--agent claude|codex|cursor|copilot]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
+  lurecheck -v, --version               print the CLI version
+  lurecheck -h, --help                  show this help message
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
@@ -214,14 +334,14 @@ GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests
 export function hookHelpText(lang: Lang): string {
   if (lang === "zh") {
     return `用法
-  lurecheck hook [--agent claude|codex|cursor|copilot|gemini] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
 
 说明
-  从标准输入读取 Agent 的 PreToolUse / preToolUse / BeforeTool / beforeShellExecution / SessionStart hook JSON，检查命令、URL 或本地配置中的目标来源。
+  从标准输入读取 Agent 的 PreToolUse / beforeShellExecution / preToolUse hook JSON，检查命令或 URL 中的目标来源。
   检查出错、超时或数据不全时保持 fail-open（不阻塞命令）。
 
 选项
-  --agent <name>   指定 Agent 协议：claude、codex、cursor、copilot 或 gemini（默认自动识别）
+  --agent <name>   指定 Agent 协议：claude、codex、cursor 或 copilot（默认自动识别）
   --plugin         以 Claude Code 插件模式输出排查建议
   -h, --help       显示此帮助信息
 
@@ -232,14 +352,14 @@ export function hookHelpText(lang: Lang): string {
   LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式高风险生效）`;
   }
   return `Usage
-  lurecheck hook [--agent claude|codex|cursor|copilot|gemini] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
 
 Description
-  Reads agent PreToolUse / preToolUse / BeforeTool / beforeShellExecution / SessionStart hook JSON from stdin and checks target provenance.
+  Reads agent PreToolUse / beforeShellExecution / preToolUse hook JSON from stdin and checks target provenance.
   Stays fail-open on runtime errors, timeouts, or incomplete checks.
 
 Options
-  --agent <name>   Agent protocol: claude, codex, cursor, copilot, or gemini (auto-detected by default)
+  --agent <name>   Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
   --plugin         Format inspection hints for Claude Code plugin mode
   -h, --help       Show this help message
 
@@ -273,10 +393,42 @@ export function cliMissingTargetError(lang: Lang): string {
     : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
 
+export function cliMissingParseCommandError(lang: Lang): string {
+  return lang === "zh"
+    ? 'lurecheck parse: 请提供要解析的 shell 命令，例如 lurecheck parse "npx -y some-mcp-server"'
+    : 'lurecheck parse: provide a shell command to inspect, e.g. lurecheck parse "npx -y some-mcp-server"';
+}
+
+export function cliUnknownCommandError(cmd: string, suggestion: string | null, lang: Lang): string {
+  const safeCmd = sanitizeInlineText(cmd, 80);
+  if (lang === "zh") {
+    const headline = suggestion
+      ? `lurecheck: 未知命令 "${safeCmd}"。你是不是想运行 \`lurecheck ${suggestion}\`？`
+      : `lurecheck: 未知命令 "${safeCmd}"。`;
+    return `${headline}\n如果要检查不带前缀的 npm 包名，请运行 \`lurecheck check <package>\`。\n运行 \`lurecheck --help\` 查看用法。`;
+  }
+  const headline = suggestion
+    ? `lurecheck: unknown command "${safeCmd}". Did you mean \`lurecheck ${suggestion}\`?`
+    : `lurecheck: unknown command "${safeCmd}".`;
+  return `${headline}\nTo check a bare npm package name, run \`lurecheck check <package>\`.\nRun \`lurecheck --help\` for usage.`;
+}
+
 export function cliInvalidScopeError(value: string, lang: Lang): string {
   return lang === "zh"
     ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
     : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+/** `value` is null when `--min-package-age-hours` came without one. */
+export function cliMinPackageAgeError(command: string, value: string | null, lang: Lang): string {
+  if (value === null) {
+    return lang === "zh"
+      ? `lurecheck ${command}: --min-package-age-hours 需要指定非负小时数（默认 48，0 表示禁用）。`
+      : `lurecheck ${command}: --min-package-age-hours requires a non-negative number of hours (default 48, 0 disables).`;
+  }
+  return lang === "zh"
+    ? `lurecheck ${command}: --min-package-age-hours 的值 "${value}" 无效（应为非负小时数，0 表示禁用）。`
+    : `lurecheck ${command}: invalid --min-package-age-hours "${value}" (expected a non-negative number of hours, 0 disables).`;
 }
 
 /** `value` is null when `--lang` came without one. */

@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -9,18 +8,21 @@ import type { HttpResponse, Transport } from "../src/github/http.js";
 import {
   decideHook,
   decideHookWithStderr,
-  detectHookAgent,
-  HOOK_ADAPTERS,
+  type HookInput,
   hookTargets,
   incompleteNotice,
-  isValidAgent,
   parseAllowlist,
   runHook,
   runHookOnInput,
-  VALID_AGENTS,
 } from "../src/hook.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import {
+  githubRefFromString,
+  githubShortRefFromString,
+  githubWebUrlRef,
+  parseTarget,
+  parseTargetDiagnostic,
+} from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -97,6 +99,31 @@ function countOccurrences(haystack: string, needle: string): number {
 
 const parse = (s: string | null) => (s ? JSON.parse(s) : null);
 
+describe("Copilot CLI input", () => {
+  const url = "https://github.com/x/y";
+  const names = (input: HookInput) => hookTargets(input).targets.map((t) => t.raw);
+
+  it("reads the command from an object or from JSON text", () => {
+    const args = { command: `git clone ${url}`, description: "Clone it" };
+    expect(names({ toolName: "bash", toolArgs: args })).toHaveLength(1);
+    expect(names({ toolName: "bash", toolArgs: JSON.stringify(args) })).toHaveLength(1);
+    expect(names({ toolName: "powershell", toolArgs: { command: `git clone ${url}` } })).toHaveLength(1);
+    for (const toolArgs of [undefined, null, "", "{not json", "[]", '"text"', 3, {}, { command: 3 }]) {
+      expect(names({ toolName: "bash", toolArgs }), String(toolArgs)).toEqual([]);
+    }
+  });
+
+  it("is told apart from the other agents by its field names", async () => {
+    const checker = { check: async () => result("review") } as unknown as Checker;
+    const run = async (input: HookInput) => parse((await runHookOnInput(input, { checker, lang: "en" })).stdout);
+    const command = `git clone ${url}`;
+    expect((await run({ toolName: "bash", toolArgs: { command } })).permissionDecision).toBe("ask");
+    expect((await run({ hook_event_name: "beforeShellExecution", command })).permission).toBe("ask");
+    const claude = await run({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+  });
+});
+
 describe("decideHook", () => {
   const base = { agent: "claude" as const, mode: "gate" as const, lang: "en" as const };
 
@@ -111,6 +138,33 @@ describe("decideHook", () => {
     expect(
       parse(decideHook([result("high")], { ...base, highAction: "ask" })).hookSpecificOutput.permissionDecision,
     ).toBe("ask");
+  });
+
+  it("answers Copilot CLI in its own format and never allows a command on its behalf", () => {
+    const copilot = { ...base, agent: "copilot" as const };
+    for (const [verdict, decision] of [
+      ["known-malicious", "deny"],
+      ["high", "deny"],
+      ["review", "ask"],
+    ] as const) {
+      const text = decideHook([result(verdict)], copilot)!;
+      expect(text).not.toContain("\n");
+      expect(Object.keys(parse(text))).toEqual(["permissionDecision", "permissionDecisionReason"]);
+      expect(parse(text).permissionDecision).toBe(decision);
+      // The reason is read by the agent, which must not learn how to get past the hook.
+      expect(text).not.toContain("LURECHECK_");
+    }
+    expect(parse(decideHook([result("high")], { ...copilot, highAction: "ask" })).permissionDecision).toBe("ask");
+    expect(parse(decideHook([], { ...copilot, depthExceeded: true })).permissionDecision).toBe("ask");
+
+    const warning = decideHookWithStderr([result("incomplete")], copilot);
+    expect(parse(warning.stdout)).toEqual({ type: "progress", message: expect.stringContaining("x/y") });
+    expect(warning.stderr).toBeNull();
+    for (const verdict of ["no-lure-signals", "not-found"] as const) {
+      expect(decideHook([result(verdict)], copilot)).toBeNull();
+    }
+    expect(decideHook([], copilot)).toBeNull();
+    expect(decideHook([result("high")], { ...copilot, mode: "context" })).toBeNull();
   });
 
   it("stays silent when nothing is wrong or the repo does not exist", () => {
@@ -667,6 +721,130 @@ describe("decideHook", () => {
     expect(allowlisted.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(allowlisted.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
   });
+
+  it("groups multi-target incomplete notices for same and mixed causes and displays active timeoutMs in EN and ZH", () => {
+    const timedOutA = result("incomplete", {
+      target: "acme/slow-a",
+      repo: "acme/slow-a",
+      evidence: [],
+      failureReason: "timeout",
+      coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+    });
+    const timedOutB = result("incomplete", {
+      target: "acme/slow-b",
+      repo: "acme/slow-b",
+      evidence: [],
+      failureReason: "timeout",
+      coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+    });
+    const missingNpmRepo = result("incomplete", {
+      target: "unlinked-pkg",
+      repo: null,
+      npmPackage: "unlinked-pkg",
+      evidence: [],
+      coverage: { complete: false, missing: ["repository"] },
+    });
+    const clean = result("no-lure-signals", { target: "acme/clean", repo: "acme/clean" });
+
+    // Default 15000 ms and custom timeoutMs in EN and ZH for same-cause multi-target timeouts.
+    for (const [lang, expectedDefault, expectedCustom] of [
+      [
+        "en",
+        ["acme/slow-a", "acme/slow-b", "15000 ms", "LURECHECK_HOOK_TIMEOUT_MS"],
+        ["acme/slow-a", "acme/slow-b", "4500 ms", "LURECHECK_HOOK_TIMEOUT_MS"],
+      ],
+      [
+        "zh",
+        ["acme/slow-a", "acme/slow-b", "15000 ms", "LURECHECK_HOOK_TIMEOUT_MS"],
+        ["acme/slow-a", "acme/slow-b", "4500 ms", "LURECHECK_HOOK_TIMEOUT_MS"],
+      ],
+    ] as const) {
+      const defaultNote = incompleteNotice([timedOutA, timedOutB], lang);
+      expect(defaultNote).not.toContain("\n");
+      for (const token of expectedDefault) expect(defaultNote).toContain(token);
+
+      const customNote = incompleteNotice([timedOutA, timedOutB], lang, { timeoutMs: 4500 });
+      expect(customNote).not.toContain("\n");
+      for (const token of expectedCustom) expect(customNote).toContain(token);
+
+      // Clean target + two timed-out targets across Claude, Cursor, and Codex.
+      const claude = parse(
+        decideHook([clean, timedOutA, timedOutB], { ...base, agent: "claude", lang, timeoutMs: 4500 }),
+      );
+      expect(claude.hookSpecificOutput.permissionDecision).toBeUndefined();
+      expect(claude.hookSpecificOutput.additionalContext).toBe(customNote);
+
+      const cursor = parse(
+        decideHook([clean, timedOutA, timedOutB], { ...base, agent: "cursor", lang, timeoutMs: 4500 }),
+      );
+      expect(cursor).toEqual({ permission: "allow", user_message: customNote, agent_message: customNote });
+
+      const codex = decideHookWithStderr([clean, timedOutA, timedOutB], {
+        ...base,
+        agent: "codex",
+        lang,
+        timeoutMs: 4500,
+      });
+      expect(codex).toEqual({ stdout: null, stderr: customNote });
+    }
+
+    // Mixed causes: timeout + missing repository names both targets and both causes.
+    const mixedEn = incompleteNotice([timedOutA, missingNpmRepo], "en", { timeoutMs: 8000 });
+    expect(mixedEn).not.toContain("\n");
+    for (const token of [
+      "acme/slow-a",
+      "timed out after 8000 ms",
+      "unlinked-pkg",
+      "no GitHub repository",
+      "LURECHECK_HOOK_TIMEOUT_MS (currently 8000 ms)",
+    ]) {
+      expect(mixedEn).toContain(token);
+    }
+
+    const mixedZh = incompleteNotice([timedOutA, missingNpmRepo], "zh", { timeoutMs: 8000 });
+    expect(mixedZh).not.toContain("\n");
+    for (const token of [
+      "acme/slow-a",
+      "8000 ms 后超时",
+      "unlinked-pkg",
+      "未列出 GitHub 仓库",
+      "LURECHECK_HOOK_TIMEOUT_MS（当前 8000 ms）",
+    ]) {
+      expect(mixedZh).toContain(token);
+    }
+
+    // Gate decision with sibling incomplete target includes bilingual incomplete line.
+    const malicious = result("known-malicious", { target: "evil/pkg", repo: "evil/pkg" });
+    for (const [lang, siblingToken] of [
+      ["en", "Could not verify sibling target: acme/slow-a (timed out after 3000 ms)."],
+      ["zh", "未能完整检查的同命令目标（1 个）：acme/slow-a（3000 ms 后超时）。"],
+    ] as const) {
+      const claude = parse(decideHook([malicious, timedOutA], { ...base, agent: "claude", lang, timeoutMs: 3000 }));
+      expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(claude.hookSpecificOutput.permissionDecisionReason).toContain(siblingToken);
+
+      const cursor = parse(decideHook([malicious, timedOutA], { ...base, agent: "cursor", lang, timeoutMs: 3000 }));
+      expect(cursor.permission).toBe("deny");
+      expect(cursor.user_message).toContain(siblingToken);
+      expect(cursor.agent_message).toContain(siblingToken);
+
+      const codex = parse(decideHook([malicious, timedOutA], { ...base, agent: "codex", lang, timeoutMs: 3000 }));
+      expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(codex.hookSpecificOutput.permissionDecisionReason).toContain(siblingToken);
+    }
+
+    // Codex review + incomplete sibling keeps stdout null and emits fail-open notice on stderr.
+    const review = result("review", { target: "acme/review", repo: "acme/review" });
+    const codexReview = decideHookWithStderr([review, timedOutA], {
+      ...base,
+      agent: "codex",
+      lang: "en",
+      timeoutMs: 3000,
+    });
+    expect(codexReview.stdout).toBeNull();
+    expect(codexReview.stderr).toContain("acme/slow-a");
+    expect(codexReview.stderr).toContain("3000 ms");
+  });
 });
 
 describe("hookTargets", () => {
@@ -857,6 +1035,7 @@ describe("runHookOnInput", () => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
     delete process.env.LURECHECK_ALLOW;
     delete process.env.LURECHECK_HIGH_ACTION;
+    delete process.env.LURECHECK_HOOK_TIMEOUT_MS;
   });
 
   it("escalates four-layer nested shell wrappers in Claude, Cursor, and Codex modes", async () => {
@@ -1371,6 +1550,47 @@ describe("runHookOnInput", () => {
     expect(plain.stdout).toBeNull();
   });
 
+  it("denies known-malicious PyPI packages passed via pipx install --preinstall=", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/demo-lure-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "demo-lure-pkg",
+              version: "0.1.0",
+              project_urls: { Source: "https://github.com/test-lure/blocked-repo" },
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "pipx install --preinstall=demo-lure-pkg -e .",
+      "pipx install --preinstall=demo-lure-pkg pytest",
+      "pipx install --preinstall=pytest --preinstall=demo-lure-pkg==0.1.0 -e .",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+    }
+
+    const empty = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "pipx install --preinstall= -e ." } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(empty.stdout).toBeNull();
+  });
+
   it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
     const payloads = ["[".repeat(60_000), "<a ".repeat(20_000), "curl ".repeat(12_000), "pwsh ".repeat(24_000)];
 
@@ -1741,8 +1961,301 @@ describe("runHookOnInput", () => {
       { checker, agent: "codex", timeoutMs: 25, lang: "en" },
     );
     expect(codexDecision.results[0]?.verdict).toBe("incomplete");
+    expect(codexDecision.results[0]?.failureReason).toBe("timeout");
+    expect(codexDecision.results[0]?.coverage.missing).toContain("timeout");
     expect(codexDecision.stdout).toBeNull();
     expect(codexDecision.stderr).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+    expect(codexDecision.stderr).toContain("25 ms");
+  });
+
+  it("preserves settled known-malicious, high, and review verdicts when a sibling target times out across Claude, Cursor, and Codex", async () => {
+    const transport: Transport = (url, _headers, signal): Promise<HttpResponse> => {
+      if (url.includes("/repos/a/slow") || url.includes("/users/slow")) {
+        return new Promise<HttpResponse>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }
+      if (url === "https://registry.npmjs.org/unverified-review-pkg") {
+        return Promise.resolve({
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            name: "unverified-review-pkg",
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                repository: { url: "https://github.com/a/clean-repo.git" },
+                dist: {},
+              },
+            },
+          }),
+        });
+      }
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return Promise.resolve({
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "User" },
+              name: repo,
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-15T00:00:00Z",
+            }),
+          });
+        }
+        if (rest === "/readme") {
+          const body =
+            repo === "high-repo"
+              ? "Download https://raw.githubusercontent.com/a/high-repo/main/app.zip https://raw.githubusercontent.com/a/high-repo/main/app.zip"
+              : "# Clean repo";
+          return Promise.resolve({ status: 200, headers: {}, body });
+        }
+        if (rest.startsWith("/commits")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+        if (rest.startsWith("/git/trees")) {
+          return Promise.resolve({
+            status: 200,
+            headers: {},
+            body: '{"truncated":false,"tree":[{"path":"src/index.ts","type":"blob","size":200}]}',
+          });
+        }
+        if (rest.startsWith("/releases")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+        if (rest.startsWith("/stargazers/history")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+      }
+      if (url.includes("/users/")) {
+        return Promise.resolve({
+          status: 200,
+          headers: {},
+          body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
+        });
+      }
+      if (url.includes("/search/")) return Promise.resolve({ status: 200, headers: {}, body: '{"items":[]}' });
+      return Promise.resolve({ status: 404, headers: {}, body: "{}" });
+    };
+
+    const ioc = IocStore.fromList(["a/malicious-repo"]);
+    const checker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc,
+      skipRegistry: true,
+      now: () => new Date("2026-11-15T00:00:00Z"),
+    });
+
+    // 1. known-malicious + timed-out sibling -> deny across Claude, Cursor, Codex
+    const maliciousCmd = "git clone https://github.com/a/malicious-repo && git clone https://github.com/a/slow";
+    for (const agent of ["claude", "cursor", "codex"] as const) {
+      const decision = await runHookOnInput(
+        agent === "cursor"
+          ? { hook_event_name: "beforeShellExecution", command: maliciousCmd }
+          : { tool_name: "Bash", tool_input: { command: maliciousCmd } },
+        { checker, agent, timeoutMs: 40, lang: "en" },
+      );
+      expect(decision.results[0]?.verdict).toBe("known-malicious");
+      expect(decision.results[1]?.verdict).toBe("incomplete");
+      expect(decision.results[1]?.failureReason).toBe("timeout");
+      expect(decision.results[1]?.coverage.missing).toContain("timeout");
+      const out = parse(decision.stdout);
+      if (agent === "cursor") {
+        expect(out.permission).toBe("deny");
+        expect(out.user_message).toContain("a/slow");
+        expect(out.user_message).toContain("40 ms");
+      } else {
+        expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain("a/slow");
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain("40 ms");
+      }
+    }
+
+    // 2. high + timed-out sibling -> deny across Claude, Cursor, Codex
+    const highCmd = "git clone https://github.com/a/high-repo && git clone https://github.com/a/slow";
+    for (const agent of ["claude", "cursor", "codex"] as const) {
+      const decision = await runHookOnInput(
+        agent === "cursor"
+          ? { hook_event_name: "beforeShellExecution", command: highCmd }
+          : { tool_name: "Bash", tool_input: { command: highCmd } },
+        { checker, agent, timeoutMs: 40, lang: "en" },
+      );
+      expect(decision.results[0]?.verdict).toBe("high");
+      expect(decision.results[1]?.verdict).toBe("incomplete");
+      expect(decision.results[1]?.failureReason).toBe("timeout");
+      const out = parse(decision.stdout);
+      if (agent === "cursor") {
+        expect(out.permission).toBe("deny");
+        expect(out.agent_message).toContain("a/slow");
+      } else {
+        expect(out.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(out.hookSpecificOutput.permissionDecisionReason).toContain("a/slow");
+      }
+    }
+
+    // 3. review + timed-out sibling -> ask on Claude & Cursor; stderr fail-open notice on Codex
+    const reviewCmd = "npx -y unverified-review-pkg && git clone https://github.com/a/slow";
+    const claudeReview = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: reviewCmd } },
+      { checker, agent: "claude", timeoutMs: 40, lang: "en" },
+    );
+    expect(claudeReview.results[0]?.verdict).toBe("review");
+    expect(claudeReview.results[1]?.verdict).toBe("incomplete");
+    expect(parse(claudeReview.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(parse(claudeReview.stdout).hookSpecificOutput.permissionDecisionReason).toContain("a/slow");
+
+    const cursorReview = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: reviewCmd },
+      { checker, agent: "cursor", timeoutMs: 40, lang: "en" },
+    );
+    expect(parse(cursorReview.stdout).permission).toBe("ask");
+    expect(parse(cursorReview.stdout).user_message).toContain("a/slow");
+
+    const codexReview = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: reviewCmd } },
+      { checker, agent: "codex", timeoutMs: 40, lang: "en" },
+    );
+    expect(codexReview.stdout).toBeNull();
+    expect(codexReview.stderr).toContain("a/slow");
+    expect(codexReview.stderr).toContain("40 ms");
+  });
+
+  it("names all timed-out targets in fail-open notices and applies LURECHECK_ALLOW / LURECHECK_HIGH_ACTION on partial timeout", async () => {
+    const transport: Transport = (url, _headers, signal): Promise<HttpResponse> => {
+      if (url.includes("/repos/a/slow1") || url.includes("/repos/a/slow2")) {
+        return new Promise<HttpResponse>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }
+      const m = url.match(/\/repos\/([^/]+)\/([^/?]+)(\/.*)?$/);
+      if (m) {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return Promise.resolve({
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "User" },
+              name: repo,
+              stargazers_count: 50,
+              forks_count: 5,
+              subscribers_count: 5,
+              open_issues_count: 2,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2024-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          });
+        }
+        if (rest === "/readme") {
+          const body =
+            repo === "high-repo"
+              ? "Download https://raw.githubusercontent.com/a/high-repo/main/app.zip https://raw.githubusercontent.com/a/high-repo/main/app.zip"
+              : "# Clean repo";
+          return Promise.resolve({ status: 200, headers: {}, body });
+        }
+        if (rest.startsWith("/commits")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+        if (rest.startsWith("/git/trees")) {
+          return Promise.resolve({ status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' });
+        }
+        if (rest.startsWith("/releases")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+        if (rest.startsWith("/stargazers/history")) return Promise.resolve({ status: 200, headers: {}, body: "[]" });
+      }
+      if (url.includes("/users/")) {
+        return Promise.resolve({
+          status: 200,
+          headers: {},
+          body: '{"login":"a","type":"User","created_at":"2020-01-01T00:00:00Z","followers":5,"public_repos":5}',
+        });
+      }
+      if (url.includes("/search/")) return Promise.resolve({ status: 200, headers: {}, body: '{"items":[]}' });
+      return Promise.resolve({ status: 404, headers: {}, body: "{}" });
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    // Clean target + two hanging targets -> fail-open notice names both slow1 and slow2 with active timeout from env.
+    process.env.LURECHECK_HOOK_TIMEOUT_MS = "45";
+    const multiTimeoutCmd =
+      "git clone https://github.com/a/clean && git clone https://github.com/a/slow1 && git clone https://github.com/a/slow2";
+    const claudeMulti = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: multiTimeoutCmd } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(claudeMulti.results.map((r) => r.verdict)).toEqual(["no-lure-signals", "incomplete", "incomplete"]);
+    const claudeNote = parse(claudeMulti.stdout).hookSpecificOutput.additionalContext as string;
+    expect(claudeNote).toContain("a/slow1");
+    expect(claudeNote).toContain("a/slow2");
+    expect(claudeNote).not.toContain("a/clean");
+    expect(claudeNote).toContain("45 ms");
+    expect(claudeNote).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+
+    const cursorMulti = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: multiTimeoutCmd },
+      { checker, agent: "cursor", lang: "zh" },
+    );
+    const cursorOut = parse(cursorMulti.stdout);
+    expect(cursorOut.permission).toBe("allow");
+    expect(cursorOut.user_message).toContain("a/slow1");
+    expect(cursorOut.user_message).toContain("a/slow2");
+    expect(cursorOut.user_message).toContain("45 ms");
+    expect(cursorOut.agent_message).toBe(cursorOut.user_message);
+
+    const codexMulti = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: multiTimeoutCmd } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(codexMulti.stdout).toBeNull();
+    expect(codexMulti.stderr).toContain("a/slow1");
+    expect(codexMulti.stderr).toContain("a/slow2");
+    expect(codexMulti.stderr).toContain("45 ms");
+
+    // LURECHECK_HIGH_ACTION=ask applies to settled high result even when sibling times out.
+    process.env.LURECHECK_HIGH_ACTION = "ask";
+    const highAndSlowCmd = "git clone https://github.com/a/high-repo && git clone https://github.com/a/slow1";
+    const askClaude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: highAndSlowCmd } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(askClaude.results[0]?.verdict).toBe("high");
+    expect(askClaude.results[1]?.verdict).toBe("incomplete");
+    expect(parse(askClaude.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(parse(askClaude.stdout).hookSpecificOutput.permissionDecisionReason).toContain("a/slow1");
+
+    // LURECHECK_ALLOW clears settled high target and still surfaces fail-open notice for timed-out sibling.
+    process.env.LURECHECK_ALLOW = "a/high-repo";
+    const allowClaude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: highAndSlowCmd } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    const allowClaudeOut = parse(allowClaude.stdout);
+    expect(allowClaudeOut.hookSpecificOutput.permissionDecision).toBeUndefined();
+    expect(allowClaudeOut.hookSpecificOutput.additionalContext).toContain("a/slow1");
+    expect(allowClaudeOut.hookSpecificOutput.additionalContext).toContain("45 ms");
+
+    const allowCursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: highAndSlowCmd },
+      { checker, agent: "cursor", lang: "en" },
+    );
+    const allowCursorOut = parse(allowCursor.stdout);
+    expect(allowCursorOut.permission).toBe("allow");
+    expect(allowCursorOut.user_message).toContain("a/slow1");
+    expect(allowCursorOut.user_message).toContain("45 ms");
+
+    const allowCodex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: highAndSlowCmd } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(allowCodex.stdout).toBeNull();
+    expect(allowCodex.stderr).toContain("a/slow1");
+    expect(allowCodex.stderr).toContain("45 ms");
   });
 });
 
@@ -1804,6 +2317,16 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     expect(await runHook(["--agent", "claude"])).toBe(0);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
+
+    // Localized Chinese error on non-object JSON stdin while remaining fail-open
+    stdout = "";
+    stderr = "";
+    process.env.LURECHECK_LANG = "zh";
+    mockStdin("[]");
+    expect(await runHook(["--agent", "claude"])).toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("lurecheck hook: 标准输入应为 JSON 对象");
+    expect(stderr).not.toContain("expected a JSON object on stdin");
   });
 
   it("prints usage and exits 0 for --help and -h", async () => {
@@ -1820,19 +2343,17 @@ describe("runHook CLI and Cursor fail-open contract", () => {
 
     process.env.LURECHECK_LANG = "en";
     expect(await runHook(["--help"])).toBe(0);
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot]");
     expect(stdout).toContain("claude");
     expect(stdout).toContain("codex");
     expect(stdout).toContain("cursor");
-    expect(stdout).toContain("copilot");
-    expect(stdout).toContain("gemini");
     expect(stderr).toBe("");
 
     stdout = "";
     process.env.LURECHECK_LANG = "zh";
     expect(await runHook(["-h"])).toBe(0);
     expect(stdout).toContain("用法");
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot]");
   });
 
   it("warns about an invalid or missing --agent value and still checks the command", async () => {
@@ -1852,7 +2373,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     mockStdin(benign);
     expect(await runHook(["--agent=cursr"])).toBe(0);
     expect(stderr).toContain('invalid --agent "cursr"');
-    expect(stderr).toContain("claude, codex, cursor, copilot, gemini");
+    expect(stderr).toContain("claude, codex, cursor, copilot");
     // The agent is detected from the input instead.
     expect(stdout).toBe('{"permission":"allow"}\n');
 
@@ -1866,385 +2387,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     mockStdin(benign);
     expect(await runHook(["--agent", "invalid"])).toBe(0);
     expect(stderr).toContain('不支持的 --agent "invalid"');
-    expect(stderr).toContain("claude、codex、cursor、copilot、gemini");
-  });
-
-  it("accepts --agent copilot and --agent gemini and fails open with valid allow JSON", async () => {
-    let stdout = "";
-    let stderr = "";
-    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      stdout += String(chunk);
-      return true;
-    });
-    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-      stderr += String(chunk);
-      return true;
-    });
-
-    // Empty stdin for copilot
-    mockStdin("");
-    expect(await runHook(["--agent", "copilot"])).toBe(0);
-    expect(stdout).toBe('{"permissionDecision":"allow"}\n');
-    expect(stderr).toBe("");
-
-    // Malformed JSON for copilot
-    stdout = "";
-    stderr = "";
-    mockStdin("{bad json");
-    expect(await runHook(["--agent=copilot"])).toBe(0);
-    expect(stdout).toBe('{"permissionDecision":"allow"}\n');
-    expect(stderr).toContain("lurecheck hook:");
-    expect(stderr).not.toContain("invalid --agent");
-
-    // Empty stdin for gemini
-    stdout = "";
-    stderr = "";
-    mockStdin("");
-    expect(await runHook(["--agent", "gemini"])).toBe(0);
-    expect(stdout).toBe('{"decision":"allow"}\n');
-    expect(stderr).toBe("");
-
-    // Malformed JSON for gemini
-    stdout = "";
-    stderr = "";
-    mockStdin("{bad json");
-    expect(await runHook(["--agent=gemini"])).toBe(0);
-    expect(stdout).toBe('{"decision":"allow"}\n');
-    expect(stderr).toContain("lurecheck hook:");
-    expect(stderr).not.toContain("invalid --agent");
-
-    // Auto-detected copilot via COPILOT_CLI env on empty stdin
-    stdout = "";
-    stderr = "";
-    process.env.COPILOT_CLI = "1";
-    try {
-      mockStdin("");
-      expect(await runHook([])).toBe(0);
-      expect(stdout).toBe('{"permissionDecision":"allow"}\n');
-      expect(stderr).toBe("");
-    } finally {
-      delete process.env.COPILOT_CLI;
-    }
-  });
-});
-
-describe("HookAdapter registry, Copilot, Gemini, auto-detection, and SessionStart", () => {
-  afterEach(() => {
-    delete process.env.COPILOT_CLI;
-    delete process.env.AI_AGENT;
-    delete process.env.GEMINI_CLI;
-    delete process.env.LURECHECK_ALLOW;
-    delete process.env.LURECHECK_HIGH_ACTION;
-  });
-
-  it("registers all five adapters and validates agent names", () => {
-    expect(VALID_AGENTS).toEqual(["claude", "codex", "cursor", "copilot", "gemini"]);
-    for (const agent of VALID_AGENTS) {
-      expect(isValidAgent(agent)).toBe(true);
-      expect(HOOK_ADAPTERS[agent].name).toBe(agent);
-    }
-    expect(isValidAgent("windsurf")).toBe(false);
-    expect(isValidAgent("")).toBe(false);
-  });
-
-  it("auto-detects Cursor, Gemini, Copilot payloads and environment markers before falling back to Claude", () => {
-    expect(detectHookAgent({ hook_event_name: "beforeShellExecution", command: "echo hi" }, {})).toBe("cursor");
-    expect(detectHookAgent({ hook_event_name: "BeforeTool", tool_name: "run_shell_command", tool_input: {} }, {})).toBe(
-      "gemini",
-    );
-    expect(
-      detectHookAgent({ hook_event_name: "preToolUse", toolName: "bash", toolArgs: '{"command":"echo hi"}' }, {}),
-    ).toBe("copilot");
-    expect(detectHookAgent({ toolName: "bash", toolArgs: { command: "echo hi" } }, {})).toBe("copilot");
-    expect(detectHookAgent({ hook_event_name: "sessionStart" }, {})).toBe("copilot");
-    expect(
-      detectHookAgent(
-        { hook_event_name: "PreToolUse", tool_name: "run_in_terminal", tool_input: { command: "echo hi" } },
-        { COPILOT_CLI: "1" },
-      ),
-    ).toBe("copilot");
-    expect(
-      detectHookAgent(
-        { hook_event_name: "PreToolUse", tool_name: "run_in_terminal", tool_input: { command: "echo hi" } },
-        { AI_AGENT: "github-copilot" },
-      ),
-    ).toBe("copilot");
-    expect(
-      detectHookAgent(
-        { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "echo hi" } },
-        { COPILOT_CLI: "0" },
-      ),
-    ).toBe("claude");
-    expect(detectHookAgent({ tool_name: "Bash", tool_input: { command: "echo hi" } }, {})).toBe("claude");
-  });
-
-  it("extracts commands and URLs for Copilot (camelCase toolArgs string/object, malformed toolArgs, VS Code snake_case) and Gemini", () => {
-    // Copilot camelCase JSON string toolArgs
-    const copilotStr = hookTargets({
-      hook_event_name: "preToolUse",
-      toolName: "bash",
-      toolArgs: JSON.stringify({ command: "git clone https://github.com/a/b" }),
-    });
-    expect(copilotStr.mode).toBe("gate");
-    expect(copilotStr.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
-
-    // Copilot camelCase object toolArgs
-    const copilotObj = hookTargets({
-      hook_event_name: "preToolUse",
-      toolName: "bash",
-      toolArgs: { command: ["git", "clone", "https://github.com/a/b"] },
-    });
-    expect(copilotObj.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
-
-    // Copilot malformed toolArgs fails open without throwing
-    const malformed = hookTargets(
-      { hook_event_name: "preToolUse", toolName: "bash", toolArgs: "{not-valid-json" },
-      "copilot",
-    );
-    expect(malformed.targets).toEqual([]);
-    expect(malformed.mode).toBe("gate");
-
-    // VS Code Copilot snake_case PreToolUse
-    const vscodeCopilot = hookTargets(
-      {
-        hook_event_name: "PreToolUse",
-        tool_name: "run_in_terminal",
-        tool_input: { command: "npx -y evil-mcp" },
-      },
-      "copilot",
-    );
-    expect(vscodeCopilot.targets).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
-
-    // Copilot WebFetch via toolArgs
-    const copilotFetch = hookTargets({
-      hook_event_name: "preToolUse",
-      toolName: "web_fetch",
-      toolArgs: JSON.stringify({ url: "https://github.com/a/b" }),
-    });
-    expect(copilotFetch.mode).toBe("context");
-    expect(copilotFetch.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
-
-    // Gemini CLI BeforeTool with gemini extensions install
-    const geminiExt = hookTargets({
-      hook_event_name: "BeforeTool",
-      tool_name: "run_shell_command",
-      tool_input: { command: "gemini extensions install https://github.com/a/b" },
-    });
-    expect(geminiExt.mode).toBe("gate");
-    expect(geminiExt.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
-  });
-
-  it("formats Copilot top-level permissionDecision JSON for all verdicts and never leaks override hints", () => {
-    const base = { agent: "copilot" as const, mode: "gate" as const, lang: "en" as const };
-    const allow = parseAllowlist("x/y");
-    const unchecked = [
-      {
-        kind: "github" as const,
-        ref: { owner: "test-lure", repo: "extra" },
-        raw: "https://github.com/test-lure/extra",
-      },
-    ];
-
-    // known-malicious: always deny, ignores allowlist and highAction=ask, no override hint
-    const malicious = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
-    expect(malicious.permissionDecision).toBe("deny");
-    expect(malicious.permissionDecisionReason).toContain("x/y");
-    expect(malicious.permissionDecisionReason).not.toContain("LURECHECK_ALLOW");
-    expect(malicious.permissionDecisionReason).not.toContain("LURECHECK_HIGH_ACTION");
-
-    // high (default deny): deny, no override hint leaked to model
-    const highDeny = parse(decideHook([result("high")], base));
-    expect(highDeny.permissionDecision).toBe("deny");
-    expect(highDeny.permissionDecisionReason).toContain("x/y");
-    expect(highDeny.permissionDecisionReason).not.toContain("LURECHECK_ALLOW");
-    expect(highDeny.permissionDecisionReason).not.toContain("LURECHECK_HIGH_ACTION");
-
-    // high with LURECHECK_HIGH_ACTION=ask
-    const highAsk = parse(decideHook([result("high")], { ...base, highAction: "ask" }));
-    expect(highAsk.permissionDecision).toBe("ask");
-
-    // high with LURECHECK_ALLOW
-    expect(parse(decideHook([result("high")], { ...base, allow }))).toEqual({ permissionDecision: "allow" });
-
-    // review: ask
-    const review = parse(decideHook([result("review")], base));
-    expect(review.permissionDecision).toBe("ask");
-    expect(review.permissionDecisionReason).toContain("x/y");
-
-    // truncated: ask with unchecked target listed
-    const truncated = parse(decideHook([result("no-lure-signals")], { ...base, uncheckedTargets: unchecked }));
-    expect(truncated.permissionDecision).toBe("ask");
-    expect(truncated.permissionDecisionReason).toContain("test-lure/extra");
-
-    // incomplete: allow with notice in permissionDecisionReason
-    const incomplete = parse(
-      decideHook(
-        [
-          result("incomplete", {
-            evidence: [],
-            coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
-          }),
-        ],
-        base,
-      ),
-    );
-    expect(incomplete.permissionDecision).toBe("allow");
-    expect(incomplete.permissionDecisionReason).toContain("LURECHECK_HOOK_TIMEOUT_MS");
-
-    // clean / empty: allow
-    expect(parse(decideHook([result("no-lure-signals")], base))).toEqual({ permissionDecision: "allow" });
-    expect(parse(decideHook([], base))).toEqual({ permissionDecision: "allow" });
-  });
-
-  it("formats Gemini top-level decision and reason JSON for all verdicts and never leaks override hints", () => {
-    const base = { agent: "gemini" as const, mode: "gate" as const, lang: "en" as const };
-    const allow = parseAllowlist("x/y");
-    const unchecked = [
-      {
-        kind: "github" as const,
-        ref: { owner: "test-lure", repo: "extra" },
-        raw: "https://github.com/test-lure/extra",
-      },
-    ];
-
-    // known-malicious: always deny, ignores allowlist and highAction=ask
-    const malicious = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
-    expect(malicious.decision).toBe("deny");
-    expect(malicious.reason).toContain("x/y");
-    expect(malicious.reason).not.toContain("LURECHECK_ALLOW");
-    expect(malicious.reason).not.toContain("LURECHECK_HIGH_ACTION");
-
-    // high: deny even with highAction=ask (Gemini only has allow/deny), no override hint
-    const highDeny = parse(decideHook([result("high")], { ...base, highAction: "ask" }));
-    expect(highDeny.decision).toBe("deny");
-    expect(highDeny.reason).toContain("x/y");
-    expect(highDeny.reason).not.toContain("LURECHECK_ALLOW");
-    expect(highDeny.reason).not.toContain("LURECHECK_HIGH_ACTION");
-
-    // high with LURECHECK_ALLOW -> allow
-    expect(parse(decideHook([result("high")], { ...base, allow }))).toEqual({ decision: "allow" });
-
-    // review (not truncated): allow with warning in reason
-    const review = parse(decideHook([result("review")], base));
-    expect(review.decision).toBe("allow");
-    expect(review.reason).toContain("x/y");
-
-    // review + truncated: deny
-    const reviewTruncated = parse(decideHook([result("review")], { ...base, uncheckedTargets: unchecked }));
-    expect(reviewTruncated.decision).toBe("deny");
-    expect(reviewTruncated.reason).toContain("test-lure/extra");
-
-    // truncated (clean prefix): deny
-    const truncated = parse(decideHook([result("no-lure-signals")], { ...base, uncheckedTargets: unchecked }));
-    expect(truncated.decision).toBe("deny");
-    expect(truncated.reason).toContain("test-lure/extra");
-
-    // incomplete: allow with notice in reason
-    const incomplete = parse(
-      decideHook(
-        [
-          result("incomplete", {
-            evidence: [],
-            coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
-          }),
-        ],
-        base,
-      ),
-    );
-    expect(incomplete.decision).toBe("allow");
-    expect(incomplete.reason).toContain("LURECHECK_HOOK_TIMEOUT_MS");
-
-    // clean / empty: allow
-    expect(parse(decideHook([result("no-lure-signals")], base))).toEqual({ decision: "allow" });
-    expect(parse(decideHook([], base))).toEqual({ decision: "allow" });
-  });
-
-  it("routes Copilot and Gemini payloads end-to-end in runHookOnInput with auto-detection", async () => {
-    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
-    const ioc = IocStore.fromList(["evil/lure"]);
-    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
-
-    const copilotDecision = await runHookOnInput(
-      {
-        hook_event_name: "preToolUse",
-        toolName: "bash",
-        toolArgs: JSON.stringify({ command: "git clone https://github.com/evil/lure" }),
-      },
-      { checker, lang: "en" },
-    );
-    const copilotOut = parse(copilotDecision.stdout);
-    expect(copilotOut.permissionDecision).toBe("deny");
-    expect(copilotOut.permissionDecisionReason).toContain("evil/lure");
-
-    const copilotMalformed = await runHookOnInput(
-      { hook_event_name: "preToolUse", toolName: "bash", toolArgs: "{broken" },
-      { checker, lang: "en" },
-    );
-    expect(parse(copilotMalformed.stdout)).toEqual({ permissionDecision: "allow" });
-
-    const geminiDecision = await runHookOnInput(
-      {
-        hook_event_name: "BeforeTool",
-        tool_name: "run_shell_command",
-        tool_input: { command: "gemini extensions install https://github.com/evil/lure" },
-      },
-      { checker, lang: "en" },
-    );
-    const geminiOut = parse(geminiDecision.stdout);
-    expect(geminiOut.decision).toBe("deny");
-    expect(geminiOut.reason).toContain("evil/lure");
-  });
-
-  it("emits non-blocking SessionStart / sessionStart warnings when local configs have high or known-malicious targets", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "lurecheck-session-start-"));
-    try {
-      const geminiDir = join(dir, ".gemini");
-      writeFileSync(
-        join(dir, ".mcp.json"),
-        JSON.stringify({
-          mcpServers: {
-            badServer: { url: "https://github.com/evil/lure" },
-          },
-        }),
-      );
-      const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
-      const ioc = IocStore.fromList(["evil/lure"]);
-      const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
-
-      // Copilot sessionStart (auto-detected)
-      const copilotStart = await runHookOnInput(
-        { hook_event_name: "sessionStart", cwd: dir },
-        { checker, lang: "en", scanOptions: { scope: "project", cwd: dir } },
-      );
-      const copilotOut = parse(copilotStart.stdout);
-      expect(copilotOut.permissionDecision).toBeUndefined();
-      expect(copilotOut.systemMessage).toContain("badServer");
-      expect(copilotOut.systemMessage).toContain("evil/lure");
-      expect(copilotOut.systemMessage).toContain("lurecheck scan");
-
-      // Gemini SessionStart
-      const geminiStart = await runHookOnInput(
-        { hook_event_name: "SessionStart", cwd: dir },
-        { agent: "gemini", checker, lang: "en", scanOptions: { scope: "project", cwd: dir } },
-      );
-      const geminiOut = parse(geminiStart.stdout);
-      expect(geminiOut.decision).toBeUndefined();
-      expect(geminiOut.systemMessage).toContain("badServer");
-      expect(geminiOut.hookSpecificOutput).toEqual({
-        hookEventName: "SessionStart",
-        additionalContext: geminiOut.systemMessage,
-      });
-
-      // Clean directory emits nothing on SessionStart
-      const cleanStart = await runHookOnInput(
-        { hook_event_name: "sessionStart", cwd: geminiDir },
-        { checker, lang: "en", scanOptions: { scope: "project", cwd: geminiDir } },
-      );
-      expect(cleanStart.stdout).toBeNull();
-      expect(cleanStart.stderr).toBeUndefined();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(stderr).toContain("claude、codex、cursor");
   });
 });
 
@@ -2324,14 +2467,22 @@ describe("targets and IOC lists", () => {
     for (const input of [
       "owner/repo",
       "  owner/repo  ",
+      "owner/repo/",
+      "owner/repo/tree/main",
+      "owner/repo/tree/main/src",
+      "owner/repo/blob/main/README.md",
       "github:owner/repo",
+      "github:owner/repo/",
+      "github:owner/repo/tree/main",
       "GITHUB:owner/repo#main",
       "gh:owner/repo",
+      "gh:owner/repo/",
       "GH:owner/repo#v1.0.0",
       "owner/repo#feature/branch",
       "owner/repo.git",
     ]) {
       expect(githubShortRefFromString(input), input).toEqual(expected);
+      expect(parseTarget(input), input).toMatchObject({ kind: "github", ref: expected });
     }
 
     for (const bad of [
@@ -2352,6 +2503,33 @@ describe("targets and IOC lists", () => {
     ]) {
       expect(githubShortRefFromString(bad), bad).toBeNull();
     }
+
+    expect(parseTargetDiagnostic("https://github.com/orgs/acme")).toEqual({
+      ok: false,
+      reason: "reserved-github-path",
+      raw: "https://github.com/orgs/acme",
+      reservedOwner: "orgs",
+    });
+    expect(parseTargetDiagnostic("gh:settings/tokens")).toEqual({
+      ok: false,
+      reason: "reserved-github-path",
+      raw: "gh:settings/tokens",
+      reservedOwner: "settings",
+    });
+    expect(parseTargetDiagnostic("not a valid target!")).toEqual({
+      ok: false,
+      reason: "invalid-syntax",
+      raw: "not a valid target!",
+    });
+    expect(parseTargetDiagnostic("lodash", { allowBareNpm: false })).toEqual({
+      ok: false,
+      reason: "invalid-syntax",
+      raw: "lodash",
+    });
+    expect(parseTargetDiagnostic("lodash")).toEqual({
+      ok: true,
+      target: { kind: "npm", name: "lodash", raw: "lodash" },
+    });
   });
 
   it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {

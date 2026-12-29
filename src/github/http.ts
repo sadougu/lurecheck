@@ -19,6 +19,13 @@ export interface HttpResponse {
 export interface TransportOptions {
   /** Keep only this many body bytes, for text that is still useful when cut. Without it, an oversized body is an error. */
   maxBodyBytes?: number;
+  /**
+   * When set on a 200 JSON response, stream only until the leading top-level object property
+   * with this key closes (e.g. `"info"` for `{"info":{...}}`), then cancel the stream early.
+   */
+  jsonPrefixKey?: string;
+  /** With `jsonPrefixKey`: read up to this many bytes more, and return the whole body if it ends within them. */
+  jsonPrefixExtraBytes?: number;
 }
 
 export type Transport = (
@@ -130,6 +137,22 @@ function combinedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return ac.signal;
 }
 
+function decodeChunks(chunks: Uint8Array[], total: number): string {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+
+function isJsonWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
 /**
  * Reads a Response body as UTF-8 up to `maxBytes`, canceling the stream cleanly if the cap is reached.
  * With `whole`, a body over the cap throws: half a JSON document must not be parsed or cached.
@@ -145,6 +168,9 @@ export async function readResponseBody(
   }
   if (!res.body) {
     const text = await res.text();
+    if (whole && Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`Response body exceeds ${maxBytes} bytes`);
+    }
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   }
   const reader = res.body.getReader();
@@ -175,15 +201,180 @@ export async function readResponseBody(
     reader.releaseLock();
   }
   if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
-  if (chunks.length === 0) return "";
-  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  return decodeChunks(chunks, total);
+}
+
+/**
+ * Streams a 200 JSON response until the leading top-level object property `key` (e.g. `{"info":{...}}`)
+ * closes, cancels the stream immediately, and returns `{"<key>":{...}}`.
+ * Falls back automatically to reading the full body (up to `maxBytes`) if the stream does not begin
+ * with a leading `{"<key>":{` object or ends before that object closes.
+ */
+export async function readJsonObjectPrefix(
+  res: Response,
+  key: string,
+  maxBytes = DEFAULT_MAX_BODY_BYTES,
+  whole = true,
+  extraBytes = 0,
+): Promise<string> {
+  if (maxBytes <= 0 || !res.body) {
+    return readResponseBody(res, maxBytes, whole);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const chunks: Uint8Array[] = [];
+  const decoded: string[] = [];
+  let total = 0;
+  let truncated = false;
+  let extracted: string | null = null;
+
+  type Phase = "open-root" | "open-key" | "key" | "colon" | "open-value" | "in-object" | "mismatch";
+  let phase: Phase = "open-root";
+  let keyPos = 0;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      let slice = value;
+      const exceeded = total + value.byteLength > maxBytes;
+      if (exceeded) {
+        const remaining = maxBytes - total;
+        slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0);
+      }
+
+      if (slice.byteLength > 0) {
+        chunks.push(slice);
+        total += slice.byteLength;
+
+        if (phase !== "mismatch") {
+          const text = decoder.decode(slice, { stream: true });
+          let closeIdx = -1;
+
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i]!;
+            if (phase === "in-object") {
+              if (inString) {
+                if (escaped) {
+                  escaped = false;
+                } else if (ch === "\\") {
+                  escaped = true;
+                } else if (ch === '"') {
+                  inString = false;
+                }
+                continue;
+              }
+              if (ch === '"') {
+                inString = true;
+              } else if (ch === "{") {
+                depth++;
+              } else if (ch === "}") {
+                depth--;
+                if (depth === 0) {
+                  closeIdx = i;
+                  break;
+                }
+              }
+              continue;
+            }
+
+            if (phase === "key") {
+              if (keyPos < key.length) {
+                if (ch === key[keyPos]) {
+                  keyPos++;
+                } else {
+                  phase = "mismatch";
+                  break;
+                }
+              } else if (ch === '"') {
+                phase = "colon";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+              continue;
+            }
+
+            if (isJsonWhitespace(ch)) continue;
+
+            if (phase === "open-root") {
+              if (ch === "{") {
+                phase = "open-key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-key") {
+              if (ch === '"') {
+                keyPos = 0;
+                phase = "key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "colon") {
+              if (ch === ":") {
+                phase = "open-value";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-value") {
+              if (ch === "{") {
+                depth = 1;
+                inString = false;
+                escaped = false;
+                phase = "in-object";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            }
+          }
+
+          if (closeIdx !== -1) {
+            decoded.push(text.slice(0, closeIdx + 1));
+            extracted = `${decoded.join("")}}`;
+            break;
+          }
+          if (phase === "mismatch") {
+            decoded.length = 0;
+          } else {
+            decoded.push(text);
+          }
+        }
+      }
+
+      if (exceeded) {
+        truncated = true;
+        break;
+      }
+    }
+    // A short body is worth having whole; a long one is not worth the wait.
+    for (let extra = 0; extracted !== null && extra < extraBytes && total < maxBytes; ) {
+      const next = await reader.read().catch(() => null);
+      if (!next) break;
+      const { done, value } = next;
+      if (done) return decodeChunks(chunks, total);
+      chunks.push(value);
+      total += value.byteLength;
+      extra += value.byteLength;
+    }
+  } finally {
+    if (extracted !== null || truncated) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+
+  if (extracted !== null) return extracted;
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  return decodeChunks(chunks, total);
 }
 
 export const fetchTransport: Transport = async (url, headers, signal, opts) => {
@@ -193,7 +384,16 @@ export const fetchTransport: Transport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
+  const body =
+    opts?.jsonPrefixKey && res.status === 200
+      ? await readJsonObjectPrefix(
+          res,
+          opts.jsonPrefixKey,
+          opts.maxBodyBytes,
+          opts.maxBodyBytes === undefined,
+          opts.jsonPrefixExtraBytes,
+        )
+      : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
   return { status: res.status, headers: out, body };
 };
 
@@ -207,8 +407,9 @@ function keyFor(url: string, accept: string): string {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
 }
 
-function cacheKeyFor(url: string, accept: string, authed: boolean): string {
-  return authed ? `${keyFor(url, accept)}_a` : keyFor(url, accept);
+function cacheKeyFor(url: string, accept: string, authed: boolean, variant?: string): string {
+  const key = keyFor(url, variant ? `${accept} ${variant}` : accept);
+  return authed ? `${key}_a` : key;
 }
 
 /** File name for a recorded fixture: readable prefix + hash. */
@@ -322,6 +523,17 @@ export interface HttpGetOptions {
   maxBodyBytes?: number;
   /** Opt-in stale-if-error mode: return an expired cached 200 response on transport failure or any non-200 status. */
   staleIfError?: boolean;
+  /**
+   * When set, `fetchTransport` streams 200 JSON responses until the leading top-level object
+   * property with this key closes (e.g. `"info"`), then cancels the stream early.
+   */
+  jsonPrefixKey?: string;
+  /** With `jsonPrefixKey`: read up to this many bytes more, and return the whole body if it ends within them. */
+  jsonPrefixExtraBytes?: number;
+  /** Keeps a projection of a URL apart from the cached full response of the same URL. */
+  cacheVariant?: string;
+  /** Optional projection hook applied to 200 responses before caching in memory and on disk. */
+  transformBody?: (body: string, res: HttpResponse) => string;
 }
 
 export interface HttpGetResult {
@@ -394,7 +606,7 @@ export class Http {
       }
     }
 
-    const cacheKey = cacheKeyFor(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed, opts?.cacheVariant);
     // LURECHECK_CACHE_TTL_MS lets an evaluation re-score cached responses without touching the network.
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
@@ -547,12 +759,15 @@ export class Http {
   ): Promise<HttpGetResult> {
     let res: HttpResponse;
     try {
-      res = await this.transport(
-        url,
-        reqHeaders,
-        signal,
-        opts?.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : undefined,
-      );
+      const transportOpts: TransportOptions | undefined =
+        opts?.maxBodyBytes !== undefined || opts?.jsonPrefixKey !== undefined
+          ? {
+              ...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
+              ...(opts.jsonPrefixKey !== undefined ? { jsonPrefixKey: opts.jsonPrefixKey } : {}),
+              ...(opts.jsonPrefixExtraBytes !== undefined ? { jsonPrefixExtraBytes: opts.jsonPrefixExtraBytes } : {}),
+            }
+          : undefined;
+      res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -573,6 +788,10 @@ export class Http {
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
 
+    if (res.status === 200 && opts?.transformBody) {
+      res = { ...res, body: opts.transformBody(res.body, res) };
+    }
+
     const fetchedAt = Date.now();
     const entry: CacheEntry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) {
@@ -584,6 +803,15 @@ export class Http {
       await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
+  }
+
+  /** Returns the on-disk `fetchedAt` timestamp for a 200 cache entry without touching memory cache or network. */
+  async diskCacheFetchedAt(url: string, headers: Record<string, string> = {}): Promise<number | null> {
+    if (!this.cacheDir) return null;
+    const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const entry = await this.readCache(cacheKeyFor(url, accept, authed));
+    return entry && entry.status === 200 ? entry.fetchedAt : null;
   }
 
   private async readCache(cacheKey: string): Promise<CacheEntry | null> {

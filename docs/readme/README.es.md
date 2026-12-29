@@ -115,21 +115,41 @@ Añade esto a `~/.codex/hooks.json`, o a `.codex/hooks.json` dentro de un proyec
 
 Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Codex omite los hooks que no hayas revisado.
 
+### Copilot CLI *(experimental)*
+
+Guarda esto como `~/.copilot/hooks/lurecheck.json`, o como `.github/hooks/lurecheck.json` dentro de un proyecto:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### Qué hace el hook
 
-| Veredicto | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre |
-| `high` | Rechaza | Rechaza | Rechaza |
-| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ |
-| `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr |
-| `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes |
+| Veredicto | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre | Rechaza siempre |
+| `high` | Rechaza | Rechaza | Rechaza | Rechaza |
+| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ | Te pregunta |
+| `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr | Lo deja pasar con un aviso |
+| `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes | Sin mensajes |
 
 ¹ Los hooks de Codex pueden rechazar, pero no preguntar, así que decide la configuración de aprobación del propio Codex.
 
-Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
+Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code, Cursor y Copilot CLI). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
 
-Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo.
+Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo. Lo que haya encontrado antes de agotarse el tiempo sigue contando.
 
 ### Comandos que revisa
 
@@ -197,6 +217,8 @@ Si no indicas una ruta, `scan` busca en las ubicaciones habituales de estos agen
 
 Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archivos y carpetas: `lurecheck scan ./skills .mcp.json`.
 
+En las skills, `scan` también lee el `SKILL.md` local, sin ninguna petición de red, y busca las mismas señales que en un README: comandos ofuscados, descargas de archivos comprimidos, enlaces a servicios de alojamiento de archivos y consejos para ignorar avisos de seguridad.
+
 `scan` solo lee archivos. Nunca arranca un servidor MCP, y no muestra los valores de `env`, las cabeceras ni las credenciales incluidas en las URL.
 
 ## Cómo se decide el veredicto
@@ -232,7 +254,7 @@ Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archiv
 | Categoría | Reglas que suman puntos |
 |---|---|
 | **Comprimidos y enlaces** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, acortadores de enlaces), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona o, en npm, cuyo paquete tiene otro nombre), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido) |
+| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona o, en npm, cuyo paquete tiene otro nombre), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido), `NEWLY_PUBLISHED_PACKAGE` (el paquete, o su última versión, se publicó hace menos de 48 horas) |
 | **Historial e identidad** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **Popularidad y persuasión** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -240,7 +262,7 @@ Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archiv
 |---|---|
 | `VERIFIED_ORGANIZATION` | Lo publica una organización de GitHub con dominio verificado |
 | `OFFICIAL_MCP_REGISTRY` | Figura en el MCP Registry oficial; el dominio propio de un proveedor pesa más que `io.github.*` |
-| `NPM_PROVENANCE` | El paquete de npm tiene una atestación de procedencia (se comprueba que exista, no su firma) |
+| `NPM_PROVENANCE` | El paquete de npm tiene una atestación de procedencia que nombra el repositorio que se atribuye (no se comprueba la firma) |
 | `CI_BUILT_RELEASES` | Los archivos publicados los subió un sistema de CI; restan más si hay sumas de verificación o firmas |
 | `ESTABLISHED_OWNER` | La cuenta tiene al menos tres años y 100 seguidores o más |
 | `ORGANIC_ENGAGEMENT` | Hay gente que hace forks, lo sigue y abre issues |
@@ -252,17 +274,17 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 ## Referencia de la CLI
 
 ```text
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<comando>"    previsualiza objetivos del hook (por defecto --hook; --all para todos)
-lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
+lurecheck hook [--agent claude|codex|cursor|copilot]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
-lurecheck update-ioc                          actualiza las listas de maliciosos conocidos
+lurecheck update-ioc [--lang en|zh]           actualiza las listas de maliciosos conocidos
 ```
 
 **Objetivos:** `owner/repo`, cualquier URL de GitHub, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
 
-`--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino.
+`--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino. `--min-package-age-hours <horas>` cambia la antigüedad por debajo de la cual un paquete de npm o PyPI se considera nuevo; `0` desactiva esa señal.
 
 | Variable de entorno | Por defecto | Uso |
 |---|---|---|
@@ -270,6 +292,7 @@ lurecheck update-ioc                          actualiza las listas de maliciosos
 | `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar aunque sean `high` |
 | `LURECHECK_HIGH_ACTION` | `deny` | Con `ask`, el hook pregunta por los objetivos `high` en lugar de rechazarlos |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo de una comprobación del hook, en milisegundos |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | Los paquetes y versiones más recientes que esto se consideran nuevos, igual que `--min-package-age-hours`; `0` lo desactiva |
 | `LURECHECK_IOC_FILE` | | Tu propia lista de bloqueo, con un `owner/repo` o una URL por línea |
 | `LURECHECK_NO_IOC` | | `1` desactiva las listas de maliciosos conocidos, igual que `--no-ioc` |
 | `LURECHECK_NO_GH` | | `1` evita que lurecheck pida un token a la CLI `gh` |

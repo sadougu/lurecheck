@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
+import { collectRepo } from "../src/collect.js";
+import { GitHubClient } from "../src/github/client.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 
 interface Claim {
@@ -514,5 +516,386 @@ describe("reading files of the claimed repository", () => {
     expect(mismatch).toBe(true);
     expect(result.verdict).toBe("review");
     expect(result.coverage.missing).toContain("npmLinkFiles");
+  });
+
+  it("populates data.npmLinkFiles for successful reads and marks npmLinkFiles missing on partial /contents/ failure", async () => {
+    const files = {
+      "package.json": manifest("orval-workspaces", { private: true }),
+      "packages/mcp/package.json": manifest("@orval/mcp"),
+    };
+    const claim = {
+      pkg: "@orval/mcp",
+      repo: "orval-labs/orval",
+      readme: "# orval\n",
+      files,
+      failing: ["package.json"],
+    };
+    const { result, mismatch } = await check(claim);
+    expect(mismatch).toBe(false);
+    expect(result.verdict).toBe("no-lure-signals");
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.missing).toContain("npmLinkFiles");
+
+    // Also verify collectRepo preserves the successful read in data.npmLinkFiles alongside the failure.
+    const base = "https://api.github.com/repos/orval-labs/orval";
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === base) {
+        return json({
+          full_name: "orval-labs/orval",
+          name: "orval",
+          owner: { login: "orval-labs", type: "Organization" },
+          stargazers_count: 60_000,
+          default_branch: "main",
+          created_at: "2018-01-01T00:00:00Z",
+        });
+      }
+      if (url === "https://api.github.com/orgs/orval-labs") {
+        return json({ login: "orval-labs", type: "Organization", is_verified: true });
+      }
+      if (url === `${base}/readme`) return { status: 200, headers: {}, body: "# orval\n" };
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return json({ tree: Object.keys(files).map((path) => ({ path, type: "blob", size: 100 })) });
+      }
+      if (url === `${base}/contents/package.json`) return { status: 502, headers: {}, body: "" };
+      if (url === `${base}/contents/packages/mcp/package.json`) {
+        return { status: 200, headers: {}, body: files["packages/mcp/package.json"] };
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const data = await collectRepo(
+      { owner: "orval-labs", repo: "orval" },
+      {
+        gh: new GitHubClient({ transport, cacheDir: null, token: null }),
+        ioc: null,
+        skipRegistry: true,
+        npm: {
+          name: "@orval/mcp",
+          repository: { owner: "orval-labs", repo: "orval" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
+      },
+    );
+    expect(data.npmLinkFiles).toEqual([
+      { path: "packages/mcp/package.json", text: files["packages/mcp/package.json"] },
+    ]);
+    expect(data.missing).toContain("npmLinkFiles");
+    expect(data.failures?.some((f) => f.collector === "npmLinkFiles" && f.reason === "server-error")).toBe(true);
+  });
+
+  it("starts /contents/ requests right after readme and tree settle, before a delayed findImpersonation probe finishes", async () => {
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const timeline: Record<string, { start: number; end: number }> = {};
+    const t0 = performance.now();
+    const record = async (key: string, delayMs: number, response: HttpResponse): Promise<HttpResponse> => {
+      const start = performance.now() - t0;
+      await sleep(delayMs);
+      const end = performance.now() - t0;
+      timeline[key] = { start, end };
+      return response;
+    };
+
+    const base = "https://api.github.com/repos/orval-labs/orval";
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const files = {
+      "package.json": manifest("orval-workspaces", { private: true }),
+      "packages/mcp/package.json": manifest("@orval/mcp"),
+    };
+
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://registry.npmjs.org/@orval/mcp/latest") {
+        return json({
+          version: "1.0.0",
+          repository: { url: "git+https://github.com/orval-labs/orval.git" },
+          dist: {},
+        });
+      }
+      if (url === base) {
+        return json({
+          full_name: "orval-labs/orval",
+          name: "orval",
+          owner: { login: "orval-labs", type: "Organization" },
+          stargazers_count: 500,
+          forks_count: 50,
+          subscribers_count: 20,
+          open_issues_count: 10,
+          default_branch: "main",
+          created_at: "2020-01-01T00:00:00Z",
+        });
+      }
+      if (url === "https://api.github.com/orgs/orval-labs") {
+        return json({
+          login: "orval-labs",
+          type: "Organization",
+          is_verified: true,
+          created_at: "2018-01-01T00:00:00Z",
+          followers: 500,
+          public_repos: 20,
+        });
+      }
+      if (url === `${base}/readme`) {
+        return record("readme", 15, { status: 200, headers: {}, body: "# orval\n" });
+      }
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return record(
+          "tree",
+          25,
+          json({ tree: Object.keys(files).map((path) => ({ path, type: "blob", size: 100 })) }),
+        );
+      }
+      if (url === `${base}/commits?per_page=100`) {
+        return record(
+          "commits",
+          10,
+          json([
+            {
+              sha: "abc123",
+              author: { login: "alice" },
+              commit: { author: { name: "Alice" }, message: "feat: init" },
+            },
+          ]),
+        );
+      }
+      if (url === "https://api.github.com/repos/alice/orval") {
+        // Delayed findImpersonation probe: if npmLinkFiles waited for parallelTasks, /contents/ would start after this ends.
+        return record("impersonation", 120, { status: 404, headers: {}, body: "{}" });
+      }
+      if (url.startsWith("https://api.github.com/search/repositories")) {
+        return json({ items: [] });
+      }
+      if (url.startsWith(`${base}/contents/`)) {
+        const path = decodeURIComponent(url.slice(`${base}/contents/`.length));
+        return record(`contents:${path}`, 10, { status: 200, headers: {}, body: files[path as keyof typeof files]! });
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const result = await checker.check("npm:@orval/mcp");
+
+    expect(result.verdict).toBe("no-lure-signals");
+    expect(result.coverage.complete).toBe(true);
+    expect(result.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH")).toBe(false);
+
+    const depsDone = Math.max(timeline.readme!.end, timeline.tree!.end);
+    const contentsStart = Math.min(
+      timeline["contents:package.json"]!.start,
+      timeline["contents:packages/mcp/package.json"]!.start,
+    );
+    expect(contentsStart).toBeGreaterThanOrEqual(depsDone - 1);
+    expect(contentsStart).toBeLessThan(timeline.impersonation!.end);
+  });
+
+  it("skips /contents/ requests and records an npmLinkFiles abort failure when aborted after readme and tree settle", async () => {
+    const ac = new AbortController();
+    const contentsUrls: string[] = [];
+    const base = "https://api.github.com/repos/orval-labs/orval";
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === base) {
+        return json({
+          full_name: "orval-labs/orval",
+          name: "orval",
+          owner: { login: "orval-labs", type: "Organization" },
+          stargazers_count: 60_000,
+          default_branch: "main",
+          created_at: "2018-01-01T00:00:00Z",
+        });
+      }
+      if (url === "https://api.github.com/orgs/orval-labs") {
+        return json({ login: "orval-labs", type: "Organization", is_verified: true });
+      }
+      if (url === `${base}/readme`) return { status: 200, headers: {}, body: "# orval\n" };
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return json({ tree: [{ path: "packages/mcp/package.json", type: "blob", size: 100 }] });
+      }
+      if (url.startsWith(`${base}/contents/`)) {
+        contentsUrls.push(url);
+        return { status: 200, headers: {}, body: manifest("@orval/mcp") };
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const gh = new GitHubClient({ transport, cacheDir: null, token: null }).forCheck(undefined, ac.signal);
+    const origJson = gh.json.bind(gh);
+    gh.json = async <T>(path: string) => {
+      const res = await origJson<T>(path);
+      if (path.includes("/git/trees/")) ac.abort(new Error("check aborted"));
+      return res;
+    };
+
+    const data = await collectRepo(
+      { owner: "orval-labs", repo: "orval" },
+      {
+        gh,
+        ioc: null,
+        skipRegistry: true,
+        npm: {
+          name: "@orval/mcp",
+          repository: { owner: "orval-labs", repo: "orval" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
+      },
+    );
+
+    expect(contentsUrls).toEqual([]);
+    expect(data.missing).toContain("npmLinkFiles");
+    expect(data.failures?.some((f) => f.collector === "npmLinkFiles")).toBe(true);
+  });
+});
+
+describe("npm provenance source repository verification", () => {
+  const slsaBundle = (repository: string) => ({
+    attestations: [
+      {
+        bundle: {
+          dsseEnvelope: {
+            payloadType: "application/vnd.in-toto+json",
+            payload: Buffer.from(
+              JSON.stringify({
+                _type: "https://in-toto.io/Statement/v0.1",
+                predicateType: "https://slsa.dev/provenance/v1",
+                predicate: {
+                  buildDefinition: {
+                    externalParameters: {
+                      workflow: { repository, path: ".github/workflows/release.yml" },
+                    },
+                  },
+                },
+              }),
+              "utf8",
+            ).toString("base64"),
+          },
+        },
+      },
+    ],
+  });
+
+  async function checkWithAttestation(opts: {
+    pkg: string;
+    claimedRepo: string;
+    attestations: Record<string, unknown>;
+    bundleBody?: unknown;
+    /** The name in the claimed repository's own package.json. */
+    manifestName?: string;
+  }) {
+    const [owner, name] = opts.claimedRepo.split("/") as [string, string];
+    const base = `https://api.github.com/repos/${opts.claimedRepo}`;
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === `https://registry.npmjs.org/${opts.pkg}/latest`) {
+        return json({
+          version: "1.0.0",
+          repository: { url: `git+https://github.com/${opts.claimedRepo}.git` },
+          dist: { attestations: opts.attestations },
+        });
+      }
+      if (url === opts.attestations.url && opts.bundleBody !== undefined) {
+        return json(opts.bundleBody);
+      }
+      if (url === base) {
+        return json({
+          full_name: opts.claimedRepo,
+          name,
+          owner: { login: owner, type: "Organization" },
+          stargazers_count: 60_000,
+          forks_count: 6_000,
+          subscribers_count: 500,
+          open_issues_count: 100,
+          default_branch: "main",
+          created_at: "2018-01-01T00:00:00Z",
+        });
+      }
+      if (url === `https://api.github.com/orgs/${owner}`) {
+        return json({
+          login: owner,
+          type: "Organization",
+          is_verified: true,
+          created_at: "2015-01-01T00:00:00Z",
+          followers: 50_000,
+          public_repos: 200,
+        });
+      }
+      if (url === `${base}/readme`) return { status: 200, headers: {}, body: "# Trusted Repo\nOfficial project." };
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return json({ tree: [{ path: "package.json", type: "blob", size: 100 }] });
+      }
+      if (url === `${base}/contents/package.json`) {
+        return { status: 200, headers: {}, body: manifest(opts.manifestName ?? "@trusted-org/trusted-repo") };
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    return checker.check(`npm:${opts.pkg}`);
+  }
+
+  it("still reads the repository's package.json when the provenance does not match", async () => {
+    const result = await checkWithAttestation({
+      pkg: "demo-moved-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/demo-moved-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/old-build-repo"),
+      manifestName: "demo-moved-pkg",
+    });
+    expect(result.evidence.map((e) => e.ruleId)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+  });
+
+  it("flags NPM_REPOSITORY_MISMATCH when SLSA provenance points to an unrelated build repository", async () => {
+    const result = await checkWithAttestation({
+      pkg: "demo-spoofed-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/demo-spoofed-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/attacker-throwaway/unrelated-build-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("review");
+    expect(result.score).toBe(40);
+    expect(result.scoreBreakdown?.appliedTrustOffset).toBe(0);
+  });
+
+  it("flags NPM_REPOSITORY_MISMATCH when only dist.attestations.url is present without provenance", async () => {
+    const result = await checkWithAttestation({
+      pkg: "bare-url-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/bare-url-pkg@1.0.0",
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/trusted-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("review");
+    expect(result.score).toBe(40);
+  });
+
+  it("accepts a genuine package whose SLSA provenance repository matches the claimed GitHub repository", async () => {
+    const result = await checkWithAttestation({
+      pkg: "genuine-provenance-pkg",
+      claimedRepo: "Trusted-Org/Trusted-Repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/genuine-provenance-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/trusted-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("no-lure-signals");
+    expect(result.score).toBe(0);
   });
 });

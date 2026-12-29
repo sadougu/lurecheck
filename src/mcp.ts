@@ -3,9 +3,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
-import { localizeCheckError } from "./i18n.js";
+
+import { formatCollectorName, localizeCheckError, localizeUnreadableError } from "./i18n.js";
+
 import { extractTargetsDetailed } from "./parse-command.js";
-import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
+import { detectLang, failureHint, formatResult, formatScanReport, resultSubject, verdictLabel } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
 import { formatTargetLabel } from "./target.js";
@@ -230,7 +232,11 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
       ...serializeResult(entry.result, lang),
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1000),
+      agent: entry.agent,
+      error: sanitizeInlineText(localizeUnreadableError(entry, lang), 300),
+    })),
     truncated: report.truncated,
     uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t)),
   };
@@ -241,22 +247,33 @@ function resolveLang(lang?: Lang): Lang {
 }
 
 function formatEdgeNote(r: CheckResult, lang: Lang): string {
-  const label = VERDICT_LABEL[r.verdict][lang];
   const error = localizeCheckError(r, lang);
-  if (error) {
-    const cleanErr = sanitizeInlineText(error, 300);
-    return lang === "zh" ? `${label}（${cleanErr}）` : cleanErr;
-  }
+  if (error) return sanitizeInlineText(error, 300);
+
+  const parts: string[] = [];
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
-    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
-    return lang === "zh" ? `${label}（缺少：${missing}）` : `${label} (missing: ${missing})`;
+    const missingSep = lang === "zh" ? "、" : ", ";
+    const missing = r.coverage.missing
+      .map((m) => sanitizeInlineText(formatCollectorName(m, lang), 80))
+      .join(missingSep);
+    parts.push(lang === "zh" ? `缺少：${missing}` : `missing: ${missing}`);
   }
-  return label;
+
+  const reason =
+    r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
+  if (reason) {
+    const rawResetAt = r.resetAt ?? r.coverage.resetAt;
+    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
+    const hint = failureHint(reason, lang, resetAt);
+    if (hint) parts.push(sanitizeInlineText(hint, 300));
+  }
+
+  return parts.join(lang === "zh" ? "；" : "; ");
 }
 
 const GUIDANCE =
   "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; " +
-  "no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
+  "no-lure-signals = no provenance or local SKILL.md lure red flags (lurecheck does not scan arbitrary code); incomplete = say the check could not finish.";
 
 function trustWeight(r: CheckResult): number {
   return r.trust.reduce((s, e) => s + e.weight, 0);
@@ -275,7 +292,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     {
       title: "Check a repository, skill or MCP server before installing it",
       description:
-        "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: " +
+        "Checks whether a GitHub repository (or the repo behind an npm or PyPI package, e.g. npm:<package> or pypi:<package>) is a lure or an impersonation: " +
         "downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, " +
         "plus trust signals such as verified organizations and the official MCP Registry. " +
         "Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " +
@@ -372,11 +389,15 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     {
       title: "Rank candidate repositories by provenance",
       description:
-        "When a search turns up several repos, skills or MCP servers that claim to do the same thing, " +
+        "When a search turns up several GitHub repos, npm packages (npm:<package>), PyPI packages (pypi:<package>), skills or MCP servers that claim to do the same thing, " +
         "checks each and orders them from most to least trustworthy. Use it before recommending one. " +
         GUIDANCE,
       inputSchema: {
-        targets: z.array(z.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        targets: z
+          .array(z.string())
+          .min(1)
+          .max(8)
+          .describe("Candidate targets: owner/repo, GitHub URLs, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema
           .optional()
           .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
@@ -399,14 +420,15 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "：" : ": ";
         const trustSep = activeLang === "zh" ? "；" : "; ";
+        const edgeNote = isEdge ? formatEdgeNote(r, activeLang) : "";
         const note = r.evidence[0]
           ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}`
-          : isEdge
-            ? `${sep}${formatEdgeNote(r, activeLang)}`
+          : edgeNote
+            ? `${sep}${edgeNote}`
             : r.trust.length > 0
               ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]`
               : "";
-        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} — ${r.verdict}${scorePart}${flagPart}${note}`;
+        return `${i + 1}. ${resultSubject(r)} — ${verdictLabel(r, activeLang)}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -423,19 +445,28 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       title: "Scan local MCP configs and installed skill directories",
       description:
         "Audits locally configured MCP servers and installed agent skill directories across coding agents " +
-        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands " +
-        "or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit " +
-        "config files or skill directories. " +
+        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI), including offline lure checks " +
+        "on local SKILL.md files, without executing commands or reading secret fields (env, headers, tokens). " +
+        "Omit paths to auto-discover local configs (pass cwd to set the project root directory when the host working " +
+        "directory differs), or pass explicit config files, skill directories, or project root directories in paths. " +
         GUIDANCE,
       inputSchema: {
         paths: z
           .array(z.string())
           .optional()
-          .describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+          .describe(
+            "Optional config files, skill directories, or project root directories to scan; omit to auto-discover local agent configs",
+          ),
         scope: z
           .enum(["user", "project", "all"])
           .optional()
           .describe("Discovery scope when paths is omitted (default: all)"),
+        cwd: z
+          .string()
+          .optional()
+          .describe(
+            "Optional project root directory for project-scope discovery (scope: 'project' or 'all') and resolving relative paths",
+          ),
         lang: langSchema
           .optional()
           .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
@@ -443,12 +474,13 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ paths, scope, lang }) => {
+    async ({ paths, scope, cwd, lang }) => {
       const activeLang = resolveLang(lang);
       try {
         const report = await scanLocalConfigs(checker, {
           paths: paths && paths.length > 0 ? paths : undefined,
           scope: scope ?? "all",
+          ...(cwd !== undefined ? { cwd } : {}),
         });
         return {
           content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
@@ -456,7 +488,10 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         };
       } catch (err) {
         if (err instanceof ScanPathError)
-          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
+          return {
+            isError: true,
+            content: [{ type: "text", text: sanitizeInlineText(err.localized[activeLang], 1000) }],
+          };
         throw err;
       }
     },

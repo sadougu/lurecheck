@@ -115,21 +115,41 @@ npx lurecheck scan
 
 その後、Codex で `/hooks` を実行し、新しいフックを信頼済みにしてください。確認していないフックは Codex にスキップされます。
 
+### Copilot CLI *（試験的）*
+
+次の内容を `~/.copilot/hooks/lurecheck.json`、またはプロジェクトの `.github/hooks/lurecheck.json` として保存します。
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### フックの動作
 
-| 判定 | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | 常に拒否 | 常に拒否 | 常に拒否 |
-| `high` | 拒否 | 拒否 | 拒否 |
-| `review` | 確認を求める | 確認を求める | 通す¹ |
-| `incomplete` | 警告付きで通す | 警告付きで通す | 通す（警告は stderr） |
-| `no-lure-signals`、`not-found` | 何も表示しない | 何も表示しない | 何も表示しない |
+| 判定 | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | 常に拒否 | 常に拒否 | 常に拒否 | 常に拒否 |
+| `high` | 拒否 | 拒否 | 拒否 | 拒否 |
+| `review` | 確認を求める | 確認を求める | 通す¹ | 確認を求める |
+| `incomplete` | 警告付きで通す | 警告付きで通す | 通す（警告は stderr） | 警告付きで通す |
+| `no-lure-signals`、`not-found` | 何も表示しない | 何も表示しない | 何も表示しない | 何も表示しない |
 
 ¹ Codex のフックは拒否のみ可能で、確認を求めることはできません。そのため Codex 自身の承認設定に従います。
 
-特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。どちらを設定しても `known-malicious` は通りません。
+特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code、Cursor、Copilot CLI）。どちらを設定しても `known-malicious` は通りません。
 
-1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。
+1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。時間切れの前に見つかった問題は有効です。
 
 ### 確認するコマンド
 
@@ -197,6 +217,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
 `--scope user` や `--scope project` で範囲を絞れます。ファイルやフォルダーの指定も可能です：`lurecheck scan ./skills .mcp.json`
 
+スキルについては、ローカルの `SKILL.md` もネットワーク通信なしで読み取り、README と同じ兆候（難読化されたコマンド、アーカイブのダウンロード、ファイル共有サイトへのリンク、セキュリティ警告を無視させる説明）を探します。
+
 `scan` はファイルを読むだけで、MCP サーバーを起動しません。`env` の値、ヘッダー、URL 内の認証情報は出力に含めません。
 
 ## 判定の仕組み
@@ -232,7 +254,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 | 分類 | 加点するルール |
 |---|---|
 | **アーカイブとリンク** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（`Software_v1.8.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、短縮 URL）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
-| **パッケージとエージェントの自称** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（パッケージが名乗るリポジトリに、そのパッケージへの言及がない。npm では、リポジトリ側のパッケージ名が異なる場合も含む）、`AGENT_ARTIFACT_AS_BINARY`（マニフェストがなく、アーカイブからインストールする「skill」や「MCP サーバー」） |
+| **パッケージとエージェントの自称** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（パッケージが名乗るリポジトリに、そのパッケージへの言及がない。npm では、リポジトリ側のパッケージ名が異なる場合も含む）、`AGENT_ARTIFACT_AS_BINARY`（マニフェストがなく、アーカイブからインストールする「skill」や「MCP サーバー」）、`NEWLY_PUBLISHED_PACKAGE`（パッケージまたは最新バージョンの公開から 48 時間未満） |
 | **履歴と身元** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
 | **人気と誘導** | `STAR_BURST_THEN_FLAT`、`STARS_WITHOUT_ENGAGEMENT`、`FAKE_METRIC_BADGES`、`BYPASS_WARNINGS_COACHING`、`PIRACY_BAIT`、`ISSUES_DISABLED` |
 
@@ -240,7 +262,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 |---|---|
 | `VERIFIED_ORGANIZATION` | ドメイン認証済みの GitHub 組織が公開 |
 | `OFFICIAL_MCP_REGISTRY` | 公式 MCP Registry に登録済み。`io.github.*` よりベンダー自身のドメインを高く評価 |
-| `NPM_PROVENANCE` | npm パッケージに provenance がある（有無のみ確認し、署名は検証しません） |
+| `NPM_PROVENANCE` | npm パッケージに、名乗っているリポジトリと一致する provenance がある（署名は検証しません） |
 | `CI_BUILT_RELEASES` | リリースファイルを CI がアップロード。チェックサムや署名があればさらに減点 |
 | `ESTABLISHED_OWNER` | アカウント作成から 3 年以上、かつフォロワー 100 人以上 |
 | `ORGANIC_ENGAGEMENT` | フォーク、ウォッチ、Issue がある |
@@ -252,17 +274,17 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ## CLI リファレンス
 
 ```text
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
-lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
+lurecheck hook [--agent claude|codex|cursor|copilot]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
-lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
+lurecheck update-ioc [--lang en|zh]           既知の悪性リポジトリ一覧を更新
 ```
 
 **対象：** `owner/repo`、任意の GitHub URL、`github:owner/repo`、`npm:<package>`、`pypi:<package>`、npmjs.com や pypi.org のパッケージページ、または npm パッケージ名のみ。
 
-`--no-ioc` は既知の悪性リポジトリ一覧を無効にします。パイプに渡した場合や `--json` を付けた場合は JSON で出力します。CLI の表示言語は英語と中国語です。
+`--no-ioc` は既知の悪性リポジトリ一覧を無効にします。パイプに渡した場合や `--json` を付けた場合は JSON で出力します。CLI の表示言語は英語と中国語です。`--min-package-age-hours <時間>` で、npm・PyPI パッケージを新しいとみなす時間を変更できます。`0` でこのシグナルを無効にします。
 
 | 環境変数 | 既定値 | 用途 |
 |---|---|---|
@@ -270,6 +292,7 @@ lurecheck update-ioc                          既知の悪性リポジトリ一�
 | `LURECHECK_ALLOW` | | `high` 判定でもフックが通す対象（カンマ区切り） |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` にすると、`high` の対象を拒否せず確認を求める |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | フックの確認の制限時間（ミリ秒） |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | 公開からこの時間に満たないパッケージやバージョンを新しいとみなす（`--min-package-age-hours` と同じ）。`0` で無効 |
 | `LURECHECK_IOC_FILE` | | 独自のブロックリスト。1 行に `owner/repo` か URL を 1 つ |
 | `LURECHECK_NO_IOC` | | `1` で既知の悪性リポジトリ一覧を無効化（`--no-ioc` と同じ） |
 | `LURECHECK_NO_GH` | | `1` で `gh` CLI からのトークン取得を無効化 |
