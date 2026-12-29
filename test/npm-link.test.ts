@@ -516,3 +516,136 @@ describe("reading files of the claimed repository", () => {
     expect(result.coverage.missing).toContain("npmLinkFiles");
   });
 });
+
+describe("npm provenance source repository verification", () => {
+  const slsaBundle = (repository: string) => ({
+    attestations: [
+      {
+        bundle: {
+          dsseEnvelope: {
+            payloadType: "application/vnd.in-toto+json",
+            payload: Buffer.from(
+              JSON.stringify({
+                _type: "https://in-toto.io/Statement/v0.1",
+                predicateType: "https://slsa.dev/provenance/v1",
+                predicate: {
+                  buildDefinition: {
+                    externalParameters: {
+                      workflow: { repository, path: ".github/workflows/release.yml" },
+                    },
+                  },
+                },
+              }),
+              "utf8",
+            ).toString("base64"),
+          },
+        },
+      },
+    ],
+  });
+
+  async function checkWithAttestation(opts: {
+    pkg: string;
+    claimedRepo: string;
+    attestations: Record<string, unknown>;
+    bundleBody?: unknown;
+  }) {
+    const [owner, name] = opts.claimedRepo.split("/") as [string, string];
+    const base = `https://api.github.com/repos/${opts.claimedRepo}`;
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === `https://registry.npmjs.org/${opts.pkg}/latest`) {
+        return json({
+          version: "1.0.0",
+          repository: { url: `git+https://github.com/${opts.claimedRepo}.git` },
+          dist: { attestations: opts.attestations },
+        });
+      }
+      if (url === opts.attestations.url && opts.bundleBody !== undefined) {
+        return json(opts.bundleBody);
+      }
+      if (url === base) {
+        return json({
+          full_name: opts.claimedRepo,
+          name,
+          owner: { login: owner, type: "Organization" },
+          stargazers_count: 60_000,
+          forks_count: 6_000,
+          subscribers_count: 500,
+          open_issues_count: 100,
+          default_branch: "main",
+          created_at: "2018-01-01T00:00:00Z",
+        });
+      }
+      if (url === `https://api.github.com/orgs/${owner}`) {
+        return json({
+          login: owner,
+          type: "Organization",
+          is_verified: true,
+          created_at: "2015-01-01T00:00:00Z",
+          followers: 50_000,
+          public_repos: 200,
+        });
+      }
+      if (url === `${base}/readme`) return { status: 200, headers: {}, body: "# Trusted Repo\nOfficial project." };
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return json({ tree: [{ path: "package.json", type: "blob", size: 100 }] });
+      }
+      if (url === `${base}/contents/package.json`) {
+        return { status: 200, headers: {}, body: manifest("@trusted-org/trusted-repo") };
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    return checker.check(`npm:${opts.pkg}`);
+  }
+
+  it("flags NPM_REPOSITORY_MISMATCH when SLSA provenance points to an unrelated build repository", async () => {
+    const result = await checkWithAttestation({
+      pkg: "demo-spoofed-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/demo-spoofed-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/attacker-throwaway/unrelated-build-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("review");
+    expect(result.score).toBe(40);
+    expect(result.scoreBreakdown?.appliedTrustOffset).toBe(0);
+  });
+
+  it("flags NPM_REPOSITORY_MISMATCH when only dist.attestations.url is present without provenance", async () => {
+    const result = await checkWithAttestation({
+      pkg: "bare-url-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/bare-url-pkg@1.0.0",
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/trusted-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("review");
+    expect(result.score).toBe(40);
+  });
+
+  it("accepts a genuine package whose SLSA provenance repository matches the claimed GitHub repository", async () => {
+    const result = await checkWithAttestation({
+      pkg: "genuine-provenance-pkg",
+      claimedRepo: "Trusted-Org/Trusted-Repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/genuine-provenance-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/trusted-repo"),
+    });
+    expect(result.evidence.map((e) => e.ruleId)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).toContain("NPM_PROVENANCE");
+    expect(result.verdict).toBe("no-lure-signals");
+    expect(result.score).toBe(0);
+  });
+});

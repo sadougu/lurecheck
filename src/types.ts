@@ -287,6 +287,8 @@ export interface NpmInfo {
   /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
   repositoryHost?: string;
   hasProvenance: boolean;
+  /** True when the SLSA provenance attestation's source repository matches `repository`. */
+  provenanceMatchesRepo?: boolean;
   latest: string | null;
 }
 

@@ -3008,9 +3008,92 @@ function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
     ...external?.host ? { repositoryHost: external.host } : {}
   };
 }
+var NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
+var MAX_ATTESTATION_BODY_BYTES = 1024 * 1024;
+var IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
+var SLSA_PROVENANCE_PREFIX = "https://slsa.dev/provenance/";
 function extractProvenance(version) {
   const att = version?.dist?.attestations;
-  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+  return Boolean(att && typeof att === "object" && att.provenance);
+}
+function parseNpmAttestationUrl(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.origin !== NPM_REGISTRY_ORIGIN || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+function isDirectGithubRepoUri(raw) {
+  try {
+    const parsed = new URL(raw.trim().replace(/^git\+/i, ""));
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && (host === "github.com" || host === "www.github.com");
+  } catch {
+    return false;
+  }
+}
+function extractSlsaRepoUri(statement) {
+  if (!statement || typeof statement !== "object") return null;
+  const s = statement;
+  if (typeof s.predicateType !== "string" || !s.predicateType.startsWith(SLSA_PROVENANCE_PREFIX)) return null;
+  const v1Repo = s.predicate?.buildDefinition?.externalParameters?.workflow?.repository;
+  if (typeof v1Repo === "string" && v1Repo.trim()) return v1Repo.trim();
+  const v02Uri = s.predicate?.invocation?.configSource?.uri;
+  if (typeof v02Uri === "string" && v02Uri.trim()) return v02Uri.trim();
+  return null;
+}
+function attestationMatchesRepo(body, claimedRepo) {
+  if (Buffer.byteLength(body, "utf8") > MAX_ATTESTATION_BODY_BYTES) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object") return false;
+  const attestations = parsed.attestations;
+  if (!Array.isArray(attestations)) return false;
+  const want = refKey(claimedRepo);
+  for (const entry of attestations) {
+    if (!entry || typeof entry !== "object") continue;
+    const envelope = entry.bundle?.dsseEnvelope;
+    if (!envelope || envelope.payloadType !== IN_TOTO_PAYLOAD_TYPE) continue;
+    if (typeof envelope.payload !== "string" || !envelope.payload) continue;
+    let statement;
+    try {
+      const decoded = Buffer.from(envelope.payload, "base64").toString("utf8");
+      statement = JSON.parse(decoded);
+    } catch {
+      continue;
+    }
+    const repoUri = extractSlsaRepoUri(statement);
+    if (!repoUri || !isDirectGithubRepoUri(repoUri)) continue;
+    const attestedRef = githubRefFromString(repoUri);
+    if (attestedRef && refKey(attestedRef) === want) return true;
+  }
+  return false;
+}
+async function verifyProvenanceRepo(http, version, claimedRepo, signal, onStale) {
+  if (!claimedRepo || !extractProvenance(version)) return false;
+  const attestationUrl = parseNpmAttestationUrl(version?.dist?.attestations?.url);
+  if (!attestationUrl) return false;
+  try {
+    const { response, stale, fetchedAt } = await http.get(
+      attestationUrl,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal,
+      { maxBodyBytes: MAX_ATTESTATION_BODY_BYTES }
+    );
+    if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+    if (response.status !== 200) return false;
+    return attestationMatchesRepo(response.body, claimedRepo);
+  } catch {
+    return false;
+  }
 }
 async function lookupNpm(http, name, signal, onStale) {
   const isScoped = name.startsWith("@");
@@ -3031,10 +3114,13 @@ async function lookupNpm(http, name, signal, onStale) {
     if (version2) {
       const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
       if (repoFields2.repository || repoFields2.repositoryHost) {
+        const hasProvenance2 = extractProvenance(version2);
+        const provenanceMatchesRepo2 = await verifyProvenanceRepo(http, version2, repoFields2.repository, signal, onStale);
         return {
           name,
           ...repoFields2,
-          hasProvenance: extractProvenance(version2),
+          hasProvenance: hasProvenance2,
+          provenanceMatchesRepo: provenanceMatchesRepo2,
           latest: version2.version ?? null
         };
       }
@@ -3051,7 +3137,9 @@ async function lookupNpm(http, name, signal, onStale) {
     version?.bugs ?? data.bugs,
     version?.homepage ?? data.homepage
   );
-  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
+  const hasProvenance = extractProvenance(version);
+  const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
+  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest };
 }
 var PYPI_URL_PRIORITY = [
   "source",
@@ -3608,7 +3696,7 @@ function readmeOrPathsNameNpm(npm, meta, readme, tree) {
 var wordsOf = (value) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 function npmLinkFiles(data) {
   const { npm, meta, readme, tree } = data;
-  if (!npm || npm.hasProvenance || !meta || readme === void 0 || !tree) return [];
+  if (!npm || npm.provenanceMatchesRepo === true || !meta || readme === void 0 || !tree) return [];
   const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
   if (mention === "named") return [];
   const { scope, unscoped } = splitNpmName(npm.name);
@@ -3675,7 +3763,7 @@ function otherNameInRepo(foo, tree, files) {
 }
 var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
-  if (!npm || npm.hasProvenance) return null;
+  if (!npm || npm.provenanceMatchesRepo === true) return null;
   if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
   const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
   if (mention === "named") return null;
@@ -3684,6 +3772,8 @@ var npmRepositoryMismatch = (ctx) => {
   if (files.some((f) => fileVouchesForNpm(npm, owner, f))) return null;
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  const provPhraseEn = npm.hasProvenance ? "has no matching provenance" : "has no provenance";
+  const provPhraseZh = npm.hasProvenance ? "\u6CA1\u6709\u5339\u914D\u7684\u6765\u6E90\u8BC1\u660E" : "\u6CA1\u6709\u6765\u6E90\u8BC1\u660E";
   if (mention === "word") {
     const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
     if (!otherName) return null;
@@ -3693,8 +3783,8 @@ var npmRepositoryMismatch = (ctx) => {
       "signal",
       40,
       {
-        en: `npm package "${pkgDisplay}" has no provenance, and ${fullNameDisplay} names its package "${otherDisplay}"`,
-        zh: `npm \u5305 "${pkgDisplay}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u800C ${fullNameDisplay} \u91CC\u7684\u5305\u540D\u662F "${otherDisplay}"`
+        en: `npm package "${pkgDisplay}" ${provPhraseEn}, and ${fullNameDisplay} names its package "${otherDisplay}"`,
+        zh: `npm \u5305 "${pkgDisplay}" ${provPhraseZh}\uFF0C\u800C ${fullNameDisplay} \u91CC\u7684\u5305\u540D\u662F "${otherDisplay}"`
       },
       {
         en: `"${pkgDisplay}" may be an older name of the same package, or somebody else may have taken the name, so that repository's reputation does not verify it. If you want the package that ${fullNameDisplay} publishes now, check "${otherDisplay}" instead.`,
@@ -3708,12 +3798,12 @@ var npmRepositoryMismatch = (ctx) => {
     "signal",
     40,
     {
-      en: `npm package "${pkgDisplay}" has no provenance and ${fullNameDisplay} does not mention it`,
-      zh: `npm \u5305 "${pkgDisplay}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u4E14 ${fullNameDisplay} \u672A\u63D0\u53CA\u8BE5\u5305`
+      en: `npm package "${pkgDisplay}" ${provPhraseEn} and ${fullNameDisplay} does not mention it`,
+      zh: `npm \u5305 "${pkgDisplay}" ${provPhraseZh}\uFF0C\u4E14 ${fullNameDisplay} \u672A\u63D0\u53CA\u8BE5\u5305`
     },
     {
-      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
-      zh: `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728\u7F3A\u5C11 npm \u6765\u6E90\u8BC1\u660E\u4E14 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+      en: npm.hasProvenance ? `Any npm package can put any GitHub URL in package.json. Without npm provenance matching ${fullNameDisplay} or a reference from that repository, its reputation does not verify this package.` : `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: npm.hasProvenance ? `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728\u7F3A\u5C11\u4E0E ${fullNameDisplay} \u5339\u914D\u7684 npm \u6765\u6E90\u8BC1\u660E\u4E14\u8BE5\u4ED3\u5E93\u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002` : `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728\u7F3A\u5C11 npm \u6765\u6E90\u8BC1\u660E\u4E14 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
     },
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
   );
@@ -3981,7 +4071,7 @@ var organicEngagement = ({ meta }) => {
   );
 };
 var npmProvenance = ({ data }) => {
-  if (!(data.npm?.hasProvenance && data.npm.repository)) return null;
+  if (!(data.npm?.hasProvenance && data.npm.provenanceMatchesRepo === true && data.npm.repository)) return null;
   const pkg = sanitizeInlineText(data.npm.name);
   const ver = sanitizeInlineText(data.npm.latest ?? "");
   return ev(
@@ -3990,8 +4080,8 @@ var npmProvenance = ({ data }) => {
     -15,
     { en: "npm package was published with provenance", zh: "npm \u5305\u5E26\u6709\u6765\u6E90\u8BC1\u660E\uFF08provenance\uFF09" },
     {
-      en: `${pkg}@${ver} carries a provenance attestation (presence checked, signature not verified).`,
-      zh: `${pkg}@${ver} \u9644\u5E26\u6765\u6E90\u8BC1\u660E\uFF08\u53EA\u68C0\u67E5\u4E86\u662F\u5426\u5B58\u5728\uFF0C\u672A\u9A8C\u8BC1\u7B7E\u540D\uFF09\u3002`
+      en: `${pkg}@${ver} carries a provenance attestation matching this repository (repository checked, signature not verified).`,
+      zh: `${pkg}@${ver} \u9644\u5E26\u4E0E\u8BE5\u4ED3\u5E93\u5339\u914D\u7684\u6765\u6E90\u8BC1\u660E\uFF08\u5DF2\u6838\u5BF9\u4ED3\u5E93\uFF0C\u672A\u9A8C\u8BC1\u7B7E\u540D\uFF09\u3002`
     }
   );
 };

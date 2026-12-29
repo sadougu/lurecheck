@@ -90,12 +90,14 @@ describe("registries", () => {
       name: "pkg-a",
       repository: { owner: "acme", repo: "pkg-a" },
       hasProvenance: true,
+      provenanceMatchesRepo: false,
       latest: "1.0.0",
     });
     expect(await lookupNpm(http, "pkg-empty-att")).toEqual({
       name: "pkg-empty-att",
       repository: { owner: "acme", repo: "pkg-b" },
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "1.0.0",
     });
     expect(await lookupNpm(http, "missing-pkg")).toBeNull();
@@ -145,19 +147,22 @@ describe("registries", () => {
       expect(await lookupNpm(http, "fast-pkg")).toEqual({
         name: "fast-pkg",
         repository: { owner: "acme", repo: "fast-pkg" },
-        hasProvenance: true,
+        hasProvenance: false,
+        provenanceMatchesRepo: false,
         latest: "2.3.4",
       });
       expect(await lookupNpm(http, "@acme/scoped-fast")).toEqual({
         name: "@acme/scoped-fast",
         repository: { owner: "acme", repo: "scoped-fast" },
         hasProvenance: true,
+        provenanceMatchesRepo: false,
         latest: "3.1.0",
       });
       expect(await lookupNpm(http, "homepage-pkg")).toEqual({
         name: "homepage-pkg",
         repository: { owner: "acme", repo: "homepage-pkg" },
         hasProvenance: false,
+        provenanceMatchesRepo: false,
         latest: "0.1.0",
       });
       expect(urls).toEqual([
@@ -259,24 +264,28 @@ describe("registries", () => {
       name: "no-latest",
       repository: { owner: "acme", repo: "no-latest" },
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: null,
     });
     expect(await lookupNpm(http, "method-not-allowed")).toEqual({
       name: "method-not-allowed",
       repository: { owner: "acme", repo: "method-not-allowed" },
       hasProvenance: true,
+      provenanceMatchesRepo: false,
       latest: "1.2.0",
     });
     expect(await lookupNpm(http, "server-err-latest")).toEqual({
       name: "server-err-latest",
       repository: { owner: "acme", repo: "server-err-latest" },
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "4.0.0",
     });
     expect(await lookupNpm(http, "@acme/scoped")).toEqual({
       name: "@acme/scoped",
       repository: { owner: "acme", repo: "scoped" },
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "3.0.0",
     });
     expect(urls).toEqual([
@@ -327,6 +336,7 @@ describe("registries", () => {
       repositoryUrl: "git+https://gitlab.com/acme/tool.git",
       repositoryHost: "gitlab.com",
       hasProvenance: true,
+      provenanceMatchesRepo: false,
       latest: "1.2.3",
     });
     expect(await lookupNpm(http, "gitlab-shorthand")).toEqual({
@@ -335,6 +345,7 @@ describe("registries", () => {
       repositoryUrl: "gitlab:acme/shorthand-tool",
       repositoryHost: "gitlab.com",
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "0.4.0",
     });
     expect(await lookupNpm(http, "bitbucket-ssh")).toEqual({
@@ -343,6 +354,7 @@ describe("registries", () => {
       repositoryUrl: "git@bitbucket.org:acme/bb-tool.git",
       repositoryHost: "bitbucket.org",
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "2.0.0",
     });
     expect(await lookupNpm(http, "codeberg-bugs")).toEqual({
@@ -351,6 +363,7 @@ describe("registries", () => {
       repositoryUrl: "https://codeberg.org/acme/cb-tool/issues",
       repositoryHost: "codeberg.org",
       hasProvenance: false,
+      provenanceMatchesRepo: false,
       latest: "0.9.1",
     });
     expect(urls).toEqual([
@@ -359,6 +372,258 @@ describe("registries", () => {
       "https://registry.npmjs.org/bitbucket-ssh/latest",
       "https://registry.npmjs.org/codeberg-bugs/latest",
     ]);
+  });
+
+  it("verifies SLSA provenance source repository against claimed GitHub repo and fails closed on spoofed or invalid payloads", async () => {
+    const encodeBundle = (statements: unknown[], payloadType = "application/vnd.in-toto+json") =>
+      JSON.stringify({
+        attestations: statements.map((stmt) => ({
+          bundle: {
+            dsseEnvelope: {
+              payloadType,
+              payload: Buffer.from(JSON.stringify(stmt), "utf8").toString("base64"),
+            },
+          },
+        })),
+      });
+
+    const slsaV1 = (repository: string) => ({
+      _type: "https://in-toto.io/Statement/v0.1",
+      predicateType: "https://slsa.dev/provenance/v1",
+      predicate: {
+        buildDefinition: {
+          externalParameters: {
+            workflow: { repository, path: ".github/workflows/release.yml" },
+          },
+        },
+      },
+    });
+
+    const slsaV02 = (uri: string) => ({
+      _type: "https://in-toto.io/Statement/v0.1",
+      predicateType: "https://slsa.dev/provenance/v0.2",
+      predicate: {
+        invocation: { configSource: { uri } },
+      },
+    });
+
+    const publishStmt = {
+      _type: "https://in-toto.io/Statement/v0.1",
+      predicateType: "https://github.com/npm/provenance/tree/main/docs/publish-attestation",
+      predicate: { name: "matching-v1", version: "1.0.0" },
+    };
+
+    const fetchedUrls: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      fetchedUrls.push(url);
+      if (url === "https://registry.npmjs.org/matching-v1/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/Trusted-Org/Trusted-Repo.git" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/matching-v1@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/matching-v1@1.0.0") {
+        return {
+          status: 200,
+          headers: {},
+          body: encodeBundle([publishStmt, slsaV1("https://github.com/trusted-org/trusted-repo")]),
+        };
+      }
+      if (url === "https://registry.npmjs.org/matching-v02/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "2.0.0",
+            repository: "github:acme/v02-pkg",
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/matching-v02@2.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v0.2" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/matching-v02@2.0.0") {
+        return {
+          status: 200,
+          headers: {},
+          body: encodeBundle([slsaV02("git+https://github.com/acme/v02-pkg@refs/tags/v2.0.0")]),
+        };
+      }
+      if (url === "https://registry.npmjs.org/spoofed-pkg/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo.git" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/spoofed-pkg@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/spoofed-pkg@1.0.0") {
+        return {
+          status: 200,
+          headers: {},
+          body: encodeBundle([slsaV1("https://github.com/attacker-throwaway/unrelated-build-repo")]),
+        };
+      }
+      if (url === "https://registry.npmjs.org/ssrf-host/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo" },
+            dist: {
+              attestations: {
+                url: "https://attacker.example/-/npm/v1/attestations/ssrf-host@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/bad-json/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/bad-json@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/bad-json@1.0.0") {
+        return { status: 200, headers: {}, body: "{not valid json" };
+      }
+      if (url === "https://registry.npmjs.org/bad-base64/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/bad-base64@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/bad-base64@1.0.0") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            attestations: [
+              { bundle: { dsseEnvelope: { payloadType: "application/vnd.in-toto+json", payload: "!!!not-json!!!" } } },
+            ],
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/fetch-error/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/fetch-error@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/fetch-error@1.0.0") {
+        throw new Error("network failure");
+      }
+      if (url === "https://registry.npmjs.org/oversized/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "1.0.0",
+            repository: { url: "https://github.com/trusted-org/trusted-repo" },
+            dist: {
+              attestations: {
+                url: "https://registry.npmjs.org/-/npm/v1/attestations/oversized@1.0.0",
+                provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+              },
+            },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/-/npm/v1/attestations/oversized@1.0.0") {
+        const valid = encodeBundle([slsaV1("https://github.com/trusted-org/trusted-repo")]);
+        return { status: 200, headers: {}, body: `${valid}${" ".repeat(1024 * 1024)}` };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const http = new Http({ transport, cacheDir: null });
+
+    expect(await lookupNpm(http, "matching-v1")).toEqual({
+      name: "matching-v1",
+      repository: { owner: "Trusted-Org", repo: "Trusted-Repo" },
+      hasProvenance: true,
+      provenanceMatchesRepo: true,
+      latest: "1.0.0",
+    });
+    expect(await lookupNpm(http, "matching-v02")).toEqual({
+      name: "matching-v02",
+      repository: { owner: "acme", repo: "v02-pkg" },
+      hasProvenance: true,
+      provenanceMatchesRepo: true,
+      latest: "2.0.0",
+    });
+    expect(await lookupNpm(http, "spoofed-pkg")).toEqual({
+      name: "spoofed-pkg",
+      repository: { owner: "trusted-org", repo: "trusted-repo" },
+      hasProvenance: true,
+      provenanceMatchesRepo: false,
+      latest: "1.0.0",
+    });
+    expect(await lookupNpm(http, "ssrf-host")).toEqual({
+      name: "ssrf-host",
+      repository: { owner: "trusted-org", repo: "trusted-repo" },
+      hasProvenance: true,
+      provenanceMatchesRepo: false,
+      latest: "1.0.0",
+    });
+    expect(fetchedUrls).not.toContain("https://attacker.example/-/npm/v1/attestations/ssrf-host@1.0.0");
+    expect((await lookupNpm(http, "bad-json"))?.provenanceMatchesRepo).toBe(false);
+    expect((await lookupNpm(http, "bad-base64"))?.provenanceMatchesRepo).toBe(false);
+    expect((await lookupNpm(http, "fetch-error"))?.provenanceMatchesRepo).toBe(false);
+    expect((await lookupNpm(http, "oversized"))?.provenanceMatchesRepo).toBe(false);
   });
 
   it("falls back to the packument when /latest names no repository", async () => {

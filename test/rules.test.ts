@@ -481,10 +481,25 @@ describe("hardening rules & evasion fixes", () => {
     expect(res.verdict).toBe("review");
     expect(res.score).toBe(40);
 
-    // Same package WITH provenance is accepted.
-    const withProv = { ...spoofed, npm: { ...spoofed.npm!, hasProvenance: true } };
-    expect(rulesOf(withProv)).not.toContain("NPM_REPOSITORY_MISMATCH");
-    expect(verdictOf(withProv)).toBe("no-lure-signals");
+    // Same package WITH matching provenance is accepted.
+    const withMatchingProv = {
+      ...spoofed,
+      npm: { ...spoofed.npm!, hasProvenance: true, provenanceMatchesRepo: true },
+    };
+    expect(rulesOf(withMatchingProv)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(rulesOf(withMatchingProv)).toContain("NPM_PROVENANCE");
+    expect(verdictOf(withMatchingProv)).toBe("no-lure-signals");
+
+    // Same package with provenance from an unrelated repo (provenanceMatchesRepo: false) is still flagged.
+    const withSpoofedProv = {
+      ...spoofed,
+      npm: { ...spoofed.npm!, hasProvenance: true, provenanceMatchesRepo: false },
+    };
+    const spoofedProvRes = decide(withSpoofedProv, runRules(withSpoofedProv, NOW));
+    expect(spoofedProvRes.risk.map((e) => e.ruleId)).toContain("NPM_REPOSITORY_MISMATCH");
+    expect(spoofedProvRes.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+    expect(spoofedProvRes.verdict).toBe("review");
+    expect(spoofedProvRes.score).toBe(40);
 
     // Legit package referenced in README is accepted without provenance.
     const mentioned = { ...spoofed, readme: "# Monorepo\nInstall via `npx free-walmart-mcp`." };
@@ -537,7 +552,10 @@ describe("hardening rules & evasion fixes", () => {
     expect(rulesOf(truncatedMentioned)).not.toContain("NPM_REPOSITORY_MISMATCH");
     expect(verdictOf(truncatedMentioned)).toBe("no-lure-signals");
 
-    const truncatedProvenance = { ...truncatedUnrelated, npm: { ...truncatedUnrelated.npm!, hasProvenance: true } };
+    const truncatedProvenance = {
+      ...truncatedUnrelated,
+      npm: { ...truncatedUnrelated.npm!, hasProvenance: true, provenanceMatchesRepo: true },
+    };
     expect(rulesOf(truncatedProvenance)).not.toContain("NPM_REPOSITORY_MISMATCH");
     expect(verdictOf(truncatedProvenance)).toBe("no-lure-signals");
 
