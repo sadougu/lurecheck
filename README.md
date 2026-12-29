@@ -234,7 +234,7 @@ For a skill, `scan` also reads the local `SKILL.md`, without any network request
 | Category | Rules that add points |
 |---|---|
 | **Archives and links** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, link shorteners), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Package and agent claims** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (the package claims a repository that never mentions it or, for npm, whose package has another name), `AGENT_ARTIFACT_AS_BINARY` (a "skill" or "MCP server" with no manifest that installs from an archive) |
+| **Package and agent claims** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (the package claims a repository that never mentions it or, for npm, whose package has another name), `AGENT_ARTIFACT_AS_BINARY` (a "skill" or "MCP server" with no manifest that installs from an archive), `NEWLY_PUBLISHED_PACKAGE` (the package, or its latest version, was published less than 48 hours ago) |
 | **History and identity** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **Popularity and persuasion** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -242,7 +242,7 @@ For a skill, `scan` also reads the local `SKILL.md`, without any network request
 |---|---|
 | `VERIFIED_ORGANIZATION` | Published by a GitHub organization with a verified domain |
 | `OFFICIAL_MCP_REGISTRY` | Listed in the official MCP Registry; a vendor's own domain counts for more than `io.github.*` |
-| `NPM_PROVENANCE` | The npm package has a provenance attestation (its presence is checked, not its signature) |
+| `NPM_PROVENANCE` | The npm package has a provenance attestation that names the repository it claims (the signature is not checked) |
 | `CI_BUILT_RELEASES` | Release files were uploaded by CI; checksums or signatures count extra |
 | `ESTABLISHED_OWNER` | The account is at least three years old and has 100 or more followers |
 | `ORGANIC_ENGAGEMENT` | People fork it, watch it and file issues |
@@ -254,8 +254,8 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 ## CLI reference
 
 ```text
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    preview hook targets (default --hook; --all for all)
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
@@ -264,7 +264,7 @@ lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 
 **Targets:** `owner/repo`, any GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.
 
-`--no-ioc` turns off the known-malicious lists. Output is JSON when it is piped, or with `--json`.
+`--no-ioc` turns off the known-malicious lists. Output is JSON when it is piped, or with `--json`. `--min-package-age-hours <hours>` changes the age below which an npm or PyPI package counts as new; `0` turns that signal off.
 
 | Environment variable | Default | Purpose |
 |---|---|---|
@@ -272,6 +272,7 @@ lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 | `LURECHECK_ALLOW` | | Comma-separated targets that the hook lets through even when rated `high` |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` makes the hook ask about `high` targets instead of denying them |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Time limit for a hook check |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | Packages and versions younger than this count as new, same as `--min-package-age-hours`; `0` turns it off |
 | `LURECHECK_IOC_FILE` | | Your own blocklist, one `owner/repo` or URL per line |
 | `LURECHECK_NO_IOC` | | `1` turns off the known-malicious lists, same as `--no-ioc` |
 | `LURECHECK_NO_GH` | | `1` stops lurecheck from asking the `gh` CLI for a token |

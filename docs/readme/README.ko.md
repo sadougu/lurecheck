@@ -234,7 +234,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 | 분류 | 점수를 더하는 규칙 |
 |---|---|
 | **압축 파일과 링크** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, 단축 URL), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없거나, npm의 경우 저장소의 패키지 이름이 다름), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”) |
+| **패키지와 에이전트의 주장** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (패키지가 내세우는 저장소에 그 패키지에 대한 언급이 없거나, npm의 경우 저장소의 패키지 이름이 다름), `AGENT_ARTIFACT_AS_BINARY` (매니페스트 없이 압축 파일로 설치하는 “skill”이나 “MCP 서버”), `NEWLY_PUBLISHED_PACKAGE`(패키지 또는 최신 버전이 공개된 지 48시간 미만) |
 | **기록과 신원** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **인기와 유도** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -242,7 +242,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 |---|---|
 | `VERIFIED_ORGANIZATION` | 도메인이 인증된 GitHub 조직이 게시 |
 | `OFFICIAL_MCP_REGISTRY` | 공식 MCP Registry에 등록됨. `io.github.*`보다 공급업체 자체 도메인을 더 높게 평가 |
-| `NPM_PROVENANCE` | npm 패키지에 provenance가 있음(존재 여부만 확인하고 서명은 검증하지 않음) |
+| `NPM_PROVENANCE` | npm 패키지에 스스로 내세우는 저장소와 일치하는 provenance가 있음(서명은 검증하지 않음) |
 | `CI_BUILT_RELEASES` | 릴리스 파일을 CI가 업로드함. 체크섬이나 서명이 있으면 더 많이 뺌 |
 | `ESTABLISHED_OWNER` | 계정을 만든 지 3년 이상이고 팔로워가 100명 이상 |
 | `ORGANIC_ENGAGEMENT` | 포크, 워치, 이슈가 있음 |
@@ -254,8 +254,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ## CLI 레퍼런스
 
 ```text
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    훅 검사 대상 미리보기(기본 --hook, --all로 전체 표시)
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
@@ -264,7 +264,7 @@ lurecheck update-ioc [--lang en|zh]           알려진 악성 저장소 목록 
 
 **대상:** `owner/repo`, 모든 GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, npmjs.com이나 pypi.org의 패키지 페이지, 또는 npm 패키지 이름.
 
-`--no-ioc`는 알려진 악성 저장소 목록을 끕니다. 파이프로 넘기거나 `--json`을 붙이면 JSON으로 출력합니다. CLI 표시 언어는 영어와 중국어입니다.
+`--no-ioc`는 알려진 악성 저장소 목록을 끕니다. 파이프로 넘기거나 `--json`을 붙이면 JSON으로 출력합니다. CLI 표시 언어는 영어와 중국어입니다. `--min-package-age-hours <시간>`은 npm·PyPI 패키지를 새 패키지로 보는 기준 시간을 바꾸며, `0`이면 이 신호를 끕니다.
 
 | 환경 변수 | 기본값 | 용도 |
 |---|---|---|
@@ -272,6 +272,7 @@ lurecheck update-ioc [--lang en|zh]           알려진 악성 저장소 목록 
 | `LURECHECK_ALLOW` | | `high`로 판정되어도 훅이 통과시킬 대상(쉼표로 구분) |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask`로 설정하면 `high` 대상을 거부하지 않고 확인을 요청 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 검사 제한 시간(밀리초) |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | 공개된 지 이 시간이 지나지 않은 패키지나 버전을 새것으로 봄(`--min-package-age-hours`와 같음). `0`이면 끔 |
 | `LURECHECK_IOC_FILE` | | 직접 만든 차단 목록. 한 줄에 `owner/repo` 또는 URL 하나 |
 | `LURECHECK_NO_IOC` | | `1`이면 알려진 악성 저장소 목록을 끔(`--no-ioc`와 같음) |
 | `LURECHECK_NO_GH` | | `1`이면 `gh` CLI에서 토큰을 가져오지 않음 |

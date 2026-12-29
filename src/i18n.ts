@@ -290,7 +290,7 @@ export function cliHelpText(version: string, lang: Lang): string {
 
 用法
   lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
-  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
       显式目标快捷方式：owner/repo、GitHub URL、github:owner/repo、gh:owner/repo、
       npmjs.com / pypi.org URL、npm:<包名>、pypi:<包名> 或 @scope/package
       （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
@@ -312,7 +312,7 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)

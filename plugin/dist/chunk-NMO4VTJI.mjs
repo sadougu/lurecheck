@@ -953,7 +953,7 @@ function cliHelpText(version, lang) {
 
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
-  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
       \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
       npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
       \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
@@ -975,7 +975,7 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)
