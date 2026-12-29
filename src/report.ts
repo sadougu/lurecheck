@@ -1,4 +1,10 @@
-import { formatCollectorName, localizeCheckError, parseLang } from "./i18n.js";
+import {
+  formatCollectorName,
+  formatScanScope,
+  localizeCheckError,
+  localizeUnreadableError,
+  parseLang,
+} from "./i18n.js";
 import { deriveScoreBreakdown } from "./score.js";
 import type {
   CheckResult,
@@ -124,7 +130,7 @@ export function resultSubject(r: CheckResult): string {
   return repo ?? sanitizeInlineText(r.target);
 }
 
-function failureHint(
+export function failureHint(
   reason: FailureReason,
   lang: Lang,
   resetAt?: string,
@@ -134,12 +140,12 @@ function failureHint(
     case "rate-limit":
       if (resetAt) {
         return lang === "zh"
-          ? `GitHub API 额度不够（将于 ${resetAt} 重置）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
-          : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+          ? `GitHub API 额度不够（将于 ${resetAt} 重置）。运行 \`gh auth login\`（运行中的 MCP 服务会自动生效）或设置 GITHUB_TOKEN（MCP 需重启生效），额度会从每小时 60 次提高到 5,000 次。`
+          : `Ran out of GitHub API quota (resets at ${resetAt}). Run \`gh auth login\` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.`;
       }
       return lang === "zh"
-        ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
-        : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+        ? "GitHub API 额度不够。运行 `gh auth login`（运行中的 MCP 服务会自动生效）或设置 GITHUB_TOKEN（MCP 需重启生效），额度会从每小时 60 次提高到 5,000 次。"
+        : "Ran out of GitHub API quota. Run `gh auth login` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.";
     case "budget":
       return lang === "zh"
         ? "本次检查的 GitHub API 调用预算已用完，部分数据未采集完成。请稍后重试或单独检查该仓库。"
@@ -147,8 +153,8 @@ function failureHint(
     case "token-invalid":
       if (tokenInvalidAlreadyShown) return null;
       return lang === "zh"
-        ? "GitHub 认证失败（HTTP 401）。请设置有效的 GITHUB_TOKEN 或运行 `gh auth login`。"
-        : "GitHub authentication failed (HTTP 401). Set a valid GITHUB_TOKEN or run `gh auth login`.";
+        ? "GitHub 认证失败（HTTP 401）。请运行 `gh auth login`（运行中的 MCP 服务会自动生效）或设置有效的 GITHUB_TOKEN（MCP 需重启生效）。"
+        : "GitHub authentication failed (HTTP 401). Run `gh auth login` (picked up automatically by a running MCP server) or set a valid GITHUB_TOKEN (requires restart for MCP).";
     case "forbidden":
       return lang === "zh"
         ? "访问该仓库或接口受限（HTTP 403）。请检查仓库权限、SSO 授权，或设置 GITHUB_TOKEN / 运行 `gh auth login`。"
@@ -170,6 +176,137 @@ function failureHint(
         ? "因网络错误无法连接远程服务。请检查网络连接或代理设置后重试。"
         : "Could not reach the remote service due to a network error. Check your internet connection or proxy settings and retry.";
   }
+}
+
+function isStaleResult(r: CheckResult): boolean {
+  return Boolean(r.stale || r.coverage.stale);
+}
+
+function isTokenInvalidResult(r: CheckResult): boolean {
+  return Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
+}
+
+function isUnauthenticatedPrivateRepo404(r: CheckResult): boolean {
+  return r.verdict === "not-found" && Boolean(r.unauthenticated) && !r.npmPackage && !r.pypiPackage;
+}
+
+function resolveFailureReason(r: CheckResult): FailureReason | undefined {
+  return r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
+}
+
+function resolveResetAt(r: CheckResult): string | undefined {
+  const raw = r.resetAt ?? r.coverage.resetAt;
+  return raw ? sanitizeInlineText(raw, 80) : undefined;
+}
+
+function pickEarliestTimestamp(timestamps: Array<string | undefined>): string | undefined {
+  let bestRaw: string | undefined;
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (const raw of timestamps) {
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) {
+      if (ms < bestMs) {
+        bestMs = ms;
+        bestRaw = raw;
+      }
+    } else if (!bestRaw) {
+      bestRaw = raw;
+    }
+  }
+  return bestRaw ? sanitizeInlineText(bestRaw, 80) : undefined;
+}
+
+function trustIgnoredNote(lang: Lang): string {
+  return lang === "zh"
+    ? "说明：该包声称的仓库未经验证，所以以上信任信号不计入评分。"
+    : "Note: these trust signals do not count, because the package's link to this repository is unverified.";
+}
+
+function formatMissingCollectors(missing: string[], lang: Lang): string | null {
+  if (missing.length === 0) return null;
+  const missingNames = missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
+  return lang === "zh" ? `缺少：${missingNames.join("、")}` : `missing: ${missingNames.join(", ")}`;
+}
+
+function staleCacheWarning(lang: Lang, staleFetchedAt?: string): string {
+  const ts = staleFetchedAt ? sanitizeInlineText(staleFetchedAt, 80) : undefined;
+  if (ts) {
+    return lang === "zh"
+      ? `实时请求失败，本次结果来自过期缓存（抓取于 ${ts}），信号可能已过期。`
+      : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.`;
+  }
+  return lang === "zh"
+    ? "实时请求失败，本次结果来自过期缓存，信号可能已过期。"
+    : "Served from stale cache because a live request failed; results may be outdated.";
+}
+
+function missingIocWarning(lang: Lang): string {
+  return lang === "zh"
+    ? "未能加载已知恶意仓库（IOC）列表；请运行 `lurecheck update-ioc` 刷新。"
+    : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it.";
+}
+
+function staleIocWarning(lang: Lang, iocStaleFetchedAt?: string): string {
+  const ts = iocStaleFetchedAt ? sanitizeInlineText(iocStaleFetchedAt, 80) : undefined;
+  if (ts) {
+    return lang === "zh"
+      ? `已知恶意仓库（IOC）列表已过期（缓存于 ${ts}），刷新失败后使用了本地缓存；联网后请运行 \`lurecheck update-ioc\` 更新。`
+      : `Known-malicious IOC list is stale (cached ${ts}) because refresh failed; run \`lurecheck update-ioc\` when online.`;
+  }
+  return lang === "zh"
+    ? "已知恶意仓库（IOC）列表已过期，刷新失败后使用了本地缓存；联网后请运行 `lurecheck update-ioc` 更新。"
+    : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
+}
+
+function tokenInvalidWarning(lang: Lang): string {
+  return lang === "zh"
+    ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请运行 `gh auth login`（运行中的 MCP 服务会自动生效）或更新 GITHUB_TOKEN（MCP 需重启生效）。"
+    : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Run `gh auth login` (picked up automatically by a running MCP server) or refresh GITHUB_TOKEN (requires restart for MCP).";
+}
+
+function privateRepoHint(lang: Lang): string {
+  return lang === "zh"
+    ? "未认证时，GitHub 对私有仓库也会返回 404。如果这是私有仓库，请设置 GITHUB_TOKEN 或运行 `gh auth login`。"
+    : "GitHub also returns 404 for private repositories when unauthenticated. If this is a private repo, set GITHUB_TOKEN or run `gh auth login`.";
+}
+
+function provenanceDisclaimer(lang: Lang): string {
+  return lang === "zh"
+    ? "lurecheck 检查的是来源和诱饵信号，不扫描代码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
+    : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.";
+}
+
+function formatScanEntryDiagnostics(r: CheckResult, lang: Lang): string[] {
+  if (r.verdict !== "incomplete" && r.verdict !== "error" && r.verdict !== "not-found") return [];
+  const diagnostics: string[] = [];
+  const error = localizeCheckError(r, lang);
+  if (error) {
+    diagnostics.push(sanitizeInlineText(error, 300));
+  }
+
+  if (r.verdict === "incomplete" || r.verdict === "error") {
+    if (!error) {
+      const reason = resolveFailureReason(r);
+      if (reason) {
+        const hint = failureHint(reason, lang, resolveResetAt(r), false);
+        if (hint) diagnostics.push(hint);
+      }
+    }
+    if (r.verdict === "incomplete") {
+      const missingSummary = formatMissingCollectors(r.coverage.missing, lang);
+      if (missingSummary) diagnostics.push(missingSummary);
+      if (diagnostics.length === 0 && isStaleResult(r)) {
+        diagnostics.push(staleCacheWarning(lang, r.coverage.staleFetchedAt));
+      }
+    }
+  }
+
+  if (isUnauthenticatedPrivateRepo404(r)) {
+    diagnostics.push(privateRepoHint(lang));
+  }
+
+  return diagnostics;
 }
 
 export function formatResult(r: CheckResult, lang: Lang, color = false): string {
@@ -200,24 +337,17 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     if (r.evidence.length) lines.push("");
     for (const e of r.trust) lines.push(...evidenceLine(e, lang, paint, trustIgnored));
     if (trustIgnored) {
-      const note =
-        lang === "zh"
-          ? "  说明：该包声称的仓库未经验证，所以以上信任信号不计入评分。"
-          : "  Note: these trust signals do not count, because the package's link to this repository is unverified.";
-      lines.push(paint("dim", note));
+      lines.push(paint("dim", `  ${trustIgnoredNote(lang)}`));
     }
   }
   if (r.evidence.length || r.trust.length) lines.push("");
 
   if (r.verdict !== "not-found" && r.verdict !== "error") {
-    const missingNames = r.coverage.missing.map((k) => sanitizeInlineText(formatCollectorName(k, lang), 80));
     const cov = r.coverage.complete
       ? lang === "zh"
         ? "数据完整"
         : "complete"
-      : lang === "zh"
-        ? `缺少：${missingNames.join("、")}`
-        : `missing: ${missingNames.join(", ")}`;
+      : (formatMissingCollectors(r.coverage.missing, lang) ?? (lang === "zh" ? "缺少：" : "missing: "));
     lines.push(
       paint(
         "dim",
@@ -228,83 +358,35 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
     );
   }
 
-  const isStale = Boolean(r.stale || r.coverage.stale);
-  if (isStale) {
-    const ts = r.coverage.staleFetchedAt ? sanitizeInlineText(r.coverage.staleFetchedAt, 80) : undefined;
-    const staleMsg = ts
-      ? lang === "zh"
-        ? `实时请求失败，本次结果来自过期缓存（抓取于 ${ts}），信号可能已过期。`
-        : `Served from stale cache (fetched ${ts}) because a live request failed; results may be outdated.`
-      : lang === "zh"
-        ? "实时请求失败，本次结果来自过期缓存，信号可能已过期。"
-        : "Served from stale cache because a live request failed; results may be outdated.";
-    lines.push(paint("yellow", staleMsg));
+  if (isStaleResult(r)) {
+    lines.push(paint("yellow", staleCacheWarning(lang, r.coverage.staleFetchedAt)));
   }
 
   if (r.verdict !== "error") {
     if (r.coverage.missing.includes("ioc")) {
-      lines.push(
-        paint(
-          "yellow",
-          lang === "zh"
-            ? "未能加载已知恶意仓库（IOC）列表；请运行 `lurecheck update-ioc` 刷新。"
-            : "Known-malicious IOC list could not be loaded; run `lurecheck update-ioc` to refresh it.",
-        ),
-      );
+      lines.push(paint("yellow", missingIocWarning(lang)));
     } else if (r.coverage.iocStale) {
-      const iocTs = r.coverage.iocStaleFetchedAt;
-      const iocStaleMsg = iocTs
-        ? lang === "zh"
-          ? `已知恶意仓库（IOC）列表已过期（缓存于 ${iocTs}），刷新失败后使用了本地缓存；联网后请运行 \`lurecheck update-ioc\` 更新。`
-          : `Known-malicious IOC list is stale (cached ${iocTs}) because refresh failed; run \`lurecheck update-ioc\` when online.`
-        : lang === "zh"
-          ? "已知恶意仓库（IOC）列表已过期，刷新失败后使用了本地缓存；联网后请运行 `lurecheck update-ioc` 更新。"
-          : "Known-malicious IOC list is stale because refresh failed; run `lurecheck update-ioc` when online.";
-      lines.push(paint("yellow", iocStaleMsg));
+      lines.push(paint("yellow", staleIocWarning(lang, r.coverage.iocStaleFetchedAt)));
     }
   }
 
-  const isTokenInvalid = Boolean(r.tokenInvalid || r.coverage.tokenInvalid);
+  const isTokenInvalid = isTokenInvalidResult(r);
   if (isTokenInvalid) {
-    lines.push(
-      paint(
-        "yellow",
-        lang === "zh"
-          ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
-          : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
-      ),
-    );
+    lines.push(paint("yellow", tokenInvalidWarning(lang)));
   }
 
-  const reason =
-    r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : undefined);
-  const rawResetAt = r.resetAt ?? r.coverage.resetAt;
-  const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
+  const reason = resolveFailureReason(r);
   if (reason) {
-    const hint = failureHint(reason, lang, resetAt, isTokenInvalid);
+    const hint = failureHint(reason, lang, resolveResetAt(r), isTokenInvalid);
     if (hint) lines.push(paint("yellow", hint));
   }
 
-  if (r.verdict === "not-found" && r.unauthenticated && !r.npmPackage && !r.pypiPackage) {
-    lines.push(
-      paint(
-        "yellow",
-        lang === "zh"
-          ? "未认证时，GitHub 对私有仓库也会返回 404。如果这是私有仓库，请设置 GITHUB_TOKEN 或运行 `gh auth login`。"
-          : "GitHub also returns 404 for private repositories when unauthenticated. If this is a private repo, set GITHUB_TOKEN or run `gh auth login`.",
-      ),
-    );
+  if (isUnauthenticatedPrivateRepo404(r)) {
+    lines.push(paint("yellow", privateRepoHint(lang)));
   }
 
   if (r.verdict === "no-lure-signals") {
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh"
-          ? "lurecheck 检查的是来源和诱饵信号，不扫描代码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
-          : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.",
-      ),
-    );
+    lines.push(paint("dim", provenanceDisclaimer(lang)));
   }
   return lines.join("\n");
 }
@@ -328,35 +410,40 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const paint = painter(color);
   const lines: string[] = [];
 
-  const scopeText = report.scope === "explicit" ? (lang === "zh" ? "指定路径" : "explicit paths") : report.scope;
+  const scopeText = formatScanScope(report.scope, lang);
   lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
 
   for (const u of report.unreadable) {
+    const errText = sanitizeInlineText(localizeUnreadableError(u, lang), 300);
     lines.push(
       paint(
         "yellow",
         lang === "zh"
-          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
-          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${errText}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${errText})`,
       ),
     );
   }
 
   if (report.sources.length === 0) {
     if (report.unreadable.length > 0) return lines.join("\n");
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh" ? "未发现本地 MCP 配置文件或技能目录。" : "No local MCP config files or skill directories found.",
-      ),
-    );
+    const includesProject = report.scope === "project" || report.scope === "all";
+    const scannedCwd = includesProject && report.cwd ? sanitizeInlineText(report.cwd, Infinity) : undefined;
+    const emptyMsg = scannedCwd
+      ? lang === "zh"
+        ? `未发现本地 MCP 配置文件或技能目录（已扫描项目目录：${scannedCwd}）。`
+        : `No local MCP config files or skill directories found (project directory: ${scannedCwd}).`
+      : lang === "zh"
+        ? "未发现本地 MCP 配置文件或技能目录。"
+        : "No local MCP config files or skill directories found.";
+    lines.push(paint("dim", emptyMsg));
     return lines.join("\n");
   }
 
   const s = report.summary;
   const summaryLine =
     lang === "zh"
-      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 个本地项`
+      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 项`
       : `Scanned ${s.sources} source(s) · ${s.targets} target(s) (${s.uniqueTargets} unique) · ${s.skipped} skipped`;
   lines.push(paint("dim", summaryLine));
 
@@ -366,8 +453,8 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
       paint(
         "dim",
         lang === "zh"
-          ? "已扫描的配置文件中未发现可检查的 GitHub 仓库或 npm 包。"
-          : "No GitHub repositories or npm packages were found in the scanned configs.",
+          ? "已扫描的配置文件或技能目录中未发现可检查的 GitHub 仓库、npm 包或 PyPI 包。"
+          : "No checkable GitHub repositories, npm packages, or PyPI packages were found in the scanned configs or skill directories.",
       ),
     );
     return lines.join("\n");
@@ -395,9 +482,37 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
         const mark = e.severity === "critical" ? paint("red", "✖") : paint("yellow", "!");
         lines.push(`      ${mark} ${sanitizeInlineText(e.title[lang], 240)}`);
       }
-      if (r.verdict === "incomplete" || r.verdict === "error") {
-        const error = localizeCheckError(r, lang);
-        if (error) lines.push(paint("dim", `      ${sanitizeInlineText(error, 300)}`));
+      const remainingRisk = r.evidence.length - 3;
+      if (remainingRisk > 0) {
+        lines.push(
+          paint(
+            "dim",
+            lang === "zh"
+              ? `      ……另有 ${remainingRisk} 条风险信号`
+              : `      ... and ${remainingRisk} more risk signal${remainingRisk === 1 ? "" : "s"}`,
+          ),
+        );
+      }
+
+      const breakdown = r.scoreBreakdown ?? deriveScoreBreakdown(r);
+      const trustIgnored = breakdown.trustIgnoredReason !== undefined;
+      if (r.trust.length > 0 && (r.evidence.length > 0 || trustIgnored)) {
+        for (const e of r.trust) {
+          const title = sanitizeInlineText(e.title[lang], 240);
+          if (trustIgnored) {
+            const weightTag = paint("dim", formatWeightTag(e, lang, true));
+            lines.push(`      ${paint("dim", "–")} ${paint("dim", title)}  ${weightTag}`);
+          } else {
+            lines.push(`      ${paint("green", "✓")} ${title}`);
+          }
+        }
+        if (trustIgnored) {
+          lines.push(paint("dim", `      ${trustIgnoredNote(lang)}`));
+        }
+      }
+
+      for (const diag of formatScanEntryDiagnostics(r, lang)) {
+        lines.push(paint("dim", `      ${diag}`));
       }
     }
 
@@ -407,11 +522,18 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
     }
   }
 
-  // Surface shared rate-limit / token-invalid warnings once at the bottom of the scan report.
-  const rateLimitedEntry = report.results.find(
+  // Surface shared scan-wide warnings once at the bottom of the scan report.
+  const rateLimitedEntries = report.results.filter(
     (e) => e.result.failureReason === "rate-limit" || e.result.coverage.reason === "rate-limit",
   );
-  const tokenInvalid = report.results.some((e) => e.result.tokenInvalid || e.result.coverage.tokenInvalid);
+  const tokenInvalid = report.results.some((e) => isTokenInvalidResult(e.result));
+  const staleEntries = report.results.filter((e) => isStaleResult(e.result));
+  const nonErrorResults = report.results.filter((e) => e.result.verdict !== "error");
+  const missingIoc = nonErrorResults.some((e) => e.result.coverage.missing.includes("ioc"));
+  const staleIocEntries = nonErrorResults.filter(
+    (e) => !e.result.coverage.missing.includes("ioc") && e.result.coverage.iocStale,
+  );
+  const hasUnauthPrivateRepo404 = report.results.some((e) => isUnauthenticatedPrivateRepo404(e.result));
   const warnings: string[] = [];
 
   if (report.truncated && report.uncheckedTargets.length > 0) {
@@ -423,17 +545,28 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
     );
   }
   if (tokenInvalid) {
-    warnings.push(
-      lang === "zh"
-        ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
-        : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
-    );
+    warnings.push(tokenInvalidWarning(lang));
   }
-  if (rateLimitedEntry) {
-    const rawResetAt = rateLimitedEntry.result.resetAt ?? rateLimitedEntry.result.coverage.resetAt;
-    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : undefined;
-    const hint = failureHint("rate-limit", lang, resetAt, tokenInvalid);
+  if (rateLimitedEntries.length > 0) {
+    const earliestResetAt = pickEarliestTimestamp(
+      rateLimitedEntries.map((e) => e.result.resetAt ?? e.result.coverage.resetAt),
+    );
+    const hint = failureHint("rate-limit", lang, earliestResetAt, tokenInvalid);
     if (hint) warnings.push(hint);
+  }
+  if (staleEntries.length > 0) {
+    const oldestStaleAt = pickEarliestTimestamp(staleEntries.map((e) => e.result.coverage.staleFetchedAt));
+    warnings.push(staleCacheWarning(lang, oldestStaleAt));
+  }
+  if (missingIoc) {
+    warnings.push(missingIocWarning(lang));
+  }
+  if (staleIocEntries.length > 0) {
+    const oldestIocStaleAt = pickEarliestTimestamp(staleIocEntries.map((e) => e.result.coverage.iocStaleFetchedAt));
+    warnings.push(staleIocWarning(lang, oldestIocStaleAt));
+  }
+  if (hasUnauthPrivateRepo404) {
+    warnings.push(privateRepoHint(lang));
   }
 
   if (warnings.length > 0) {
@@ -443,14 +576,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
 
   if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
     lines.push("");
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh"
-          ? "lurecheck 检查的是来源和诱饵信号，不扫描代码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
-          : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.",
-      ),
-    );
+    lines.push(paint("dim", provenanceDisclaimer(lang)));
   }
 
   return lines.join("\n");

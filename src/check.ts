@@ -1,19 +1,21 @@
 import { collectRepo } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
-import { classifyError } from "./github/http.js";
+import { classifyError, type Http } from "./github/http.js";
 import {
+  type Ecosystem,
   localizedInvalidTargetError,
   localizedLookupError,
   localizedNpmWithoutRepo,
   localizedPackageNotFound,
-  localizedPackageWithoutRepo,
+  localizedPypiWithoutRepo,
 } from "./i18n.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
-import { IocStore } from "./sources/ioc.js";
+import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
-import { parseTarget } from "./target.js";
-import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
+
+import { parseTargetDiagnostic } from "./target.js";
+import type { CheckResult, Localized, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
@@ -34,6 +36,119 @@ export function checkerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Che
 
 const IOC_REFRESH_MS = 24 * 60 * 60 * 1000;
 const IOC_RETRY_MS = 60 * 1000;
+
+type CheckResultBase = Pick<
+  CheckResult,
+  "target" | "evidence" | "trust" | "score" | "scoreBreakdown" | "apiCalls" | "checkedAt"
+>;
+
+type RegistryPackageField = "npmPackage" | "pypiPackage";
+
+interface RegistryLookupInfo {
+  name: string;
+  repository: RepoRef | null;
+}
+
+type RegistryLookupFn<T extends RegistryLookupInfo> = (
+  http: Http,
+  name: string,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+) => Promise<T | null>;
+
+type WithoutRepoDetails = {
+  errorLocalized: Localized;
+  extra: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
+};
+
+type RegistryLookupOutcome<T extends RegistryLookupInfo> =
+  { ok: true; info: T; ref: RepoRef; staleFetchedAt: number | null } | { ok: false; result: CheckResult };
+
+async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
+  lookup: RegistryLookupFn<T>;
+  ecosystem: Ecosystem;
+  collector: "npm" | "pypi";
+  packageField: RegistryPackageField;
+  http: Http;
+  name: string;
+  base: CheckResultBase;
+  signal?: AbortSignal;
+  withoutRepo: (info: T) => WithoutRepoDetails;
+}): Promise<RegistryLookupOutcome<T>> {
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
+  const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
+  let staleFetchedAt: number | null = null;
+  let info: T | null;
+  try {
+    info = await lookup(http, name, signal, (ts) => {
+      staleFetchedAt = ts;
+    });
+  } catch (err) {
+    const { reason, status } = classifyError(err);
+    const errLoc = localizedLookupError(ecosystem, name, reason, status);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: "incomplete",
+        failureReason: reason,
+        coverage: {
+          complete: false,
+          missing: [collector],
+          reason: "fetch-errors",
+          failures: [{ collector, reason, ...(status !== undefined ? { status } : {}) }],
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc,
+      },
+    };
+  }
+  const staleIso = staleFetchedAt !== null ? new Date(staleFetchedAt).toISOString() : undefined;
+  if (!info) {
+    const errLoc = localizedPackageNotFound(ecosystem);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: staleIso ? "incomplete" : "not-found",
+        ...(staleIso ? { stale: true } : {}),
+        coverage: {
+          complete: true,
+          missing: [],
+          ...(staleIso ? { stale: true, staleFetchedAt: staleIso } : {}),
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc,
+      },
+    };
+  }
+  if (!info.repository) {
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: "incomplete",
+        ...(staleIso ? { stale: true } : {}),
+        ...extra,
+        coverage: {
+          complete: false,
+          missing: ["repository"],
+          ...(staleIso ? { stale: true, staleFetchedAt: staleIso } : {}),
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc,
+      },
+    };
+  }
+  return { ok: true, info, ref: info.repository, staleFetchedAt };
+}
 
 function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
   if (!signal) return promise;
@@ -62,6 +177,8 @@ export class Checker {
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
   private iocNeedsRetry = false;
+  private iocRetrySources: string[] = [];
+  private iocDiskCheckPromise: Promise<IocStore | null> | null = null;
   private readonly fixedIoc: boolean;
   private readonly iocDisabled: boolean;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -76,32 +193,62 @@ export class Checker {
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
 
+  private startIocLoad(): Promise<IocStore | null> {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
+      .then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) {
+          this.iocLoadedAt = Date.now();
+          this.iocRetrySources = [...store.failed, ...store.stale];
+        }
+        return store;
+      })
+      .catch(() => {
+        this.iocNeedsRetry = true;
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+        return null;
+      });
+    this.iocPromise = p;
+    return p;
+  }
+
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
     if (this.fixedIoc) return this.iocPromise!;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
-        .then((store) => {
-          this.iocNeedsRetry = store.needsRetry;
-          if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-          return store;
-        })
-        .catch(() => {
-          this.iocNeedsRetry = true;
-          this.iocLoadedAt = Date.now();
-          return null;
-        });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds)
+          .then((refreshed) => {
+            if (refreshed && this.iocPromise === currentPromise) {
+              return this.startIocLoad();
+            }
+            return this.iocPromise!;
+          })
+          .finally(() => {
+            this.iocDiskCheckPromise = null;
+          });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
 
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose(): void {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
 
   private now(): Date {
@@ -109,7 +256,7 @@ export class Checker {
   }
 
   async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : ({ ok: true, target: input } as const);
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -121,8 +268,8 @@ export class Checker {
       apiCalls: 0,
       checkedAt,
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -132,6 +279,7 @@ export class Checker {
         errorLocalized: errLoc,
       };
     }
+    const target = parsed.target;
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
@@ -140,135 +288,58 @@ export class Checker {
     let registryStaleFetchedAt: number | null = null;
     let ref: RepoRef;
     if (target.kind === "npm") {
-      try {
-        npmInfo =
-          (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
-      } catch (err) {
-        const { reason, status } = classifyError(err);
-        const errLoc = localizedLookupError("npm", target.name, reason, status);
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: "incomplete",
-          failureReason: reason,
-          coverage: {
-            complete: false,
-            missing: ["npm"],
-            reason: "fetch-errors",
-            failures: [{ collector: "npm", reason, ...(status !== undefined ? { status } : {}) }],
+      gh.prefetchToken();
+      const resolved = await resolveRegistryTarget({
+        lookup: lookupNpm,
+        ecosystem: "npm",
+        collector: "npm",
+        packageField: "npmPackage",
+        http: gh.http,
+        name: target.name,
+        base,
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedNpmWithoutRepo({
+            host: info.repositoryHost,
+            latest: info.latest,
+            hasProvenance: info.hasProvenance,
+          }),
+          extra: {
+            ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
+            ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
+            latestVersion: info.latest,
+            hasProvenance: info.hasProvenance,
           },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
-      if (!npmInfo) {
-        const errLoc = localizedPackageNotFound("npm");
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: npmStaleIso ? "incomplete" : "not-found",
-          ...(npmStaleIso ? { stale: true } : {}),
-          coverage: {
-            complete: true,
-            missing: [],
-            ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      if (!npmInfo.repository) {
-        const errLoc = localizedNpmWithoutRepo({
-          host: npmInfo.repositoryHost,
-          latest: npmInfo.latest,
-          hasProvenance: npmInfo.hasProvenance,
-        });
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: "incomplete",
-          ...(npmStaleIso ? { stale: true } : {}),
-          ...(npmInfo.repositoryHost ? { repositoryHost: npmInfo.repositoryHost } : {}),
-          ...(npmInfo.repositoryUrl ? { repositoryUrl: npmInfo.repositoryUrl } : {}),
-          latestVersion: npmInfo.latest,
-          hasProvenance: npmInfo.hasProvenance,
-          coverage: {
-            complete: false,
-            missing: ["repository"],
-            ...(npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}),
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      ref = npmInfo.repository;
+        }),
+      });
+      if (!resolved.ok) return resolved.result;
+      npmInfo = resolved.info;
+      ref = resolved.ref;
+      registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
-      try {
-        pypiInfo =
-          (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
-      } catch (err) {
-        const { reason, status } = classifyError(err);
-        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: "incomplete",
-          failureReason: reason,
-          coverage: {
-            complete: false,
-            missing: ["pypi"],
-            reason: "fetch-errors",
-            failures: [{ collector: "pypi", reason, ...(status !== undefined ? { status } : {}) }],
+      gh.prefetchToken();
+      const resolved = await resolveRegistryTarget({
+        lookup: lookupPypi,
+        ecosystem: "PyPI",
+        collector: "pypi",
+        packageField: "pypiPackage",
+        http: gh.http,
+        name: target.name,
+        base,
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
+            ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
+            latestVersion: info.latest,
           },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : undefined;
-      if (!pypiInfo) {
-        const errLoc = localizedPackageNotFound("PyPI");
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: pypiStaleIso ? "incomplete" : "not-found",
-          ...(pypiStaleIso ? { stale: true } : {}),
-          coverage: {
-            complete: true,
-            missing: [],
-            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: "incomplete",
-          ...(pypiStaleIso ? { stale: true } : {}),
-          coverage: {
-            complete: false,
-            missing: ["repository"],
-            ...(pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}),
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc,
-        };
-      }
-      ref = pypiInfo.repository;
+        }),
+      });
+      if (!resolved.ok) return resolved.result;
+      pypiInfo = resolved.info;
+      ref = resolved.ref;
+      registryStaleFetchedAt = resolved.staleFetchedAt;
     } else {
       ref = target.ref;
     }
@@ -280,8 +351,8 @@ export class Checker {
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
       npm: npmInfo,
+      pypi: pypiInfo,
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;

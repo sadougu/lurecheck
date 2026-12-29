@@ -129,7 +129,7 @@ Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Code
 
 Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
 
-Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo.
+Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo. Lo que haya encontrado antes de agotarse el tiempo sigue contando.
 
 ### Comandos que revisa
 
@@ -143,7 +143,7 @@ Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras 
 
 **El hook no revisa:** las dependencias normales de un proyecto (`npm install <pkg>`, `pip install <pkg>`, `uv add`), que son tarea de un escáner de dependencias; herramientas muy conocidas como `prettier` o `pytest`; imágenes de contenedor; ni scripts de otros sitios (`curl https://example.com/install.sh | sh`). Los comandos que no instalan nada se omiten sin hacer ninguna petición de red.
 
-Ejecuta `npx lurecheck parse "<comando>"` para ver qué detecta lurecheck en un comando.
+Ejecuta `npx lurecheck parse "<comando>"` para previsualizar qué inspeccionaría el hook (añade `--all` para ver todos los objetivos, incluidas dependencias de proyecto y herramientas comunes).
 
 ### Servidor MCP
 
@@ -254,10 +254,10 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             muestra qué instalaría un comando
+lurecheck parse [--hook|--all] "<comando>"    previsualiza objetivos del hook (por defecto --hook; --all para todos)
 lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
-lurecheck update-ioc                          actualiza las listas de maliciosos conocidos
+lurecheck update-ioc [--lang en|zh]           actualiza las listas de maliciosos conocidos
 ```
 
 **Objetivos:** `owner/repo`, cualquier URL de GitHub, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
