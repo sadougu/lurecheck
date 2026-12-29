@@ -2,10 +2,11 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-7GWOEASY.mjs";
 import {
   Checker,
   EXIT_CODES,
+  HOOK_EXTRACT_OPTIONS,
   Http,
   IOC_SOURCES,
   IocStore,
@@ -26,7 +27,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-7BGU6V4I.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1032,12 +1033,35 @@ async function cmdScan(flags) {
   return code === 0 && (report.unreadable.length > 0 || report.truncated) ? EXIT_CODES.incomplete : code;
 }
 function cmdParse(args) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
-    return 0;
+  let mode = "hook";
+  let sawDoubleDash = false;
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i];
+    if (a === "--") {
+      sawDoubleDash = true;
+      i++;
+      break;
+    }
+    if (a === "--all") {
+      mode = "all";
+      i++;
+    } else if (a === "--hook") {
+      mode = "hook";
+      i++;
+    } else if (i === 0 && args.length === 1 && (a === "--help" || a === "-h")) {
+      console.log(cliHelpText(VERSION, detectLang(null)));
+      return 0;
+    } else {
+      break;
+    }
   }
-  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
-  const targets = extractTargets(cmdArgs.join(" "));
+  let cmdArgs = args.slice(i);
+  if (!sawDoubleDash && cmdArgs.length >= 2 && /\s/.test(cmdArgs[0]) && cmdArgs.slice(1).every((a) => a === "--all" || a === "--hook")) {
+    for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
+    cmdArgs = [cmdArgs[0]];
+  }
+  const targets = mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}
 `);
   return 0;
@@ -1077,11 +1101,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-N4HCXGAY.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-DQVK6UNF.mjs");
       await runMcpServer();
       return -1;
     }

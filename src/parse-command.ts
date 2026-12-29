@@ -156,6 +156,7 @@ const INSTALL_VERBS = new Set([
   "invoke-restmethod",
   "pip",
   "pipx",
+  "poetry",
   "uv",
   "uvx",
   "npx",
@@ -223,6 +224,8 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--location",
   "--filter",
   "-F",
+  "-p",
+  "--package",
 ]);
 
 const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
@@ -357,6 +360,9 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
+  poetry: words(
+    "show check about version config env export search remove publish build run shell cache debug help list",
+  ),
   uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
   cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
@@ -370,11 +376,21 @@ const GLOBAL_VALUE_FLAGS: Record<string, Set<string>> = {
   gh: GH_GLOBAL_VALUE_FLAGS,
   go: words("-C"),
   cargo: words("-C --config --color --manifest-path"),
+  poetry: words("-C --directory -P --project"),
+};
+
+/** Known boolean flags before the subcommand that never take a separate value. */
+const GLOBAL_BOOLEAN_FLAGS: Record<string, Set<string>> = {
+  git: words(
+    "--no-pager -p --paginate --bare --no-replace-objects --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --no-optional-locks",
+  ),
 };
 
 /** AI CLIs take a free-text prompt; only these subcommands install something. */
 const AGENT_CLIS = new Set(["claude", "codex", "gemini"]);
 const AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+const AGENT_NON_FETCH_ACTIONS = words("remove rm uninstall list ls show info get status");
+const AGENT_VALUE_FLAGS = words("-s --scope -t --transport -e --env -H --header --ref");
 
 /** Download-tool flags whose value is request data, never something that is fetched. */
 const CURL_DATA_FLAGS = words(
@@ -949,6 +965,26 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
+/** Extracts `-p` / `--package` values from flags preceding a runner subcommand (e.g. `pnpm -p pkg dlx bin`). */
+function extractPackageFlags(args: string[]): string[] {
+  const explicit: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-p" || a === "--package") {
+      if (args[i + 1]) explicit.push(args[++i]!);
+    } else if (a.startsWith("--package=")) {
+      explicit.push(a.slice(10));
+    } else if (a.startsWith("-p=")) {
+      explicit.push(a.slice(3));
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+    }
+  }
+  return explicit;
+}
+
 /** npx/bunx/pnpm dlx: returns [package, ...rest args]. */
 function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; explicit: string[] } {
   const explicit: string[] = [];
@@ -1039,15 +1075,34 @@ function findFirstPositional(
 
 /** False only when the subcommand is known not to fetch or install anything. */
 function mayFetch(verb: string, args: string[]): boolean {
-  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  if (AGENT_CLIS.has(verb)) {
+    const dd = args.indexOf("--");
+    const head = dd === -1 ? args : args.slice(0, dd);
+    const idx = head.findIndex((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+    if (idx === -1) return false;
+    for (let i = idx + 1; i < head.length; i++) {
+      const a = head[i]!;
+      if (AGENT_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a.startsWith("-")) {
+        if (!a.includes("=")) return true;
+      } else if (!AGENT_INSTALL_SUBCOMMANDS.has(a)) {
+        return !AGENT_NON_FETCH_ACTIONS.has(a);
+      }
+    }
+    return true;
+  }
   const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
   if (!nonFetch) return true;
   const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  const booleanFlags = GLOBAL_BOOLEAN_FLAGS[verb];
   let path = "";
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (valueFlags.has(a)) {
       i++;
+    } else if (booleanFlags?.has(a)) {
+      // Known boolean pre-subcommand flag; does not consume the next argument.
     } else if (a.startsWith("-")) {
       // `npm --loglevel info install <url>`: the next word may be this flag's value, so do not trust it.
       if (!a.includes("=")) return true;
@@ -1288,19 +1343,22 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
 
   const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  const isPmRunner = Boolean(pm && firstPos && pm.runnerSubcommands.has(firstPos.value));
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx"
       ? args
-      : pm && firstPos && pm.runnerSubcommands.has(firstPos.value)
+      : isPmRunner && firstPos
         ? args.slice(firstPos.index + 1)
         : null;
   if (runner) {
+    const preExplicit = isPmRunner && firstPos ? extractPackageFlags(args.slice(0, firstPos.index)) : [];
     const { pkg, rest, explicit } = runnerPackage(runner);
-    for (const e of explicit) packageTarget(e, out, opts);
+    const allExplicit = [...preExplicit, ...explicit];
+    for (const e of allExplicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
       extractRunnerToolTarget(name, rest, out);
-      if (!explicit.length) packageTarget(pkg, out, opts);
+      if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
@@ -1332,8 +1390,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   }
 
   if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
-    const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
-    const mcpSub = positionalArgs(args, mcpFlags);
+    const mcpSub = positionalArgs(args, AGENT_VALUE_FLAGS);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
@@ -1368,6 +1425,16 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
       packageTarget(mcpSub[3], out, { skipCommon: false });
     }
+    if (
+      verb === "gemini" &&
+      (mcpSub[0] === "extensions" || mcpSub[0] === "extension") &&
+      mcpSub[1] === "install" &&
+      mcpSub[2] &&
+      !isLocalPath(mcpSub[2])
+    ) {
+      const ref = githubShortRefFromString(mcpSub[2]);
+      if (ref) out.push({ kind: "github", ref, raw: mcpSub[2] });
+    }
   }
 }
 
@@ -1376,6 +1443,9 @@ export interface ExtractOptions {
   skipCommon?: boolean;
   limit?: number;
 }
+
+/** Shared extraction options used by hook mode and default `lurecheck parse`. */
+export const HOOK_EXTRACT_OPTIONS = { skipCommon: true, limit: 3 } as const satisfies ExtractOptions;
 
 export interface ExtractResult {
   targets: Target[];

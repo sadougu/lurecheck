@@ -2,9 +2,10 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-7GWOEASY.mjs";
 import {
   Checker,
+  HOOK_EXTRACT_OPTIONS,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliInvalidAgentError,
@@ -17,7 +18,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-7BGU6V4I.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -39,8 +40,7 @@ function hookTargets(input) {
   if (!cmd || Array.isArray(cmd) && cmd.length === 0) {
     return { targets: [], mode: "gate", truncated: false, totalCount: 0, uncheckedTargets: [] };
   }
-  const opts = { skipCommon: true, limit: 3 };
-  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, opts) : extractTargetsDetailed(cmd, opts);
+  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS) : extractTargetsDetailed(cmd, HOOK_EXTRACT_OPTIONS);
   return { ...extracted, mode: "gate" };
 }
 function inspectTarget(r) {
