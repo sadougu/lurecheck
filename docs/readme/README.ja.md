@@ -129,7 +129,7 @@ npx lurecheck scan
 
 特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。どちらを設定しても `known-malicious` は通りません。
 
-1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。
+1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。時間切れの前に見つかった問題は有効です。
 
 ### 確認するコマンド
 
@@ -197,6 +197,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
 `--scope user` や `--scope project` で範囲を絞れます。ファイルやフォルダーの指定も可能です：`lurecheck scan ./skills .mcp.json`
 
+スキルについては、ローカルの `SKILL.md` もネットワーク通信なしで読み取り、README と同じ兆候（難読化されたコマンド、アーカイブのダウンロード、ファイル共有サイトへのリンク、セキュリティ警告を無視させる説明）を探します。
+
 `scan` はファイルを読むだけで、MCP サーバーを起動しません。`env` の値、ヘッダー、URL 内の認証情報は出力に含めません。
 
 ## 判定の仕組み
@@ -257,7 +259,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
-lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
+lurecheck update-ioc [--lang en|zh]           既知の悪性リポジトリ一覧を更新
 ```
 
 **対象：** `owner/repo`、任意の GitHub URL、`github:owner/repo`、`npm:<package>`、`pypi:<package>`、npmjs.com や pypi.org のパッケージページ、または npm パッケージ名のみ。

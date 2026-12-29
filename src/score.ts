@@ -112,6 +112,32 @@ export function decide(
   return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 
+export function decideLocal(evidence: Evidence[]): {
+  verdict: Verdict;
+  score: number;
+  scoreBreakdown: ScoreBreakdown;
+  risk: Evidence[];
+  trust: Evidence[];
+  coverage: Coverage;
+  apiCalls: 0;
+} {
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage: Coverage = { complete: true, missing: [] };
+
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical
+    ? 100
+    : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+
+  let verdict: Verdict;
+  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  else verdict = "no-lure-signals";
+
+  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
+}
+
 export const EXIT_CODES: Record<Verdict, number> = {
   "no-lure-signals": 0,
   error: 1,

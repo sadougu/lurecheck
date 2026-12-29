@@ -1,8 +1,15 @@
+import { localizedConfigSyntaxError } from "./i18n.js";
+import type { Localized } from "./types.js";
+
 /** A config file that is not valid JSON or TOML. Carries a line number only: the text may contain secrets. */
 export class ConfigSyntaxError extends Error {
+  readonly localized: Localized;
+
   constructor(readonly line: number | null) {
-    super(line === null ? "syntax error" : `syntax error at line ${line}`);
+    const localized = localizedConfigSyntaxError(line);
+    super(localized.en);
     this.name = "ConfigSyntaxError";
+    this.localized = localized;
   }
 }
 

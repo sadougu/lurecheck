@@ -250,9 +250,6 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--env-file",
 ]);
 
-/** Flags that take a value before a package manager's `dlx`, `exec` or `x`. */
-const PM_RUNNER_LOOKUP_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "-p", "--package"]);
-
 const RUNNER_BOOLEAN_FLAGS = new Set([
   "-y",
   "--yes",
@@ -360,12 +357,16 @@ const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
 
 interface PackageManagerDescriptor {
   runnerSubcommands: ReadonlySet<string>;
+  runnerPreValueFlags: ReadonlySet<string>;
+  allowPreShortPackageFlag: boolean;
   installSubcommands: ReadonlySet<string>;
   createSubcommands: ReadonlySet<string>;
   createValueFlags: ReadonlySet<string>;
 }
 
 const PM_INSTALL_SUBS = words("install i add a isntall global");
+const RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+const RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 const NPM_CREATE_VALUE_FLAGS = new Set([
   ...RUNNER_VALUE_FLAGS,
   ...words(
@@ -381,24 +382,33 @@ const NPM_CREATE_VALUE_FLAGS = new Set([
 const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   npm: {
     runnerSubcommands: words("exec x"),
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    allowPreShortPackageFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS,
   },
   pnpm: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   yarn: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   bun: {
     runnerSubcommands: words("x"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -563,8 +573,169 @@ function scanBacktick(command: string, start: number, inDoubleQuote: boolean): S
   return null;
 }
 
-const HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
-const FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+const HEREDOC = /<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\[^\n]|[^"\\\n])*"|\\[^\n]|[^\s;|&()<>'"\\])+)/y;
+
+interface HeredocSpec {
+  delimiter: string;
+  stripTabs: boolean;
+  quoted: boolean;
+  length: number;
+}
+
+/** Parses a `<<` / `<<-` here-document operator at `index`, recording whether any part of the delimiter was quoted. */
+function parseHeredocOperator(input: string, index: number): HeredocSpec | null {
+  HEREDOC.lastIndex = index;
+  const m = HEREDOC.exec(input);
+  if (!m) return null;
+  const rawDelim = m[2]!;
+  let delimiter = "";
+  let quoted = false;
+  for (let k = 0; k < rawDelim.length; k++) {
+    const c = rawDelim[k]!;
+    if (c === "'") {
+      quoted = true;
+      const close = rawDelim.indexOf("'", k + 1);
+      delimiter += rawDelim.slice(k + 1, close);
+      k = close;
+    } else if (c === '"') {
+      quoted = true;
+      k++;
+      while (k < rawDelim.length && rawDelim[k] !== '"') {
+        if (rawDelim[k] === "\\" && k + 1 < rawDelim.length) {
+          const next = rawDelim[++k]!;
+          delimiter += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+        } else {
+          delimiter += rawDelim[k]!;
+        }
+        k++;
+      }
+    } else if (c === "\\") {
+      quoted = true;
+      if (k + 1 < rawDelim.length) delimiter += rawDelim[++k]!;
+    } else {
+      delimiter += c;
+    }
+  }
+  if (!delimiter) return null;
+  return { delimiter, stripTabs: m[1] === "-", quoted, length: m[0].length };
+}
+
+/**
+ * Returns true only when a here-document header line is a single simple `cat` command with no pipes, command
+ * separators, command substitutions, or non-heredoc redirections. Fails closed on any unrecognized syntax.
+ */
+function isInertCatHeredocHeader(header: string): boolean {
+  const line = header.endsWith("\r") ? header.slice(0, -1) : header;
+  const tokens: string[] = [];
+  let tok = "";
+  let inTok = false;
+  let quote: "'" | '"' | null = null;
+  const flush = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\") {
+        if (i + 1 >= line.length) return false;
+        const next = line[++i]!;
+        tok += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+      } else if ((c === "$" && line[i + 1] === "(") || c === "`") {
+        return false;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === " " || c === "\t") {
+      flush();
+    } else if (c === "#" && !inTok) {
+      break;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === "\\") {
+      if (i + 1 >= line.length) return false;
+      tok += line[++i]!;
+      inTok = true;
+    } else if (c === "|" || c === ";" || c === "&" || c === "(" || c === ")" || c === "`" || c === ">") {
+      return false;
+    } else if (c === "$" && line[i + 1] === "(") {
+      return false;
+    } else if (c === "<") {
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        flush();
+      }
+      if (line[i + 1] !== "<" || line[i + 2] === "<") return false;
+      const spec = parseHeredocOperator(line, i);
+      if (!spec) return false;
+      i += spec.length - 1;
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  if (quote !== null) return false;
+  flush();
+  return tokens.length > 0 && basename(tokens[0]!) === "cat";
+}
+
+/** Extracts `$(...)` and backtick command substitutions from an unquoted here-document body. */
+function extractHeredocSubstitutions(body: string, depth: number): string[] {
+  if (depth >= MAX_SUBST_DEPTH) return [];
+  const extracted: string[] = [];
+  let unclosedDollar = false;
+  let unclosedBacktick = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === "\\" && i + 1 < body.length) {
+      i++;
+      continue;
+    }
+    if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
+      const sub = scanDollarParen(body, i, depth + 1);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedDollar = true;
+      }
+    } else if (!unclosedBacktick && ch === "`") {
+      const sub = scanBacktick(body, i, false);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedBacktick = true;
+      }
+    }
+  }
+  return extracted;
+}
+
+/** Reserved words that introduce a command in command position (so `case` after them still opens a `case` block). */
+const CASE_CMD_PREFIX = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
+
+interface CaseFrame {
+  parenDepth: number;
+  state: "word" | "in" | "pattern" | "body";
+  patternStart: boolean;
+}
 
 /** Index of the line break before a here-document's closing delimiter line, or -1. `from` is the line break before its body. */
 function heredocEnd(command: string, from: number, delimiter: string, stripTabs: boolean): number {
@@ -577,9 +748,10 @@ function heredocEnd(command: string, from: number, delimiter: string, stripTabs:
 }
 
 /**
- * Scans the `$(...)` substitution opened at `start`, following quotes, escapes, comments, here-documents and nested
- * substitutions; null when it is never closed. Here-document text is data (`git commit -m "$(cat <<'EOF' ...)"`), so
- * quotes and parentheses in it do not count, and it is left out of `commands` unless a shell reads it.
+ * Scans the `$(...)` substitution opened at `start`, following quotes, escapes, comments, here-documents, POSIX `case`
+ * patterns and nested substitutions; null when it is never closed. Here-document text is left out of `commands` only for
+ * a simple `cat` command (such as `git commit -m "$(cat <<'EOF' ...)"`); unquoted `cat` bodies are still scanned for
+ * `$(...)` and backtick substitutions, and all other commands/pipes fail closed so their bodies remain in `commands`.
  */
 function scanDollarParen(command: string, start: number, depth: number): Substitution | null {
   let parenDepth = 1;
@@ -587,7 +759,66 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
   let commands = "";
   let copied = start + 2;
   let lineStart = start + 2;
-  const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  const heredocs: { delimiter: string; stripTabs: boolean; quoted: boolean }[] = [];
+  const caseStack: CaseFrame[] = [];
+  let cmdPos = true;
+  let inWord = false;
+  let wordPlain = true;
+  let word = "";
+
+  const topCaseAtDepth = (): CaseFrame | undefined => {
+    const top = caseStack[caseStack.length - 1];
+    return top && top.parenDepth === parenDepth ? top : undefined;
+  };
+
+  const finishWord = () => {
+    if (!inWord) return;
+    const w = wordPlain ? word : "";
+    inWord = false;
+    wordPlain = true;
+    word = "";
+
+    const top = topCaseAtDepth();
+    if (top) {
+      if (top.state === "word") {
+        top.state = "in";
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "in") {
+        if (w === "in") {
+          top.state = "pattern";
+          top.patternStart = true;
+        } else {
+          caseStack.pop();
+        }
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "pattern") {
+        if (top.patternStart && w === "esac") {
+          caseStack.pop();
+          cmdPos = false;
+        } else {
+          top.patternStart = false;
+        }
+        return;
+      }
+    }
+
+    if (cmdPos) {
+      if (w === "case") {
+        caseStack.push({ parenDepth, state: "word", patternStart: false });
+        cmdPos = false;
+      } else if (w === "esac" && top?.state === "body") {
+        caseStack.pop();
+        cmdPos = false;
+      } else {
+        cmdPos = CASE_CMD_PREFIX.has(w);
+      }
+    }
+  };
+
   for (let j = start + 2; j < command.length; j++) {
     const ch = command[j]!;
     if (innerQuote === "'") {
@@ -595,12 +826,29 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       continue;
     }
     if (ch === "\\") {
+      if (!innerQuote) {
+        const next = command[j + 1];
+        if (next === "\n") {
+          j++;
+          continue;
+        }
+        if (next === "\r" && command[j + 2] === "\n") {
+          j += 2;
+          continue;
+        }
+        inWord = true;
+        wordPlain = false;
+      }
       j++;
       continue;
     }
     if (ch === "`") {
       const sub = scanBacktick(command, j, innerQuote !== null);
       if (!sub) return null;
+      if (!innerQuote) {
+        inWord = true;
+        wordPlain = false;
+      }
       j = sub.end;
       continue;
     }
@@ -616,38 +864,113 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
     }
     if (ch === "'" || ch === '"') {
       innerQuote = ch;
-    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]!))) {
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+      const sub = scanDollarParen(command, j, depth + 1);
+      if (!sub) return null;
+      commands += command.slice(copied, j + 2) + sub.commands;
+      copied = sub.end;
+      // Look inside the substitution only: searching back from its end would read the whole command again each time.
+      const lastNl = sub.raw.lastIndexOf("\n");
+      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
+      j = sub.end;
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "#" && !inWord) {
       const eol = command.indexOf("\n", j);
       if (eol === -1) return null;
       j = eol - 1;
+    } else if (ch === " " || ch === "\t" || ch === "\r") {
+      finishWord();
     } else if (ch === "<" && command[j + 1] === "<") {
+      finishWord();
       if (command[j + 2] === "<") {
         j += 2;
         continue;
       }
-      HEREDOC.lastIndex = j;
-      const m = HEREDOC.exec(command);
-      if (m) heredocs.push({ delimiter: (m[2] ?? m[3] ?? m[4])!, stripTabs: m[1] === "-" });
-      j += m ? m[0].length - 1 : 1;
+      const spec = parseHeredocOperator(command, j);
+      if (spec) heredocs.push({ delimiter: spec.delimiter, stripTabs: spec.stripTabs, quoted: spec.quoted });
+      j += spec ? spec.length - 1 : 1;
+    } else if (ch === "<" || ch === ">") {
+      finishWord();
+      const next = command[j + 1];
+      if ((ch === ">" && (next === "&" || next === "|")) || (ch === "<" && next === "&")) {
+        j++;
+      }
     } else if (ch === "\n") {
-      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      finishWord();
+      const isData = heredocs.length > 0 && isInertCatHeredocHeader(command.slice(lineStart, j));
       const bodyStart = j;
-      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+      const extractedSubsts: string[] = [];
+      for (const { delimiter, stripTabs, quoted } of heredocs.splice(0)) {
+        const docBodyStart = j + 1;
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
+        if (isData && !quoted && end > docBodyStart) {
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+        }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
         j = eol;
       }
       if (isData) {
         commands += command.slice(copied, bodyStart);
+        if (extractedSubsts.length > 0) commands += `\n${extractedSubsts.join("\n")}`;
         copied = j;
       }
       lineStart = j + 1;
+      const top = topCaseAtDepth();
+      if (!top || top.state === "body") cmdPos = true;
+    } else if (ch === ";") {
+      finishWord();
+      const top = topCaseAtDepth();
+      const next = command[j + 1];
+      if (top?.state === "body" && (next === ";" || next === "&")) {
+        if (next === ";" && command[j + 2] === "&") j += 2;
+        else j++;
+        top.state = "pattern";
+        top.patternStart = true;
+        cmdPos = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === "|" || ch === "&") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.patternStart = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        cmdPos = true;
+      }
     } else if (ch === "(") {
-      parenDepth++;
-    } else if (ch === ")" && --parenDepth === 0) {
-      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern" && top.patternStart) {
+        top.patternStart = false;
+      } else {
+        parenDepth++;
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === ")") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.state = "body";
+        cmdPos = true;
+      } else if (--parenDepth === 0) {
+        return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      } else {
+        cmdPos = false;
+      }
+    } else {
+      inWord = true;
+      if (wordPlain) {
+        if (word.length < 6) word += ch;
+        else wordPlain = false;
+      }
     }
   }
   return null;
@@ -1062,6 +1385,9 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1074,30 +1400,33 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
-/** Extracts `-p` / `--package` values from flags preceding a runner subcommand (e.g. `pnpm -p pkg dlx bin`). */
-function extractPackageFlags(args: string[]): string[] {
+/** Explicit `--package` / `-p` flags placed before a package-manager runner subcommand (`exec`, `x`, `dlx`). */
+function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, allowShortValue: boolean): string[] {
   const explicit: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === "-p" || a === "--package") {
+    if (a === "--") break;
+    if (a === "--package" || (allowShortValue && a === "-p")) {
       if (args[i + 1]) explicit.push(args[++i]!);
     } else if (a.startsWith("--package=")) {
-      explicit.push(a.slice(10));
+      const val = a.slice(10);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p=")) {
-      explicit.push(a.slice(3));
+      const val = a.slice(3);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
-    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a === "<<<" || valueFlags.has(a)) {
       i++;
     }
   }
   return explicit;
 }
 
-/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
-function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate packages with their position, plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; index: number }[]; explicit: string[] } {
   const explicit: string[] = [];
-  const candidates: { pkg: string; rest: string[] }[] = [];
+  const candidates: { pkg: string; index: number }[] = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -1117,12 +1446,12 @@ function runnerPackage(args: string[]): { candidates: { pkg: string; rest: strin
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
       prevUnknownFlag = false;
@@ -1533,46 +1862,72 @@ function analyzeSegment(
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb)) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === "<<<") {
-        if (args[i + 1]) {
-          if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          if (nextDepth < 3) {
-            const script = isPs ? args.slice(next).join(" ") : args[next]!;
-            analyzeScript(script, out, opts, state, nextDepth + 1);
-          } else {
-            state.depthExceeded = true;
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
           }
+          return;
         }
-        // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
-        // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        // At the depth limit that check is the only one left for PowerShell.
-        if (psValueFlag || (isPs && nextDepth >= 3)) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
+          // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
+          // At the depth limit that check is the only one left for PowerShell.
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex]!, out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
@@ -1687,20 +2042,28 @@ function analyzeSegment(
   }
 
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  // Before the subcommand `-p` names a package (`pnpm -p evil dlx bin`); elsewhere it may stand alone (`npm i -g -p evil`).
   const runnerSub = pm
-    ? findFirstPositional(args, PM_RUNNER_LOOKUP_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
+    ? findFirstPositional(args, pm.runnerPreValueFlags, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
     : null;
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const preExplicit = runnerSub ? extractPackageFlags(args.slice(0, runnerSub.index)) : [];
+    const preExplicit =
+      pm && runnerSub
+        ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag)
+        : [];
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    // Reading a tool's arguments once is enough, and keeps a command padded with thousands of flags from holding the hook
+    // until it times out: the first occurrence already sees everything after the later ones.
+    const tools = new Set<string>();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
