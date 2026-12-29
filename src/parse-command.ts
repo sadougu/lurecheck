@@ -213,6 +213,7 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--cache",
   "--prefix",
   "--userconfig",
+  "--globalconfig",
   "--workspace",
   "-w",
   "-C",
@@ -224,7 +225,102 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--location",
   "--filter",
   "-F",
+  "--loglevel",
+  "-L",
+  "--tag",
+  "--fetch-retries",
+  "--fetch-retry-factor",
+  "--fetch-retry-mintimeout",
+  "--fetch-retry-maxtimeout",
+  "--fetch-timeout",
+  "--cafile",
+  "--proxy",
+  "--https-proxy",
+  "--noproxy",
+  "--store-dir",
+  "--modules-dir",
+  "--virtual-store-dir",
+  "--reporter",
+  "--omit",
+  "--include",
+  "--os",
+  "--cpu",
+  "--libc",
+  "--env-file",
 ]);
+
+const RUNNER_BOOLEAN_FLAGS = new Set([
+  "-y",
+  "--yes",
+  "--no",
+  "-n",
+  "-q",
+  "--quiet",
+  "-s",
+  "--silent",
+  "-d",
+  "--verbose",
+  "--dd",
+  "--ddd",
+  "--silly",
+  "--timing",
+  "-g",
+  "--global",
+  "-D",
+  "--save-dev",
+  "-S",
+  "--save",
+  "-P",
+  "--save-prod",
+  "-O",
+  "--save-optional",
+  "-E",
+  "--save-exact",
+  "-B",
+  "--save-bundle",
+  "--save-peer",
+  "--no-save",
+  "-f",
+  "--force",
+  "--no-install",
+  "--prefer-offline",
+  "--prefer-online",
+  "--offline",
+  "--online",
+  "--ignore-scripts",
+  "--audit",
+  "--fund",
+  "--dry-run",
+  "--json",
+  "--parseable",
+  "-l",
+  "--long",
+  "-a",
+  "--all",
+  "--workspaces",
+  "--ws",
+  "--include-workspace-root",
+  "--legacy-peer-deps",
+  "--strict-peer-deps",
+  "--frozen-lockfile",
+  "--shamefully-hoist",
+  "--production",
+  "--prod",
+  "--dev",
+  "--exact",
+  "--tilde",
+  "--prefer-frozen-lockfile",
+  "--bun",
+  "--color",
+]);
+
+const RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+
+function isKnownBooleanFlag(arg: string, booleanFlags?: ReadonlySet<string>): boolean {
+  if (!booleanFlags) return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
+}
 
 const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
 const phrases = (group: string, subs: string): string[] => [...words(subs)].map((w) => `${group} ${w}`);
@@ -232,25 +328,30 @@ const phrases = (group: string, subs: string): string[] => [...words(subs)].map(
 interface RunnerToolDescriptor {
   /** Flags for this tool that consume the next argument as a value. */
   valueFlags: ReadonlySet<string>;
+  /** Flags for this tool that take no value. After any other flag, the next argument may be its value or the target. */
+  booleanFlags: ReadonlySet<string>;
   /** Optional required subcommand before the target positional argument (e.g. `add` for `skills`). */
   subcommands?: ReadonlySet<string>;
-  /** 0-based index into positional arguments (after any required subcommand) for the target spec. */
-  targetIndex: number;
 }
 
 const SKILLS_VALUE_FLAGS = words(
-  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output " +
-    "-b --branch --ref --tag --path --subpath --registry --source -c --config",
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --directory --cwd -o --output " +
+    "-b --branch --ref --tag --path --subpath --registry --source -c --config --scope --provider",
 );
-const DEGIT_VALUE_FLAGS = words("-m --mode");
+const DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 const GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+const SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+const DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+const GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent",
+);
 
 /** Declarative rules for runner-invoked (and direct) repository/skill fetchers. */
 const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 },
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS },
 };
 
 interface PackageManagerDescriptor {
@@ -306,14 +407,23 @@ interface GhSubcommandRule {
   extract: "positional" | "repo-flag";
 }
 
-const GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+const GH_GLOBAL_VALUE_FLAGS = words("-R --repo --hostname");
+const GH_REPO_VALUE_FLAGS = new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-u --upstream-remote-name --remote-name --org --fork-name"),
+]);
+const GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 const GH_EXT_VALUE_FLAGS = new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+const GH_DOWNLOAD_VALUE_FLAGS = new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-D --dir -O --output -p --pattern -A --archive -n --name -b --branch"),
+]);
 
 /** Declarative subcommand rules for the GitHub CLI (`gh`). */
 const GH_SUBCOMMAND_RULES: readonly GhSubcommandRule[] = [
   {
     match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_REPO_VALUE_FLAGS,
     extract: "positional",
   },
   {
@@ -326,7 +436,7 @@ const GH_SUBCOMMAND_RULES: readonly GhSubcommandRule[] = [
       (sub0 === "release" && sub1 === "download") ||
       (sub0 === "run" && sub1 === "download") ||
       (sub0 === "pr" && sub1 === "checkout"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_DOWNLOAD_VALUE_FLAGS,
     extract: "repo-flag",
   },
 ];
@@ -766,19 +876,22 @@ function createPackageTarget(spec: string, out: Target[], opts: { skipCommon: bo
   out.push({ kind: "npm", name: normalized, raw: spec });
 }
 
-/** Extracts a target from a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor. */
+/**
+ * Extracts the target of a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor.
+ * What follows the target is a local folder (`degit owner/repo packages/app`), so it is not read as a second target.
+ */
 function extractRunnerToolTarget(toolName: string, args: string[], out: Target[]): void {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
-    const spec = pos[1 + desc.targetIndex];
-    if (spec) packageTarget(spec, out, { skipCommon: false });
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
+  }
 }
 
 const PIP_VALUE_FLAGS = words(
@@ -945,30 +1058,41 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
-/** npx/bunx/pnpm dlx: returns [package, ...rest args]. */
-function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
   const explicit: string[] = [];
-  let i = 0;
-  for (; i < args.length; i++) {
+  const candidates: { pkg: string; rest: string[] }[] = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]!);
+      prevUnknownFlag = false;
     } else if (a.startsWith("--package=")) {
       explicit.push(a.slice(10));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
+      prevUnknownFlag = false;
     } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
+      prevUnknownFlag = false;
     } else if (a === "--") {
-      i++;
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
       break;
-    } else if (!a.startsWith("-")) {
-      break;
+    } else if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+    } else {
+      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      if (!prevUnknownFlag) break;
+      // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
+      prevUnknownFlag = false;
     }
   }
-  return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
+  return { candidates, explicit };
 }
 
 /** Splits an `env -S` / `env --split-string` payload into argv tokens. */
@@ -1130,6 +1254,35 @@ function scanPositionals(
   return out;
 }
 
+function findPositionalCandidates(
+  args: string[],
+  valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+  booleanFlags?: ReadonlySet<string>,
+): { value: string; index: number }[] {
+  const candidates: { value: string; index: number }[] = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      if (args[i + 1]) candidates.push({ value: args[i + 1]!, index: i + 1 });
+      break;
+    }
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      prevUnknownFlag = false;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, booleanFlags);
+      continue;
+    }
+    candidates.push({ value: a, index: i });
+    if (!prevUnknownFlag) break;
+    prevUnknownFlag = false;
+  }
+  return candidates;
+}
+
 function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
   return scanPositionals(args, valueFlags).map((p) => p.value);
 }
@@ -1137,9 +1290,12 @@ function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER
 function findFirstPositional(
   args: string[],
   valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+  expected?: ReadonlySet<string>,
+  booleanFlags?: ReadonlySet<string>,
 ): { value: string; index: number } | null {
-  const first = scanPositionals(args, valueFlags)[0];
-  return first?.value ? first : null;
+  const candidates = findPositionalCandidates(args, valueFlags, booleanFlags);
+  if (!expected) return candidates[0] ?? null;
+  return candidates.find((c) => expected.has(c.value)) ?? null;
 }
 
 /** False only when the subcommand is known not to fetch or install anything. */
@@ -1352,13 +1508,14 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   const sub = positionalArgs(args);
 
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs: (string | undefined)[] = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(rulePos[2]);
+        // The next argument is the folder to clone into: `gh repo clone cli/cli work/cli`.
+        const rest = args.slice(ghSub[1]!.index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -1440,18 +1597,16 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
   }
 
-  const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  const runnerSub = pm
+    ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
   const runner =
-    verb === "npx" || verb === "bunx" || verb === "pnpx"
-      ? args
-      : pm && firstPos && pm.runnerSubcommands.has(firstPos.value)
-        ? args.slice(firstPos.index + 1)
-        : null;
+    verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const { pkg, rest, explicit } = runnerPackage(runner);
+    const { candidates, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
-    if (pkg) {
+    for (const { pkg, rest } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
       extractRunnerToolTarget(name, rest, out);
       if (!explicit.length) packageTarget(pkg, out, opts);
@@ -1459,23 +1614,41 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     return;
   }
 
-  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
-    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+  const createSub = pm
+    ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.createSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
+  if (pm && createSub) {
+    const createTarget = findFirstPositional(
+      args.slice(createSub.index + 1),
+      pm.createValueFlags,
+      undefined,
+      RUNNER_BOOLEAN_FLAGS,
+    );
     if (createTarget) createPackageTarget(createTarget.value, out, opts);
     return;
   }
 
-  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
+  const installSub = pm
+    ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.installSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
+  if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
     const global =
-      sub[0] === "global" ||
+      installSub.value === "global" ||
       flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||
       flagArgs.includes("--global") ||
       flagArgs.includes("--location=global") ||
       (locIdx !== -1 && flagArgs[locIdx + 1] === "global");
-    const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
+    const afterSub = args.slice(installSub.index + 1);
+    let pkgs: string[];
+    if (installSub.value === "global") {
+      const globalAction = findFirstPositional(afterSub, RUNNER_VALUE_FLAGS, new Set(["add"]), RUNNER_BOOLEAN_FLAGS);
+      pkgs = globalAction ? positionalArgs(afterSub.slice(globalAction.index + 1)) : positionalArgs(afterSub).slice(1);
+    } else {
+      pkgs = positionalArgs(afterSub);
+    }
     // Project dependencies are a package-scanner's job; in hook mode only check global installs,
     // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
     for (const p of pkgs) {

@@ -1156,6 +1156,7 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--cache",
   "--prefix",
   "--userconfig",
+  "--globalconfig",
   "--workspace",
   "-w",
   "-C",
@@ -1166,20 +1167,117 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--shell",
   "--location",
   "--filter",
-  "-F"
+  "-F",
+  "--loglevel",
+  "-L",
+  "--tag",
+  "--fetch-retries",
+  "--fetch-retry-factor",
+  "--fetch-retry-mintimeout",
+  "--fetch-retry-maxtimeout",
+  "--fetch-timeout",
+  "--cafile",
+  "--proxy",
+  "--https-proxy",
+  "--noproxy",
+  "--store-dir",
+  "--modules-dir",
+  "--virtual-store-dir",
+  "--reporter",
+  "--omit",
+  "--include",
+  "--os",
+  "--cpu",
+  "--libc",
+  "--env-file"
 ]);
+var RUNNER_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
+  "-y",
+  "--yes",
+  "--no",
+  "-n",
+  "-q",
+  "--quiet",
+  "-s",
+  "--silent",
+  "-d",
+  "--verbose",
+  "--dd",
+  "--ddd",
+  "--silly",
+  "--timing",
+  "-g",
+  "--global",
+  "-D",
+  "--save-dev",
+  "-S",
+  "--save",
+  "-P",
+  "--save-prod",
+  "-O",
+  "--save-optional",
+  "-E",
+  "--save-exact",
+  "-B",
+  "--save-bundle",
+  "--save-peer",
+  "--no-save",
+  "-f",
+  "--force",
+  "--no-install",
+  "--prefer-offline",
+  "--prefer-online",
+  "--offline",
+  "--online",
+  "--ignore-scripts",
+  "--audit",
+  "--fund",
+  "--dry-run",
+  "--json",
+  "--parseable",
+  "-l",
+  "--long",
+  "-a",
+  "--all",
+  "--workspaces",
+  "--ws",
+  "--include-workspace-root",
+  "--legacy-peer-deps",
+  "--strict-peer-deps",
+  "--frozen-lockfile",
+  "--shamefully-hoist",
+  "--production",
+  "--prod",
+  "--dev",
+  "--exact",
+  "--tilde",
+  "--prefer-frozen-lockfile",
+  "--bun",
+  "--color"
+]);
+var RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+function isKnownBooleanFlag(arg, booleanFlags) {
+  if (!booleanFlags) return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
+}
 var words = (s) => new Set(s.trim().split(/\s+/));
 var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
 var SKILLS_VALUE_FLAGS = words(
-  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config"
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --directory --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config --scope --provider"
 );
-var DEGIT_VALUE_FLAGS = words("-m --mode");
+var DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+var DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+var GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent"
+);
 var RUNNER_TOOL_DESCRIPTORS = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS }
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
 var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
@@ -1214,12 +1312,21 @@ var PACKAGE_MANAGER_DESCRIPTORS = {
     createValueFlags: RUNNER_VALUE_FLAGS
   }
 };
-var GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+var GH_GLOBAL_VALUE_FLAGS = words("-R --repo --hostname");
+var GH_REPO_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-u --upstream-remote-name --remote-name --org --fork-name")
+]);
+var GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+var GH_DOWNLOAD_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-D --dir -O --output -p --pattern -A --archive -n --name -b --branch")
+]);
 var GH_SUBCOMMAND_RULES = [
   {
     match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_REPO_VALUE_FLAGS,
     extract: "positional"
   },
   {
@@ -1229,7 +1336,7 @@ var GH_SUBCOMMAND_RULES = [
   },
   {
     match: (sub0, sub1) => sub0 === "release" && sub1 === "download" || sub0 === "run" && sub1 === "download" || sub0 === "pr" && sub1 === "checkout",
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_DOWNLOAD_VALUE_FLAGS,
     extract: "repo-flag"
   }
 ];
@@ -1605,15 +1712,15 @@ function createPackageTarget(spec, out, opts) {
 function extractRunnerToolTarget(toolName, args, out) {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
-    const spec2 = pos[1 + desc.targetIndex];
-    if (spec2) packageTarget(spec2, out, { skipCommon: false });
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
+  }
 }
 var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
@@ -1747,27 +1854,37 @@ function extractPipx(subcmd, args, out, opts) {
 }
 function runnerPackage(args) {
   const explicit = [];
-  let i = 0;
-  for (; i < args.length; i++) {
+  const candidates = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]);
+      prevUnknownFlag = false;
     } else if (a.startsWith("--package=")) {
       explicit.push(a.slice(10));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
+      prevUnknownFlag = false;
     } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
+      prevUnknownFlag = false;
     } else if (a === "--") {
-      i++;
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1], rest: args.slice(i + 2) });
       break;
-    } else if (!a.startsWith("-")) {
-      break;
+    } else if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+    } else {
+      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      if (!prevUnknownFlag) break;
+      prevUnknownFlag = false;
     }
   }
-  return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
+  return { candidates, explicit };
 }
 function splitEnvString(input) {
   const tokens = [];
@@ -1920,12 +2037,37 @@ function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   }
   return out;
 }
+function findPositionalCandidates(args, valueFlags = RUNNER_VALUE_FLAGS, booleanFlags) {
+  const candidates = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      if (args[i + 1]) candidates.push({ value: args[i + 1], index: i + 1 });
+      break;
+    }
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      prevUnknownFlag = false;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, booleanFlags);
+      continue;
+    }
+    candidates.push({ value: a, index: i });
+    if (!prevUnknownFlag) break;
+    prevUnknownFlag = false;
+  }
+  return candidates;
+}
 function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
   return scanPositionals(args, valueFlags).map((p) => p.value);
 }
-function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
-  const first = scanPositionals(args, valueFlags)[0];
-  return first?.value ? first : null;
+function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS, expected, booleanFlags) {
+  const candidates = findPositionalCandidates(args, valueFlags, booleanFlags);
+  if (!expected) return candidates[0] ?? null;
+  return candidates.find((c) => expected.has(c.value)) ?? null;
 }
 function mayFetch(verb, args) {
   if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
@@ -2108,13 +2250,13 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   pushGithubUrls(verb, args, out);
   const sub = positionalArgs(args);
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(rulePos[2]);
+        const rest = args.slice(ghSub[1].index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -2186,30 +2328,44 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       return;
     }
   }
-  const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : pm && firstPos && pm.runnerSubcommands.has(firstPos.value) ? args.slice(firstPos.index + 1) : null;
+  const runnerSub = pm ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const { pkg, rest, explicit } = runnerPackage(runner);
+    const { candidates, explicit } = runnerPackage(runner);
     for (const e of explicit) packageTarget(e, out, opts);
-    if (pkg) {
+    for (const { pkg, rest } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
       extractRunnerToolTarget(name, rest, out);
       if (!explicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
-  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
-    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+  const createSub = pm ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.createSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  if (pm && createSub) {
+    const createTarget = findFirstPositional(
+      args.slice(createSub.index + 1),
+      pm.createValueFlags,
+      void 0,
+      RUNNER_BOOLEAN_FLAGS
+    );
     if (createTarget) createPackageTarget(createTarget.value, out, opts);
     return;
   }
-  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
+  const installSub = pm ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.installSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
-    const global = sub[0] === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
-    const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
+    const global = installSub.value === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
+    const afterSub = args.slice(installSub.index + 1);
+    let pkgs;
+    if (installSub.value === "global") {
+      const globalAction = findFirstPositional(afterSub, RUNNER_VALUE_FLAGS, /* @__PURE__ */ new Set(["add"]), RUNNER_BOOLEAN_FLAGS);
+      pkgs = globalAction ? positionalArgs(afterSub.slice(globalAction.index + 1)) : positionalArgs(afterSub).slice(1);
+    } else {
+      pkgs = positionalArgs(afterSub);
+    }
     for (const p of pkgs) {
       if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
       packageTarget(p, out, opts);
