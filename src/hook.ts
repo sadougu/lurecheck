@@ -1,6 +1,6 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.js";
-import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
+import { extractTargetsDetailed, extractTargetsFromArgvDetailed, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
 import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./target.js";
@@ -79,8 +79,9 @@ export function hookTargets(input: HookInput): HookTargetsResult {
       uncheckedTargets: [],
     };
   }
-  const opts = { skipCommon: true, limit: 3 };
-  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, opts) : extractTargetsDetailed(cmd, opts);
+  const extracted = Array.isArray(cmd)
+    ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS)
+    : extractTargetsDetailed(cmd, HOOK_EXTRACT_OPTIONS);
   return { ...extracted, mode: "gate" };
 }
 
