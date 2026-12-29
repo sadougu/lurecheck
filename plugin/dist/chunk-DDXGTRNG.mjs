@@ -4,7 +4,7 @@ import {
   formatResult,
   formatScanReport,
   scanLocalConfigs
-} from "./chunk-Z52PKY76.mjs";
+} from "./chunk-OACHGOTN.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -22,11 +22,24 @@ import {
   extractTargets,
   mapLimited,
   parseLang
-} from "./chunk-ZJGU7VPR.mjs";
+} from "./chunk-STLPU4PE.mjs";
 
 // src/cli.ts
 var VERSION = "0.1.8";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
+function applyLangValue(f, raw) {
+  if (raw === null || !raw.trim()) {
+    f.langError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseLang(raw);
+  if (parsed) {
+    f.lang = parsed;
+    f.langError = null;
+  } else {
+    f.langError = { kind: "unsupported", value: raw };
+  }
+}
 function parseFlags(args) {
   const f = {
     json: false,
@@ -54,30 +67,13 @@ function parseFlags(args) {
     } else if (a === "--lang") {
       const next = args[i + 1];
       if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
-        f.langError = { kind: "missing" };
+        applyLangValue(f, null);
       } else {
         i++;
-        const parsed = parseLang(next);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: next };
-        }
+        applyLangValue(f, next);
       }
     } else if (a.startsWith("--lang=")) {
-      const raw = a.slice(7);
-      if (!raw.trim()) {
-        f.langError = { kind: "missing" };
-      } else {
-        const parsed = parseLang(raw);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: raw };
-        }
-      }
+      applyLangValue(f, a.slice(7));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -90,21 +86,27 @@ function parseFlags(args) {
   }
   return f;
 }
-async function cmdCheck(flags) {
+function validateCommandFlags(command, flags, allowScope) {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
-    return 0;
+    return { ok: false, exitCode: 0 };
   }
   if (flags.langError) {
-    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return { ok: false, exitCode: 1 };
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError("check", unknown, lang));
-    return 1;
+    console.error(cliUnknownOptionsError(command, unknown, lang));
+    return { ok: false, exitCode: 1 };
   }
+  return { ok: true, lang };
+}
+async function cmdCheck(flags) {
+  const guard = validateCommandFlags("check", flags, false);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   if (flags.positional.length === 0) {
     console.error(cliMissingTargetError(lang));
     return 1;
@@ -124,19 +126,9 @@ async function cmdCheck(flags) {
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
 async function cmdScan(flags) {
-  const lang = flags.lang ?? detectLang(null);
-  if (flags.help) {
-    console.log(cliHelpText(VERSION, lang));
-    return 0;
-  }
-  if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
-  }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
-    return 1;
-  }
+  const guard = validateCommandFlags("scan", flags, true);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   let scope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope)) {
@@ -216,11 +208,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-F7K5XQSK.mjs");
+      const { runHook } = await import("./hook-BB5RM5YE.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-ZQG5XSZB.mjs");
+      const { runMcpServer } = await import("./mcp-GF2LKF6Y.mjs");
       await runMcpServer();
       return -1;
     }

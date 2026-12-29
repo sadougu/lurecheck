@@ -4,6 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   formatCollectorName,
+  formatTargetLabel,
   githubRefFromString,
   localizeCheckError,
   mapLimited,
@@ -11,7 +12,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-ZJGU7VPR.mjs";
+} from "./chunk-STLPU4PE.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -740,15 +741,9 @@ function inferAgentFromPath(filePath) {
 function targetKey(t) {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
-function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 function sanitizeTarget(t) {
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
-  }
-  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
+  const raw = formatTargetLabel(t);
+  return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 function dedupeTargetList(targets) {
   const seen = /* @__PURE__ */ new Set();
@@ -1108,7 +1103,9 @@ async function scanLocalConfigs(checker, opts = {}) {
       }
     }
   }
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map(
+    (t) => formatTargetLabel(t)
+  );
   const truncated = uncheckedTargets.length > 0;
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
@@ -1147,7 +1144,7 @@ async function scanLocalConfigs(checker, opts = {}) {
           agent: source.agent,
           kind: item.kind,
           name: item.name,
-          target: targetLabel(t),
+          target: formatTargetLabel(t),
           repo: res.repo,
           ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
           ...res.pypiPackage ? { pypiPackage: res.pypiPackage } : {},

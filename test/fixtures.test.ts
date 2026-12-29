@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 /** Replays real API responses recorded on 2026-11-18 (see test/fixtures/*.result.json). */
 async function replay(repo: string) {
