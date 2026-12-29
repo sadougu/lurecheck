@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
 
 </div>
 
@@ -300,7 +300,7 @@ lurecheck는 자체 서버가 없고 아무것도 수집하지 않습니다. 다
 
 GitHub가 이런 저장소를 계속 삭제하고 있어 두 평가에 쓰인 200개는 서로 같지 않습니다. 첫 평가의 유일한 오탐인 `jellyfin-media-player`는 자체 nightly 빌드로 연결된 경우였습니다. 이후 이를 반영해 규칙을 바꿨으므로, 엄밀한 의미의 표본 외 평가는 첫 평가뿐입니다. 이 수치는 FakeGit 유형의 유인에 대한 것이며 악성코드 전반에 대한 성능이 아닙니다.
 
-모든 평가의 요약은 [`eval/summary/`](eval/summary)에 있습니다.
+모든 평가의 요약은 [`eval/summary/`](../../eval/summary)에 있습니다.
 
 <details>
 <summary>직접 평가 실행하기(GitHub 토큰 필요, 약 30분 소요)</summary>
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # dist/를 번들링해 plugin/dist/로 복사
 ```
 
-다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
+다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](../../AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
 
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)
