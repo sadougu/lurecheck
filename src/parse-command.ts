@@ -1,5 +1,6 @@
 import {
   githubRefFromString,
+  githubRefsFromString,
   githubShortRefFromString,
   normalizePypiName,
   PYPI_NAME_RE,
@@ -156,6 +157,7 @@ const INSTALL_VERBS = new Set([
   "invoke-restmethod",
   "pip",
   "pipx",
+  "poetry",
   "uv",
   "uvx",
   "npx",
@@ -200,7 +202,7 @@ const PS_VALUE_FLAG =
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
-  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  env: new Set(["-u", "-C", "--unset", "--chdir"]),
   nice: new Set(["-n", "--adjustment"]),
   doas: new Set(["-u", "-C"]),
   timeout: new Set(["-k", "-s", "--kill-after", "--signal"]),
@@ -212,6 +214,7 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--cache",
   "--prefix",
   "--userconfig",
+  "--globalconfig",
   "--workspace",
   "-w",
   "-C",
@@ -223,7 +226,105 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--location",
   "--filter",
   "-F",
+  "--loglevel",
+  "-L",
+  "--tag",
+  "--fetch-retries",
+  "--fetch-retry-factor",
+  "--fetch-retry-mintimeout",
+  "--fetch-retry-maxtimeout",
+  "--fetch-timeout",
+  "--cafile",
+  "--proxy",
+  "--https-proxy",
+  "--noproxy",
+  "--store-dir",
+  "--modules-dir",
+  "--virtual-store-dir",
+  "--reporter",
+  "--omit",
+  "--include",
+  "--os",
+  "--cpu",
+  "--libc",
+  "--env-file",
 ]);
+
+/** Flags that take a value before a package manager's `dlx`, `exec` or `x`. */
+const PM_RUNNER_LOOKUP_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "-p", "--package"]);
+
+const RUNNER_BOOLEAN_FLAGS = new Set([
+  "-y",
+  "--yes",
+  "--no",
+  "-n",
+  "-q",
+  "--quiet",
+  "-s",
+  "--silent",
+  "-d",
+  "--verbose",
+  "--dd",
+  "--ddd",
+  "--silly",
+  "--timing",
+  "-g",
+  "--global",
+  "-D",
+  "--save-dev",
+  "-S",
+  "--save",
+  "-P",
+  "--save-prod",
+  "-O",
+  "--save-optional",
+  "-E",
+  "--save-exact",
+  "-B",
+  "--save-bundle",
+  "--save-peer",
+  "--no-save",
+  "-f",
+  "--force",
+  "--no-install",
+  "--prefer-offline",
+  "--prefer-online",
+  "--offline",
+  "--online",
+  "--ignore-scripts",
+  "--audit",
+  "--fund",
+  "--dry-run",
+  "--json",
+  "--parseable",
+  "-l",
+  "--long",
+  "-a",
+  "--all",
+  "--workspaces",
+  "--ws",
+  "--include-workspace-root",
+  "--legacy-peer-deps",
+  "--strict-peer-deps",
+  "--frozen-lockfile",
+  "--shamefully-hoist",
+  "--production",
+  "--prod",
+  "--dev",
+  "--exact",
+  "--tilde",
+  "--prefer-frozen-lockfile",
+  "--bun",
+  "--color",
+]);
+
+const RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+
+function isKnownBooleanFlag(arg: string, booleanFlags?: ReadonlySet<string>): boolean {
+  if (!booleanFlags) return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
+}
 
 const words = (s: string): Set<string> => new Set(s.trim().split(/\s+/));
 const phrases = (group: string, subs: string): string[] => [...words(subs)].map((w) => `${group} ${w}`);
@@ -231,25 +332,30 @@ const phrases = (group: string, subs: string): string[] => [...words(subs)].map(
 interface RunnerToolDescriptor {
   /** Flags for this tool that consume the next argument as a value. */
   valueFlags: ReadonlySet<string>;
+  /** Flags for this tool that take no value. After any other flag, the next argument may be its value or the target. */
+  booleanFlags: ReadonlySet<string>;
   /** Optional required subcommand before the target positional argument (e.g. `add` for `skills`). */
   subcommands?: ReadonlySet<string>;
-  /** 0-based index into positional arguments (after any required subcommand) for the target spec. */
-  targetIndex: number;
 }
 
 const SKILLS_VALUE_FLAGS = words(
-  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output " +
-    "-b --branch --ref --tag --path --subpath --registry --source -c --config",
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --directory --cwd -o --output " +
+    "-b --branch --ref --tag --path --subpath --registry --source -c --config --scope --provider",
 );
-const DEGIT_VALUE_FLAGS = words("-m --mode");
+const DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 const GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+const SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+const DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+const GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent",
+);
 
 /** Declarative rules for runner-invoked (and direct) repository/skill fetchers. */
 const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 },
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS },
 };
 
 interface PackageManagerDescriptor {
@@ -305,14 +411,23 @@ interface GhSubcommandRule {
   extract: "positional" | "repo-flag";
 }
 
-const GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+const GH_GLOBAL_VALUE_FLAGS = words("-R --repo --hostname");
+const GH_REPO_VALUE_FLAGS = new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-u --upstream-remote-name --remote-name --org --fork-name"),
+]);
+const GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 const GH_EXT_VALUE_FLAGS = new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+const GH_DOWNLOAD_VALUE_FLAGS = new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-D --dir -O --output -p --pattern -A --archive -n --name -b --branch"),
+]);
 
 /** Declarative subcommand rules for the GitHub CLI (`gh`). */
 const GH_SUBCOMMAND_RULES: readonly GhSubcommandRule[] = [
   {
     match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_REPO_VALUE_FLAGS,
     extract: "positional",
   },
   {
@@ -325,7 +440,7 @@ const GH_SUBCOMMAND_RULES: readonly GhSubcommandRule[] = [
       (sub0 === "release" && sub1 === "download") ||
       (sub0 === "run" && sub1 === "download") ||
       (sub0 === "pr" && sub1 === "checkout"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_DOWNLOAD_VALUE_FLAGS,
     extract: "repo-flag",
   },
 ];
@@ -357,6 +472,8 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
+  // Not `run`: like `uv run`, it starts any command, such as `poetry run pip install git+https://…`.
+  poetry: words("show check about version config env export search remove publish build shell cache debug help list"),
   uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
   cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
@@ -370,11 +487,21 @@ const GLOBAL_VALUE_FLAGS: Record<string, Set<string>> = {
   gh: GH_GLOBAL_VALUE_FLAGS,
   go: words("-C"),
   cargo: words("-C --config --color --manifest-path"),
+  poetry: words("-C --directory -P --project"),
+};
+
+/** Known boolean flags before the subcommand that never take a separate value. */
+const GLOBAL_BOOLEAN_FLAGS: Record<string, Set<string>> = {
+  git: words(
+    "--no-pager -p --paginate --bare --no-replace-objects --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --no-optional-locks",
+  ),
 };
 
 /** AI CLIs take a free-text prompt; only these subcommands install something. */
 const AGENT_CLIS = new Set(["claude", "codex", "gemini"]);
 const AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+const AGENT_NON_FETCH_ACTIONS = words("remove rm uninstall list ls show info get status");
+const AGENT_VALUE_FLAGS = words("-s --scope -t --transport -e --env -H --header --ref");
 
 /** Download-tool flags whose value is request data, never something that is fetched. */
 const CURL_DATA_FLAGS = words(
@@ -382,6 +509,13 @@ const CURL_DATA_FLAGS = words(
 );
 /** Every short curl option that takes a value; the first one in a cluster (`-sSLd`, `-ofile`) claims the rest. */
 const CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+const WGET_SHORT_VALUE = words("a A B D e i I l o O P Q R t T U w W X");
+const ARIA2C_SHORT_VALUE = words("d i j k l m M o O s t T u U x");
+const STDIN_URL_FLAGS: Record<string, { long: string; short: string; shortValues: Set<string> }> = {
+  curl: { long: "--config", short: "K", shortValues: CURL_SHORT_VALUE },
+  wget: { long: "--input-file", short: "i", shortValues: WGET_SHORT_VALUE },
+  aria2c: { long: "--input-file", short: "i", shortValues: ARIA2C_SHORT_VALUE },
+};
 const WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
 const PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
 const DATA_FLAGS: Record<string, Set<string>> = {
@@ -916,19 +1050,22 @@ function createPackageTarget(spec: string, out: Target[], opts: { skipCommon: bo
   out.push({ kind: "npm", name: normalized, raw: spec });
 }
 
-/** Extracts a target from a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor. */
+/**
+ * Extracts the target of a runner tool (`skills`, `add-skill`, `degit`, `giget`) using its declarative descriptor.
+ * What follows the target is a local folder (`degit owner/repo packages/app`), so it is not read as a second target.
+ */
 function extractRunnerToolTarget(toolName: string, args: string[], out: Target[]): void {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
-    const spec = pos[1 + desc.targetIndex];
-    if (spec) packageTarget(spec, out, { skipCommon: false });
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
+  }
 }
 
 const PIP_VALUE_FLAGS = words(
@@ -1095,11 +1232,10 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
-/** npx/bunx/pnpm dlx: returns [package, ...rest args]. */
-function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; explicit: string[] } {
+/** Extracts `-p` / `--package` values from flags preceding a runner subcommand (e.g. `pnpm -p pkg dlx bin`). */
+function extractPackageFlags(args: string[]): string[] {
   const explicit: string[] = [];
-  let i = 0;
-  for (; i < args.length; i++) {
+  for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]!);
@@ -1111,17 +1247,130 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
       explicit.push(a.slice(2));
     } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
-    } else if (a === "--") {
-      i++;
-      break;
-    } else if (!a.startsWith("-")) {
-      break;
     }
   }
-  return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
+  return explicit;
 }
 
-function stripWrappers(tokens: string[]): string[] {
+/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
+  const explicit: string[] = [];
+  const candidates: { pkg: string; rest: string[] }[] = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-p" || a === "--package") {
+      if (args[i + 1]) explicit.push(args[++i]!);
+      prevUnknownFlag = false;
+    } else if (a.startsWith("--package=")) {
+      explicit.push(a.slice(10));
+      prevUnknownFlag = false;
+    } else if (a.startsWith("-p=")) {
+      explicit.push(a.slice(3));
+      prevUnknownFlag = false;
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+      prevUnknownFlag = false;
+    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+      i++;
+      prevUnknownFlag = false;
+    } else if (a === "--") {
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
+      break;
+    } else if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+    } else {
+      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      if (!prevUnknownFlag) break;
+      // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
+      prevUnknownFlag = false;
+    }
+  }
+  return { candidates, explicit };
+}
+
+/** Splits an `env -S` / `env --split-string` payload into argv tokens. */
+function splitEnvString(input: string): string[] {
+  const tokens: string[] = [];
+  let tok = "";
+  let inTok = false;
+  let quote: "'" | '"' | null = null;
+  const push = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i]!;
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length && (input[i + 1] === "'" || input[i + 1] === "\\")) {
+        tok += input[++i];
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length) {
+        const next = input[++i]!;
+        if (next === "_") tok += " ";
+        else if (next === "t") tok += "\t";
+        else if (next === "n") tok += "\n";
+        else if (next === "r") tok += "\r";
+        else if (next === "f") tok += "\f";
+        else if (next === "v") tok += "\v";
+        else if (next === "c") break;
+        else tok += next;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === "#" && !inTok) break;
+    if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v") {
+      push();
+    } else if (c === "\\" && i + 1 < input.length) {
+      const next = input[++i]!;
+      if (next === "_") {
+        push();
+      } else if (next === "c") {
+        break;
+      } else if (next === "t") {
+        tok += "\t";
+        inTok = true;
+      } else if (next === "n") {
+        tok += "\n";
+        inTok = true;
+      } else if (next === "r") {
+        tok += "\r";
+        inTok = true;
+      } else if (next === "f") {
+        tok += "\f";
+        inTok = true;
+      } else if (next === "v") {
+        tok += "\v";
+        inTok = true;
+      } else {
+        tok += next;
+        inTok = true;
+      }
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  push();
+  return tokens;
+}
+
+function stripWrappers(tokens: string[], state: AnalyzeState, depth: number): { tokens: string[]; depth: number } {
   let i = 0;
   while (i < tokens.length) {
     const cur = tokens[i]!;
@@ -1137,12 +1386,44 @@ function stripWrappers(tokens: string[]): string[] {
       const f = tokens[i]!;
       i++;
       if (f === "--") break;
+      if (w === "env") {
+        let splitStr: string | null = null;
+        if (f === "--split-string") {
+          splitStr = i < tokens.length ? tokens[i++]! : "";
+        } else if (f.startsWith("--split-string=")) {
+          splitStr = f.slice("--split-string=".length);
+        } else if (f.startsWith("--")) {
+          if (valFlags?.has(f) && i < tokens.length) i++;
+        } else if (f.length > 1) {
+          for (let j = 1; j < f.length; j++) {
+            const ch = f[j]!;
+            if (ch === "S") {
+              const inline = f.slice(j + 1);
+              splitStr = inline || (i < tokens.length ? tokens[i++]! : "");
+              break;
+            }
+            if (ch === "u" || ch === "C") {
+              if (j === f.length - 1 && i < tokens.length) i++;
+              break;
+            }
+          }
+        }
+        if (splitStr !== null) {
+          if (depth >= 3) {
+            state.depthExceeded = true;
+            return { tokens: [], depth };
+          }
+          const expanded = splitEnvString(splitStr);
+          return stripWrappers(["env", ...expanded, ...tokens.slice(i)], state, depth + 1);
+        }
+        continue;
+      }
       if (valFlags?.has(f) && i < tokens.length) i++;
     }
     // `timeout` takes a positional duration argument before the wrapped command.
     if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i]!)) i++;
   }
-  return tokens.slice(i);
+  return { tokens: tokens.slice(i), depth };
 }
 
 function scanPositionals(
@@ -1170,6 +1451,35 @@ function scanPositionals(
   return out;
 }
 
+function findPositionalCandidates(
+  args: string[],
+  valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+  booleanFlags?: ReadonlySet<string>,
+): { value: string; index: number }[] {
+  const candidates: { value: string; index: number }[] = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      if (args[i + 1]) candidates.push({ value: args[i + 1]!, index: i + 1 });
+      break;
+    }
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      prevUnknownFlag = false;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, booleanFlags);
+      continue;
+    }
+    candidates.push({ value: a, index: i });
+    if (!prevUnknownFlag) break;
+    prevUnknownFlag = false;
+  }
+  return candidates;
+}
+
 function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
   return scanPositionals(args, valueFlags).map((p) => p.value);
 }
@@ -1177,22 +1487,44 @@ function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER
 function findFirstPositional(
   args: string[],
   valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+  expected?: ReadonlySet<string>,
+  booleanFlags?: ReadonlySet<string>,
 ): { value: string; index: number } | null {
-  const first = scanPositionals(args, valueFlags)[0];
-  return first?.value ? first : null;
+  const candidates = findPositionalCandidates(args, valueFlags, booleanFlags);
+  if (!expected) return candidates[0] ?? null;
+  return candidates.find((c) => expected.has(c.value)) ?? null;
 }
 
 /** False only when the subcommand is known not to fetch or install anything. */
 function mayFetch(verb: string, args: string[]): boolean {
-  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  if (AGENT_CLIS.has(verb)) {
+    const dd = args.indexOf("--");
+    const head = dd === -1 ? args : args.slice(0, dd);
+    const idx = head.findIndex((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+    if (idx === -1) return false;
+    for (let i = idx + 1; i < head.length; i++) {
+      const a = head[i]!;
+      if (AGENT_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a.startsWith("-")) {
+        if (!a.includes("=")) return true;
+      } else if (!AGENT_INSTALL_SUBCOMMANDS.has(a)) {
+        return !AGENT_NON_FETCH_ACTIONS.has(a);
+      }
+    }
+    return true;
+  }
   const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
   if (!nonFetch) return true;
   const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  const booleanFlags = GLOBAL_BOOLEAN_FLAGS[verb];
   let path = "";
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (valueFlags.has(a)) {
       i++;
+    } else if (booleanFlags?.has(a)) {
+      // Known boolean pre-subcommand flag; does not consume the next argument.
     } else if (a.startsWith("-")) {
       // `npm --loglevel info install <url>`: the next word may be this flag's value, so do not trust it.
       if (!a.includes("=")) return true;
@@ -1220,11 +1552,60 @@ function dataFlagValue(verb: string, arg: string): "next" | "inline" | null {
   return null;
 }
 
-/** Any GitHub URL handed to an install/download command, except inside request data. */
-function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+function isStdinPath(val: string | undefined): boolean {
+  return val === "-" || val === "/dev/stdin";
+}
+
+/** Whether `args` tells `curl`, `wget`, or `aria2c` to read URLs or config from stdin. */
+function readsUrlsFromStdin(verb: string, args: string[]): boolean {
+  const spec = STDIN_URL_FLAGS[verb];
+  if (!spec) return false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (a === "--") break;
+    if (a === "<<<") {
+      i++;
+      continue;
+    }
+    if (a === spec.long) {
+      if (isStdinPath(args[i + 1])) return true;
+      i++;
+      continue;
+    }
+    if (a.startsWith(`${spec.long}=`)) {
+      if (isStdinPath(a.slice(spec.long.length + 1))) return true;
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    if (a.startsWith("-") && !a.startsWith("--") && a.length >= 2) {
+      const at = [...a].findIndex((c, idx) => idx > 0 && spec.shortValues.has(c));
+      if (at > 0 && a[at] === spec.short) {
+        const inline = a.slice(at + 1);
+        if (inline ? isStdinPath(inline) : isStdinPath(args[i + 1])) return true;
+        if (!inline) i++;
+      }
+    }
+  }
+  return false;
+}
+
+/** Any GitHub URL handed to an install/download command, except inside request data. */
+function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+  const stdinUrls = readsUrlsFromStdin(verb, args);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "<<<") {
+      const payload = args[++i];
+      if (payload && (!DATA_FLAGS[verb] || stdinUrls)) {
+        for (const ref of githubRefsFromString(payload)) {
+          out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+        }
+      }
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
     if (data === "next") i++;
     if (data) continue;
     const ref = githubRefFromString(a);
@@ -1254,10 +1635,20 @@ function pythonModule(args: string[]): string[] | null {
   return null;
 }
 
-function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
+interface AnalyzeState {
+  depthExceeded: boolean;
+}
+
+function analyzeScript(
+  script: string,
+  out: Target[],
+  opts: { skipCommon: boolean },
+  state: AnalyzeState,
+  depth = 0,
+): void {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
-    analyzeSegment(seg, out, opts, depth);
+    analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1]!)) return;
     const url = segments[i + 1]?.[0];
     const ref = url ? githubRefFromString(url) : null;
@@ -1265,35 +1656,50 @@ function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolea
   });
 }
 
-function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
-  const t = stripWrappers(tokens);
+function analyzeSegment(
+  tokens: string[],
+  out: Target[],
+  opts: { skipCommon: boolean },
+  state: AnalyzeState,
+  depth = 0,
+): void {
+  const { tokens: t, depth: nextDepth } = stripWrappers(tokens, state, depth);
   if (!t.length) return;
   const verb = basename(t[0]!);
   const args = t.slice(1);
 
   // `eval` executes its non-option arguments as a shell script.
-  if (verb === "eval" && depth < 3) {
+  if (verb === "eval") {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) analyzeScript(script, out, opts, depth + 1);
+    if (script) {
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
 
   // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
-  if (verb === "cmd" && depth < 3) {
+  if (verb === "cmd") {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    if (at !== -1 && args[at + 1]) {
+      if (nextDepth < 3) analyzeScript(args.slice(at + 1).join(" "), out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
-  if (SHELLS.has(verb) && depth < 3) {
+  if (SHELLS.has(verb)) {
     const isPs = verb === "powershell" || verb === "pwsh";
     let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
+        if (args[i + 1]) {
+          if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
         return;
       }
       if (a === "--") break;
@@ -1302,12 +1708,17 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         let next = i + 1;
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
-          const script = isPs ? args.slice(next).join(" ") : args[next]!;
-          analyzeScript(script, out, opts, depth + 1);
+          if (nextDepth < 3) {
+            const script = isPs ? args.slice(next).join(" ") : args[next]!;
+            analyzeScript(script, out, opts, state, nextDepth + 1);
+          } else {
+            state.depthExceeded = true;
+          }
         }
         // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
         // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        if (psValueFlag) break;
+        // At the depth limit that check is the only one left for PowerShell.
+        if (psValueFlag || (isPs && nextDepth >= 3)) break;
         return;
       }
       if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
@@ -1323,7 +1734,8 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      analyzeScript(args[hsIdx + 1]!, out, opts, depth + 1);
+      if (nextDepth < 3) analyzeScript(args[hsIdx + 1]!, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
       return;
     }
   }
@@ -1331,7 +1743,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   // `python -m pip install …` is `pip install …`.
   if (PYTHON.test(verb)) {
     const module = pythonModule(args);
-    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, depth);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, state, nextDepth);
     return;
   }
 
@@ -1343,13 +1755,14 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   const sub = positionalArgs(args);
 
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs: (string | undefined)[] = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(rulePos[2]);
+        // The next argument is the folder to clone into: `gh repo clone cli/cli work/cli`.
+        const rest = args.slice(ghSub[1]!.index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -1431,42 +1844,61 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
   }
 
-  const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
+  // Before the subcommand `-p` names a package (`pnpm -p evil dlx bin`); elsewhere it may stand alone (`npm i -g -p evil`).
+  const runnerSub = pm
+    ? findFirstPositional(args, PM_RUNNER_LOOKUP_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
   const runner =
-    verb === "npx" || verb === "bunx" || verb === "pnpx"
-      ? args
-      : pm && firstPos && pm.runnerSubcommands.has(firstPos.value)
-        ? args.slice(firstPos.index + 1)
-        : null;
+    verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const { pkg, rest, explicit } = runnerPackage(runner);
-    for (const e of explicit) packageTarget(e, out, opts);
-    if (pkg) {
+    const preExplicit = runnerSub ? extractPackageFlags(args.slice(0, runnerSub.index)) : [];
+    const { candidates, explicit } = runnerPackage(runner);
+    const allExplicit = [...preExplicit, ...explicit];
+    for (const e of allExplicit) packageTarget(e, out, opts);
+    for (const { pkg, rest } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
       extractRunnerToolTarget(name, rest, out);
-      if (!explicit.length) packageTarget(pkg, out, opts);
+      if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
 
-  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
-    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+  const createSub = pm
+    ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.createSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
+  if (pm && createSub) {
+    const createTarget = findFirstPositional(
+      args.slice(createSub.index + 1),
+      pm.createValueFlags,
+      undefined,
+      RUNNER_BOOLEAN_FLAGS,
+    );
     if (createTarget) createPackageTarget(createTarget.value, out, opts);
     return;
   }
 
-  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
+  const installSub = pm
+    ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.installSubcommands, RUNNER_BOOLEAN_FLAGS)
+    : null;
+  if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
     const global =
-      sub[0] === "global" ||
+      installSub.value === "global" ||
       flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||
       flagArgs.includes("--global") ||
       flagArgs.includes("--location=global") ||
       (locIdx !== -1 && flagArgs[locIdx + 1] === "global");
-    const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
+    const afterSub = args.slice(installSub.index + 1);
+    let pkgs: string[];
+    if (installSub.value === "global") {
+      const globalAction = findFirstPositional(afterSub, RUNNER_VALUE_FLAGS, new Set(["add"]), RUNNER_BOOLEAN_FLAGS);
+      pkgs = globalAction ? positionalArgs(afterSub.slice(globalAction.index + 1)) : positionalArgs(afterSub).slice(1);
+    } else {
+      pkgs = positionalArgs(afterSub);
+    }
     // Project dependencies are a package-scanner's job; in hook mode only check global installs,
     // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
     for (const p of pkgs) {
@@ -1476,13 +1908,16 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     return;
   }
 
-  if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
-    const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
-    const mcpSub = positionalArgs(args, mcpFlags);
+  if (verb === "claude" || verb === "codex" || verb === "gemini") {
+    const mcpSub = positionalArgs(args, AGENT_VALUE_FLAGS);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
-        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+        const subTokens = args.slice(dd + 1);
+        if (subTokens.length > 0) {
+          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       } else {
         // Also handle `claude mcp add <name> npx -y <pkg>` without `--`.
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
@@ -1491,7 +1926,10 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
           (a, idx) =>
             idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1) {
+          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -1500,10 +1938,14 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         try {
           const parsed = JSON.parse(a) as { command?: unknown; args?: unknown };
           if (typeof parsed.command === "string") {
-            const cmdArgs = Array.isArray(parsed.args)
-              ? parsed.args.filter((x): x is string => typeof x === "string")
-              : [];
-            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+            if (nextDepth < 2) {
+              const cmdArgs = Array.isArray(parsed.args)
+                ? parsed.args.filter((x): x is string => typeof x === "string")
+                : [];
+              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
           }
         } catch {
           /* ignore non-JSON args */
@@ -1512,6 +1954,16 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
     if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
       packageTarget(mcpSub[3], out, { skipCommon: false });
+    }
+    if (
+      verb === "gemini" &&
+      (mcpSub[0] === "extensions" || mcpSub[0] === "extension") &&
+      mcpSub[1] === "install" &&
+      mcpSub[2] &&
+      !isLocalPath(mcpSub[2])
+    ) {
+      const ref = githubShortRefFromString(mcpSub[2]);
+      if (ref) out.push({ kind: "github", ref, raw: mcpSub[2] });
     }
   }
 }
@@ -1522,14 +1974,18 @@ export interface ExtractOptions {
   limit?: number;
 }
 
+/** Shared extraction options used by hook mode and default `lurecheck parse`. */
+export const HOOK_EXTRACT_OPTIONS = { skipCommon: true, limit: 3 } as const satisfies ExtractOptions;
+
 export interface ExtractResult {
   targets: Target[];
   truncated: boolean;
+  depthExceeded: boolean;
   totalCount: number;
   uncheckedTargets: Target[];
 }
 
-function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
+function dedupeTargetsDetailed(out: Target[], limit: number, depthExceeded: boolean): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -1543,7 +1999,8 @@ function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const uncheckedTargets = unique.slice(cap);
   return {
     targets,
-    truncated: uncheckedTargets.length > 0,
+    truncated: uncheckedTargets.length > 0 || depthExceeded,
+    depthExceeded,
     totalCount: unique.length,
     uncheckedTargets,
   };
@@ -1552,15 +2009,17 @@ function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
 /** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
 export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state: AnalyzeState = { depthExceeded: false };
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
 /** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state: AnalyzeState = { depthExceeded: false };
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
 /** Finds every GitHub repository, npm package or PyPI package a shell command would fetch or install. */
