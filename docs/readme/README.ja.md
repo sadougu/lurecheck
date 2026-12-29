@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md)
 
 </div>
 
@@ -300,7 +300,7 @@ lurecheck は独自のサーバーを持たず、何も収集しません。次�
 
 GitHub がこれらのリポジトリを順次削除しているため、2 回の評価で使った 200 件は同一ではありません。初回の唯一の誤検知である `jellyfin-media-player` は、自身の nightly ビルドにリンクしていたものです。その後これを考慮してルールを変更したため、厳密に未知のデータでの評価と言えるのは初回だけです。この数値は FakeGit 型の誘導に対するもので、マルウェア全般に対する性能ではありません。
 
-すべての評価の集計は [`eval/summary/`](eval/summary) にあります。
+すべての評価の集計は [`eval/summary/`](../../eval/summary) にあります。
 
 <details>
 <summary>自分で評価を実行する（GitHub トークンが必要、所要時間は約 30 分）</summary>
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # dist/ をバンドルし、plugin/dist/ にコピー
 ```
 
-再ビルドした `plugin/dist/` も変更と一緒にコミットしてください。詳しいチェックリストは [AGENTS.md](AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
+再ビルドした `plugin/dist/` も変更と一緒にコミットしてください。詳しいチェックリストは [AGENTS.md](../../AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
 
 ## ライセンス
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)
