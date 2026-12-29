@@ -190,6 +190,25 @@ export class IocStore {
     return store;
   }
 
+  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
+  static async hasFreshDiskCache(
+    http: Http,
+    sourceIds: string[],
+    sources: IocSource[] = IOC_SOURCES,
+  ): Promise<boolean> {
+    if (!http.cacheDir || sourceIds.length === 0) return false;
+    const targets = sources.filter((s) => sourceIds.includes(s.id));
+    if (targets.length === 0) return false;
+    const now = Date.now();
+    const checks = await Promise.all(
+      targets.map(async (src) => {
+        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
+        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
+      }),
+    );
+    return checks.some(Boolean);
+  }
+
   /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(
     http: Http,
