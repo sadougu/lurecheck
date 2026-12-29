@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-LSAI3L44.mjs";
+} from "./chunk-5J6RKAH6.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -18,7 +18,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-3FHKRLJP.mjs";
+} from "./chunk-OLQF73NB.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
