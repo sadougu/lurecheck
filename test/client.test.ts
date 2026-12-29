@@ -141,6 +141,173 @@ describe("GitHubClient rate-limit pools", () => {
       vi.useRealTimers();
     }
   });
+
+  it("waits in beforeNetwork when search pool is pre-limited, clears the limit, and completes the request", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      const resetEpochSec = Math.floor(Date.now() / 1000) + 10;
+      let count = 0;
+      const transport: Transport = async (): Promise<HttpResponse> => {
+        count++;
+        if (count === 1) {
+          return {
+            status: 429,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(resetEpochSec),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "29" },
+          body: '{"items":[]}',
+        };
+      };
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      // Seed the search pool as limited with a 10s reset window without retrying immediately.
+      await expect(gh.get("/search/repositories?q=seed", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(1);
+
+      let settled = false;
+      const pending = gh.json<{ items: unknown[] }>("/search/repositories?q=next").then((res) => {
+        settled = true;
+        return res;
+      });
+
+      // Should still be waiting just before resetMs (10_000) + buffer (1500).
+      await vi.advanceTimersByTimeAsync(11_499);
+      expect(settled).toBe(false);
+      expect(count).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ items: [] });
+      expect(count).toBe(2);
+
+      // Limit was cleared, so a follow-up request proceeds immediately without waiting.
+      expect(await gh.json("/search/repositories?q=after")).toEqual({ items: [] });
+      expect(count).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears an expired search limit in beforeNetwork without sleeping and still rejects windows >= 70_000 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      const expiredResetSec = Math.floor(Date.now() / 1000) + 5;
+      let count = 0;
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        count++;
+        if (url.includes("q=expired")) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(expiredResetSec),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        if (url.includes("q=long")) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 70),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "29" },
+          body: '{"ok":true}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      await expect(gh.get("/search/repositories?q=expired", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(1);
+
+      // Advance clock past the reset timestamp; beforeNetwork should clear the limit without sleeping.
+      vi.setSystemTime(new Date("2026-11-18T00:00:06Z"));
+      expect(await gh.json("/search/repositories?q=after-expiry")).toEqual({ ok: true });
+      expect(count).toBe(2);
+
+      // A reset window of exactly 70_000 ms must not sleep and must throw RateLimitError.
+      await expect(gh.get("/search/repositories?q=long", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(3);
+      await expect(gh.get("/search/repositories?q=blocked")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps search pool limited when aborted during beforeNetwork wait or when reset timestamp is missing", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      let count = 0;
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        count++;
+        if (url.includes("q=with-reset")) {
+          return {
+            status: 429,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 10),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 403,
+          headers: {
+            "x-ratelimit-resource": "search",
+            "x-ratelimit-remaining": "0",
+          },
+          body: '{"message":"API rate limit exceeded"}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      await expect(gh.get("/search/repositories?q=with-reset", undefined, false)).rejects.toBeInstanceOf(
+        RateLimitError,
+      );
+      expect(count).toBe(1);
+
+      const ac = new AbortController();
+      const view = gh.forCheck(14, ac.signal);
+      const pending = expect(view.get("/search/repositories?q=aborted")).rejects.toThrow("canceled");
+      await vi.advanceTimersByTimeAsync(1000);
+      ac.abort(new Error("canceled"));
+      await pending;
+
+      // Pool must remain limited after abort so a non-retrying call fails fast without hitting transport.
+      await expect(gh.get("/search/repositories?q=still-limited", undefined, false)).rejects.toBeInstanceOf(
+        RateLimitError,
+      );
+      expect(count).toBe(1);
+
+      // Missing reset timestamp must throw RateLimitError instead of clearing the limit.
+      const ghMissingReset = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      await expect(ghMissingReset.get("/search/repositories?q=no-reset")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(2);
+      await expect(ghMissingReset.get("/search/repositories?q=no-reset-2")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("GitHubClient lazy async token discovery", () => {
@@ -544,6 +711,111 @@ describe("findImpersonation for organization-owned originals", () => {
       method: "copied-history",
       copiedSha: "real0",
     });
+  });
+
+  it("fetches 5 commits when impersonation skips and 100 otherwise", async () => {
+    const cases: Array<{ name: string; fork: boolean; stars: number; expectedPerPage: number }> = [
+      { name: "fork with low stars", fork: true, stars: 3, expectedPerPage: 5 },
+      { name: "exact 50k-star threshold", fork: false, stars: 50_000, expectedPerPage: 5 },
+      { name: "above 50k-star threshold", fork: false, stars: 120_000, expectedPerPage: 5 },
+      { name: "just below 50k-star threshold", fork: false, stars: 49_999, expectedPerPage: 100 },
+      { name: "non-fork with low stars", fork: false, stars: 10, expectedPerPage: 100 },
+    ];
+    for (const c of cases) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.includes("/commits?per_page=")) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: "[]" };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              fork: c.fork,
+              stargazers_count: c.stars,
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+            }),
+          };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const d = await collectRepo(
+        { owner: "acme", repo: "tool" },
+        {
+          gh: new GitHubClient({ transport, cacheDir: null, token: null }),
+          ioc: null,
+          skipRegistry: true,
+          now: new Date("2026-11-18T00:00:00Z"),
+        },
+      );
+      expect(requestedCommitUrls, c.name).toEqual([
+        `https://api.github.com/repos/acme/tool/commits?per_page=${c.expectedPerPage}`,
+      ]);
+      if (c.expectedPerPage === 5) {
+        expect(d.impersonation, c.name).toBeNull();
+      }
+    }
+  });
+
+  it("still evaluates keepalive on the 5 returned commits when impersonation skips", async () => {
+    const readmeCommits = Array.from({ length: 10 }, (_, i) => ({
+      sha: `sha${i}`,
+      author: { login: "acme" },
+      commit: { author: { name: "acme" }, message: "Update README.md" },
+    }));
+    for (const metaOverrides of [
+      { fork: true, stargazers_count: 5 },
+      { fork: false, stargazers_count: 50_000 },
+    ]) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        const page = url.match(/\/repos\/acme\/tool\/commits\?per_page=(\d+)$/);
+        if (page) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: JSON.stringify(readmeCommits.slice(0, Number(page[1]))) };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+              ...metaOverrides,
+            }),
+          };
+        }
+        if (url.endsWith("/repos/acme/tool/readme")) return { status: 200, headers: {}, body: "# Tool\n" };
+        if (url.endsWith("/repos/acme/tool/git/trees/main?recursive=1")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ truncated: false, tree: [] }) };
+        }
+        if (url.endsWith("/repos/acme/tool/releases?per_page=5")) return { status: 200, headers: {}, body: "[]" };
+        if (url.endsWith("/users/acme")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ login: "acme", type: "User" }) };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const checker = new Checker({
+        transport,
+        cacheDir: null,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+        now: () => new Date("2026-11-18T00:00:00Z"),
+      });
+      const result = await checker.check("acme/tool");
+      expect(requestedCommitUrls).toEqual(["https://api.github.com/repos/acme/tool/commits?per_page=5"]);
+      expect(result.evidence.map((e) => e.ruleId)).toContain("README_ONLY_ACTIVITY");
+    }
   });
 
   it("still runs the same-name search when the commit author's repo is blocked or taken down", async () => {
@@ -2327,6 +2599,380 @@ describe("PyPI streaming prefix extraction and trimmed caching", () => {
       expect(reportedStaleAt).toBe(staleTs);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GitHubClient search quota getters and speculative impersonation search overlap", () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  function makeRepoTransport(opts: {
+    commitsDelayMs?: number;
+    step1DelayMs?: number;
+    searchDelayMs?: number;
+    stars?: number;
+    commits?: unknown[];
+    step1Repo?: HttpResponse;
+    step1Commit?: HttpResponse;
+    searchResponse?: HttpResponse | (() => Promise<HttpResponse>);
+  }) {
+    const timeline: Record<string, { start: number; end: number }> = {};
+    const searchUrls: string[] = [];
+    const t0 = performance.now();
+
+    const record = async (key: string, delayMs: number, fn: () => Promise<HttpResponse>): Promise<HttpResponse> => {
+      const start = performance.now() - t0;
+      if (delayMs > 0) await sleep(delayMs);
+      const res = await fn();
+      const end = performance.now() - t0;
+      timeline[key] = { start, end };
+      return res;
+    };
+
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/faker/cool-tool")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "faker/cool-tool",
+            owner: { login: "faker", type: "User" },
+            name: "cool-tool",
+            description: "demo",
+            fork: false,
+            archived: false,
+            stargazers_count: opts.stars ?? 5,
+            forks_count: 0,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            topics: [],
+            created_at: "2026-11-01T00:00:00Z",
+            default_branch: "main",
+          }),
+        };
+      }
+      if (url.endsWith("/repos/faker/cool-tool/commits?per_page=100")) {
+        return record("commits", opts.commitsDelayMs ?? 0, async () => ({
+          status: 200,
+          headers: {},
+          body: JSON.stringify(
+            opts.commits ?? [
+              {
+                sha: "deadbeef",
+                author: { login: "alice" },
+                commit: { author: { name: "Alice" }, message: "feat: real" },
+              },
+            ],
+          ),
+        }));
+      }
+      if (url.endsWith("/repos/alice/cool-tool")) {
+        return record("step1", opts.step1DelayMs ?? 0, async () => {
+          return opts.step1Repo ?? { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+        });
+      }
+      if (url.endsWith("/repos/alice/cool-tool/commits/deadbeef")) {
+        return opts.step1Commit ?? { status: 404, headers: {}, body: "{}" };
+      }
+      if (url.includes("/search/repositories?")) {
+        searchUrls.push(url);
+        return record("search", opts.searchDelayMs ?? 0, async () => {
+          if (typeof opts.searchResponse === "function") return opts.searchResponse();
+          return (
+            opts.searchResponse ?? {
+              status: 200,
+              headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25" },
+              body: JSON.stringify({
+                items: [
+                  {
+                    name: "cool-tool",
+                    full_name: "acme/cool-tool",
+                    stargazers_count: 9_000,
+                    owner: { login: "acme" },
+                  },
+                ],
+              }),
+            }
+          );
+        });
+      }
+      if (url.endsWith("/repos/faker/cool-tool/readme")) return { status: 200, headers: {}, body: "# cool-tool" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases?")) return { status: 200, headers: {}, body: "[]" };
+      if (url.endsWith("/users/faker")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"faker","type":"User","created_at":"2026-10-01T00:00:00Z","followers":1,"public_repos":1}',
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    return { transport, timeline, searchUrls };
+  }
+
+  it("exposes searchRemaining, searchRateLimited, and isWaitOnSearchLimit on GitHubClient and forCheck views", async () => {
+    let call = 0;
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      call++;
+      if (url.includes("/search/repositories") && call === 1) {
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "12" },
+          body: '{"items":[]}',
+        };
+      }
+      if (url.includes("/search/repositories") && call === 2) {
+        return {
+          status: 429,
+          headers: {
+            "x-ratelimit-resource": "search",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 60),
+          },
+          body: '{"message":"rate limit"}',
+        };
+      }
+      return { status: 200, headers: {}, body: "{}" };
+    };
+
+    const root = new GitHubClient({ transport, cacheDir: null, token: "gho_test", waitOnSearchLimit: true });
+    const view = root.forCheck();
+    expect(root.searchRemaining).toBeNull();
+    expect(root.searchRateLimited).toBe(false);
+    expect(root.isWaitOnSearchLimit).toBe(true);
+    expect(view.isWaitOnSearchLimit).toBe(true);
+
+    await view.json("/search/repositories?q=a");
+    expect(root.searchRemaining).toBe(12);
+    expect(view.searchRemaining).toBe(12);
+    expect(root.searchRateLimited).toBe(false);
+
+    const noWait = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+    expect(noWait.isWaitOnSearchLimit).toBe(false);
+    await expect(noWait.json("/search/repositories?q=b")).rejects.toThrow(/rate limit/i);
+    expect(noWait.searchRateLimited).toBe(true);
+    expect(noWait.searchRemaining).toBe(0);
+    expect(noWait.rateLimited).toBe(false);
+
+    noWait.resetLimits();
+    expect(noWait.searchRateLimited).toBe(false);
+    expect(noWait.searchRemaining).toBeNull();
+  });
+
+  it("starts /search/repositories before commits?per_page=100 finishes for authenticated eligible repos below 2,000 stars", async () => {
+    const { transport, timeline, searchUrls } = makeRepoTransport({
+      commitsDelayMs: 60,
+      step1DelayMs: 20,
+      searchDelayMs: 20,
+    });
+    const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+    const data = await collectRepo(
+      { owner: "faker", repo: "cool-tool" },
+      { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+    );
+
+    expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+    expect(data.missing).toEqual([]);
+    expect(searchUrls).toHaveLength(1);
+    expect(timeline.search!.start).toBeLessThan(timeline.commits!.end);
+  });
+
+  it("keeps /search/repositories sequential after Step 1 for unauthenticated checks, waitOnSearchLimit, and low search quota", async () => {
+    // 1. Unauthenticated
+    {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 2. Batch mode with waitOnSearchLimit: true
+    {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test", waitOnSearchLimit: true });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 3. Low search quota remaining (< 5)
+    {
+      const {
+        transport: repoTransport,
+        timeline,
+        searchUrls,
+      } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const transport: Transport = async (url, headers, signal, opts) => {
+        if (url.includes("/search/repositories?q=seed")) {
+          return {
+            status: 200,
+            headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "4" },
+            body: '{"items":[]}',
+          };
+        }
+        return repoTransport(url, headers, signal, opts);
+      };
+      const root = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+      await root.json("/search/repositories?q=seed");
+      expect(root.searchRemaining).toBe(4);
+
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh: root.forCheck(), ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 4. Unauthenticated / waitOnSearchLimit does not spend a search call when Step 1 matches
+    for (const opts of [{ token: null }, { token: "gho_test", waitOnSearchLimit: true }]) {
+      const { transport, searchUrls } = makeRepoTransport({
+        step1Repo: {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+        },
+        step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, ...opts });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "alice/cool-tool", method: "copied-history" });
+      expect(searchUrls).toEqual([]);
+    }
+  });
+
+  it("preserves Step 1 copied-history precedence and ignores rejecting speculative search without unhandled rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const errorScenarios: Array<{ name: string; searchResponse: () => Promise<HttpResponse> }> = [
+        {
+          name: "rate-limit",
+          searchResponse: async () => ({
+            status: 429,
+            headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "0" },
+            body: '{"message":"API rate limit exceeded"}',
+          }),
+        },
+        {
+          name: "network-error",
+          searchResponse: async () => {
+            throw new Error("ECONNRESET");
+          },
+        },
+      ];
+
+      for (const scenario of errorScenarios) {
+        const { transport } = makeRepoTransport({
+          commitsDelayMs: 15,
+          searchDelayMs: 5,
+          step1Repo: {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+          },
+          step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+          searchResponse: scenario.searchResponse,
+        });
+        const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+        const data = await collectRepo(
+          { owner: "faker", repo: "cool-tool" },
+          { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+        );
+        expect(data.impersonation, scenario.name).toMatchObject({
+          original: "alice/cool-tool",
+          method: "copied-history",
+          copiedSha: "deadbeef",
+        });
+        expect(data.missing, scenario.name).not.toContain("impersonation");
+        expect(data.rateLimited, scenario.name).toBe(false);
+      }
+
+      // Direct findImpersonation check with a budget-rejected speculative search promise.
+      const { transport: directTransport } = makeRepoTransport({
+        step1Repo: {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+        },
+        step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+      });
+      const gh = new GitHubClient({ transport: directTransport, cacheDir: null, token: "gho_test" });
+      const meta = parseMeta({
+        full_name: "faker/cool-tool",
+        owner: { login: "faker" },
+        name: "cool-tool",
+        stargazers_count: 5,
+      });
+      const commits: CommitInfo[] = [
+        { sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "feat: real" },
+      ];
+      const budgetRejected = Promise.resolve({ ok: false as const, error: new Error("budget exceeded") });
+      const imp = await findImpersonation(gh, meta, commits, budgetRejected);
+      expect(imp).toMatchObject({
+        original: "alice/cool-tool",
+        method: "copied-history",
+        copiedSha: "deadbeef",
+      });
+
+      await sleep(20);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("reuses the speculative search response without duplicate requests when Step 1 misses or hits a 403/451 blocked repo", async () => {
+    for (const status of [404, 403, 451]) {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 15,
+        searchDelayMs: 10,
+        step1Repo: { status, headers: {}, body: '{"message":"unavailable"}' },
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation, `status=${status}`).toMatchObject({
+        original: "acme/cool-tool",
+        method: "same-name",
+      });
+      expect(data.missing, `status=${status}`).toEqual([]);
+      expect(searchUrls, `status=${status}`).toHaveLength(1);
+      expect(timeline.search!.start, `status=${status}`).toBeLessThan(timeline.commits!.end);
     }
   });
 });

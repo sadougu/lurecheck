@@ -26,6 +26,7 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   npm: { en: "npm registry", zh: "npm 仓库" },
   npmLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "仓库内的 Python 包描述文件" },
   ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },
   timeout: { en: "timed-out checks", zh: "超时未完成的检查" },
@@ -137,13 +138,6 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
-  };
-}
-
 export function localizedNpmWithoutRepo(opts: {
   host?: string;
   latest: string | null;
@@ -167,6 +161,23 @@ export function localizedNpmWithoutRepo(opts: {
   };
 }
 
+export function localizedPypiWithoutRepo(opts: { host?: string; latest: string | null }): Localized {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "未知";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `该 PyPI 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}），因此无法检查其来源。`,
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `该 PyPI 包缺少仓库元数据（最新版本：${latestZh}），因此无法检查其来源。`,
+  };
+}
+
 /** The error of a result in the reader's language. */
 export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
   return r.errorLocalized?.[lang] ?? r.error;
@@ -183,7 +194,8 @@ export function cliHelpText(version: string, lang: Lang): string {
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
-  lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
+  lurecheck parse [--hook|--all] "<shell 命令>"
+      预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
@@ -199,7 +211,8 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck parse [--hook|--all] "<shell command>"
+      preview what the hook would inspect (default --hook; pass --all for all targets)
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)

@@ -212,6 +212,24 @@ const PYPI_URL_PRIORITY = [
   "tracker",
 ];
 
+const PYPI_EXTERNAL_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "sourcehut",
+  "codeberg",
+  "bug tracker",
+  "issues",
+  "tracker",
+];
+
+const KNOWN_GIT_HOSTS = new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
+const EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+
 interface PypiJsonResponse {
   info?: {
     name?: string;
@@ -221,31 +239,68 @@ interface PypiJsonResponse {
   };
 }
 
-function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
-  if (!info) return null;
+function isKnownExternalRepo(parsed: ParsedRepoField | null): parsed is { github: null; url: string; host: string } {
+  return Boolean(
+    parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url)),
+  );
+}
+
+function extractPypiRepo(info: PypiJsonResponse["info"]): {
+  repository: RepoRef | null;
+  repositoryUrl?: string;
+  repositoryHost?: string;
+} {
+  if (!info) return { repository: null };
   const urls = info.project_urls;
+  const entries: [string, string][] = [];
   if (urls && typeof urls === "object") {
-    const entries: [string, string][] = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+  }
+
+  // First pass: prefer any GitHub repository in PYPI_URL_PRIORITY order, then remaining project_urls, then home_page.
+  for (const key of PYPI_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.github) return { repository: parsed.github };
+      }
+    }
+  }
+  for (const [, v] of entries) {
+    const parsed = parseRepoField(v);
+    if (parsed?.github) return { repository: parsed.github };
+  }
+  const homeParsed = typeof info.home_page === "string" ? parseRepoField(info.home_page) : null;
+  if (homeParsed?.github) return { repository: homeParsed.github };
+
+  // Second pass: preserve non-GitHub repository hosts in priority order (excluding generic homepage/docs URLs).
+  for (const key of PYPI_EXTERNAL_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+  }
+  // Legacy packages sometimes put a GitLab/Bitbucket/SourceHut URL only in Homepage or home_page.
+  for (const key of ["homepage", "home"]) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (isKnownExternalRepo(parsed)) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
     }
   }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+  if (isKnownExternalRepo(homeParsed)) {
+    return { repository: null, repositoryUrl: homeParsed.url, repositoryHost: homeParsed.host };
   }
-  return null;
+  return { repository: null };
 }
 
 function projectPypiBody(body: string): string {
@@ -265,7 +320,7 @@ function projectPypiBody(body: string): string {
   return JSON.stringify({ info: projected });
 }
 
-/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+/** Reads PyPI metadata: which repository the package claims in `project_urls` or `home_page`. */
 export async function lookupPypi(
   http: Http,
   name: string,
@@ -284,7 +339,7 @@ export async function lookupPypi(
   const data = JSON.parse(response.body) as PypiJsonResponse;
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null,
   };
 }
