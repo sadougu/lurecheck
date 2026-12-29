@@ -710,6 +710,111 @@ describe("findImpersonation for organization-owned originals", () => {
     });
   });
 
+  it("fetches 5 commits when impersonation skips and 100 otherwise", async () => {
+    const cases: Array<{ name: string; fork: boolean; stars: number; expectedPerPage: number }> = [
+      { name: "fork with low stars", fork: true, stars: 3, expectedPerPage: 5 },
+      { name: "exact 50k-star threshold", fork: false, stars: 50_000, expectedPerPage: 5 },
+      { name: "above 50k-star threshold", fork: false, stars: 120_000, expectedPerPage: 5 },
+      { name: "just below 50k-star threshold", fork: false, stars: 49_999, expectedPerPage: 100 },
+      { name: "non-fork with low stars", fork: false, stars: 10, expectedPerPage: 100 },
+    ];
+    for (const c of cases) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.includes("/commits?per_page=")) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: "[]" };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              fork: c.fork,
+              stargazers_count: c.stars,
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+            }),
+          };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const d = await collectRepo(
+        { owner: "acme", repo: "tool" },
+        {
+          gh: new GitHubClient({ transport, cacheDir: null, token: null }),
+          ioc: null,
+          skipRegistry: true,
+          now: new Date("2026-11-18T00:00:00Z"),
+        },
+      );
+      expect(requestedCommitUrls, c.name).toEqual([
+        `https://api.github.com/repos/acme/tool/commits?per_page=${c.expectedPerPage}`,
+      ]);
+      if (c.expectedPerPage === 5) {
+        expect(d.impersonation, c.name).toBeNull();
+      }
+    }
+  });
+
+  it("still evaluates keepalive on the 5 returned commits when impersonation skips", async () => {
+    const readmeCommits = Array.from({ length: 10 }, (_, i) => ({
+      sha: `sha${i}`,
+      author: { login: "acme" },
+      commit: { author: { name: "acme" }, message: "Update README.md" },
+    }));
+    for (const metaOverrides of [
+      { fork: true, stargazers_count: 5 },
+      { fork: false, stargazers_count: 50_000 },
+    ]) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        const page = url.match(/\/repos\/acme\/tool\/commits\?per_page=(\d+)$/);
+        if (page) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: JSON.stringify(readmeCommits.slice(0, Number(page[1]))) };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+              ...metaOverrides,
+            }),
+          };
+        }
+        if (url.endsWith("/repos/acme/tool/readme")) return { status: 200, headers: {}, body: "# Tool\n" };
+        if (url.endsWith("/repos/acme/tool/git/trees/main?recursive=1")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ truncated: false, tree: [] }) };
+        }
+        if (url.endsWith("/repos/acme/tool/releases?per_page=5")) return { status: 200, headers: {}, body: "[]" };
+        if (url.endsWith("/users/acme")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ login: "acme", type: "User" }) };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const checker = new Checker({
+        transport,
+        cacheDir: null,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+        now: () => new Date("2026-11-18T00:00:00Z"),
+      });
+      const result = await checker.check("acme/tool");
+      expect(requestedCommitUrls).toEqual(["https://api.github.com/repos/acme/tool/commits?per_page=5"]);
+      expect(result.evidence.map((e) => e.ruleId)).toContain("README_ONLY_ACTIVITY");
+    }
+  });
+
   it("still runs the same-name search when the commit author's repo is blocked or taken down", async () => {
     for (const status of [403, 451]) {
       const transport: Transport = async (url): Promise<HttpResponse> => {
