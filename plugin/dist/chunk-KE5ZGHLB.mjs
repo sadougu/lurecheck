@@ -940,6 +940,9 @@ function parseTarget(input) {
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
+function formatTargetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
@@ -1686,22 +1689,8 @@ function extractUvRun(args, out, opts) {
   }
 }
 function extractPipInstall(args, out, opts) {
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (afterDoubleDash) {
-      pypiTarget(a, out, opts);
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
+    pypiTarget(a, out, opts);
   }
 }
 function extractPipx(subcmd, args, out, opts) {
@@ -1775,13 +1764,13 @@ function stripWrappers(tokens) {
   }
   return tokens.slice(i);
 }
-function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   const out = [];
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (afterDoubleDash) {
-      out.push(a);
+      out.push({ value: a, index: i });
       continue;
     }
     if (a === "--") {
@@ -1792,21 +1781,16 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
       i++;
       continue;
     }
-    if (!a.startsWith("-")) out.push(a);
+    if (!a.startsWith("-")) out.push({ value: a, index: i });
   }
   return out;
 }
+function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  return scanPositionals(args, valueFlags).map((p) => p.value);
+}
 function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (a === "<<<" || valueFlags.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) return { value: a, index: i };
-  }
-  return null;
+  const first = scanPositionals(args, valueFlags)[0];
+  return first?.value ? first : null;
 }
 function mayFetch(verb, args) {
   if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
@@ -2124,6 +2108,8 @@ var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
+var SEARCH_RESET_MAX_WAIT_MS = 7e4;
+var SEARCH_RESET_BUFFER_MS = 1500;
 function discoverEnvToken(env = process.env) {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
@@ -2259,13 +2245,6 @@ var GitHubClient = class _GitHubClient {
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
   }
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget) {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
-  }
   async activeToken() {
     if (this.state.tokenInvalid) return null;
     if (this.state.tokenResolved) return this.state.token;
@@ -2309,6 +2288,14 @@ var GitHubClient = class _GitHubClient {
     }
     return resource;
   }
+  async waitForSearchReset(resource, allowRetry) {
+    if (resource !== "search" || !this.waitOnSearchLimit || !allowRetry) return false;
+    const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
+    if (resetMs <= 0 || resetMs >= SEARCH_RESET_MAX_WAIT_MS) return false;
+    await sleep(resetMs + SEARCH_RESET_BUFFER_MS, this.signal);
+    this.state.limited.delete(resource);
+    return true;
+  }
   headers(accept, token) {
     const h = {
       Accept: accept,
@@ -2334,14 +2321,13 @@ var GitHubClient = class _GitHubClient {
         ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
-            const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
-            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
-              await sleep(resetMs + 1500, this.signal);
-              this.state.limited.delete(pool);
-            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-              this.state.limited.delete(pool);
-            } else {
-              throw new RateLimitError();
+            if (!await this.waitForSearchReset(pool, allowRetry)) {
+              const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
+              if (resetMs <= 0 && this.state.resetBy[pool]) {
+                this.state.limited.delete(pool);
+              } else {
+                throw new RateLimitError();
+              }
             }
           }
           if (this.calls >= this.budget) throw new BudgetError();
@@ -2366,13 +2352,8 @@ var GitHubClient = class _GitHubClient {
     if (response.status === 403 || response.status === 429) {
       if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
-        if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
-          const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
-          if (resetMs > 0 && resetMs < 7e4) {
-            await sleep(resetMs + 1500, this.signal);
-            this.state.limited.delete(resource);
-            return this.get(path, accept, false, maxBodyBytes);
-          }
+        if (await this.waitForSearchReset(resource, allowRetry)) {
+          return this.get(path, accept, false, maxBodyBytes);
         }
         throw new RateLimitError();
       }
@@ -4359,6 +4340,82 @@ function checkerOptionsFromEnv(env = process.env) {
 }
 var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
 var IOC_RETRY_MS = 60 * 1e3;
+async function resolveRegistryTarget(opts) {
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
+  const packageMeta = { [packageField]: name };
+  let staleFetchedAt = null;
+  let info;
+  try {
+    info = await lookup(http, name, signal, (ts) => {
+      staleFetchedAt = ts;
+    });
+  } catch (err) {
+    const { reason, status } = classifyError(err);
+    const errLoc = localizedLookupError(ecosystem, name, reason, status);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: "incomplete",
+        failureReason: reason,
+        coverage: {
+          complete: false,
+          missing: [collector],
+          reason: "fetch-errors",
+          failures: [{ collector, reason, ...status !== void 0 ? { status } : {} }]
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc
+      }
+    };
+  }
+  const staleIso = staleFetchedAt !== null ? new Date(staleFetchedAt).toISOString() : void 0;
+  if (!info) {
+    const errLoc = localizedPackageNotFound(ecosystem);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: staleIso ? "incomplete" : "not-found",
+        ...staleIso ? { stale: true } : {},
+        coverage: {
+          complete: true,
+          missing: [],
+          ...staleIso ? { stale: true, staleFetchedAt: staleIso } : {}
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc
+      }
+    };
+  }
+  if (!info.repository) {
+    const details = withoutRepo?.(info);
+    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
+    return {
+      ok: false,
+      result: {
+        ...base,
+        repo: null,
+        ...packageMeta,
+        verdict: "incomplete",
+        ...staleIso ? { stale: true } : {},
+        ...details?.extra,
+        coverage: {
+          complete: false,
+          missing: ["repository"],
+          ...staleIso ? { stale: true, staleFetchedAt: staleIso } : {}
+        },
+        error: errLoc.en,
+        errorLocalized: errLoc
+      }
+    };
+  }
+  return { ok: true, info, ref: info.repository, staleFetchedAt };
+}
 function raceWithSignal(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) return Promise.resolve(null);
@@ -4454,133 +4511,48 @@ var Checker = class {
     let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
-      try {
-        npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          registryStaleFetchedAt = ts;
-        }) ?? void 0;
-      } catch (err) {
-        const { reason, status } = classifyError(err);
-        const errLoc = localizedLookupError("npm", target.name, reason, status);
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: "incomplete",
-          failureReason: reason,
-          coverage: {
-            complete: false,
-            missing: ["npm"],
-            reason: "fetch-errors",
-            failures: [{ collector: "npm", reason, ...status !== void 0 ? { status } : {} }]
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      const npmStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
-      if (!npmInfo) {
-        const errLoc = localizedPackageNotFound("npm");
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: npmStaleIso ? "incomplete" : "not-found",
-          ...npmStaleIso ? { stale: true } : {},
-          coverage: {
-            complete: true,
-            missing: [],
-            ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      if (!npmInfo.repository) {
-        const errLoc = localizedNpmWithoutRepo({
-          host: npmInfo.repositoryHost,
-          latest: npmInfo.latest,
-          hasProvenance: npmInfo.hasProvenance
-        });
-        return {
-          ...base,
-          repo: null,
-          npmPackage: target.name,
-          verdict: "incomplete",
-          ...npmStaleIso ? { stale: true } : {},
-          ...npmInfo.repositoryHost ? { repositoryHost: npmInfo.repositoryHost } : {},
-          ...npmInfo.repositoryUrl ? { repositoryUrl: npmInfo.repositoryUrl } : {},
-          latestVersion: npmInfo.latest,
-          hasProvenance: npmInfo.hasProvenance,
-          coverage: {
-            complete: false,
-            missing: ["repository"],
-            ...npmStaleIso ? { stale: true, staleFetchedAt: npmStaleIso } : {}
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      ref = npmInfo.repository;
+      const resolved = await resolveRegistryTarget({
+        lookup: lookupNpm,
+        ecosystem: "npm",
+        collector: "npm",
+        packageField: "npmPackage",
+        http: gh.http,
+        name: target.name,
+        base,
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedNpmWithoutRepo({
+            host: info.repositoryHost,
+            latest: info.latest,
+            hasProvenance: info.hasProvenance
+          }),
+          extra: {
+            ...info.repositoryHost ? { repositoryHost: info.repositoryHost } : {},
+            ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},
+            latestVersion: info.latest,
+            hasProvenance: info.hasProvenance
+          }
+        })
+      });
+      if (!resolved.ok) return resolved.result;
+      npmInfo = resolved.info;
+      ref = resolved.ref;
+      registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
-      try {
-        pypiInfo = await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
-          registryStaleFetchedAt = ts;
-        }) ?? void 0;
-      } catch (err) {
-        const { reason, status } = classifyError(err);
-        const errLoc = localizedLookupError("PyPI", target.name, reason, status);
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: "incomplete",
-          failureReason: reason,
-          coverage: {
-            complete: false,
-            missing: ["pypi"],
-            reason: "fetch-errors",
-            failures: [{ collector: "pypi", reason, ...status !== void 0 ? { status } : {} }]
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      const pypiStaleIso = registryStaleFetchedAt !== null ? new Date(registryStaleFetchedAt).toISOString() : void 0;
-      if (!pypiInfo) {
-        const errLoc = localizedPackageNotFound("PyPI");
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: pypiStaleIso ? "incomplete" : "not-found",
-          ...pypiStaleIso ? { stale: true } : {},
-          coverage: {
-            complete: true,
-            missing: [],
-            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
-        return {
-          ...base,
-          repo: null,
-          pypiPackage: target.name,
-          verdict: "incomplete",
-          ...pypiStaleIso ? { stale: true } : {},
-          coverage: {
-            complete: false,
-            missing: ["repository"],
-            ...pypiStaleIso ? { stale: true, staleFetchedAt: pypiStaleIso } : {}
-          },
-          error: errLoc.en,
-          errorLocalized: errLoc
-        };
-      }
-      ref = pypiInfo.repository;
+      const resolved = await resolveRegistryTarget({
+        lookup: lookupPypi,
+        ecosystem: "PyPI",
+        collector: "pypi",
+        packageField: "pypiPackage",
+        http: gh.http,
+        name: target.name,
+        base,
+        signal: opts.signal
+      });
+      if (!resolved.ok) return resolved.result;
+      pypiInfo = resolved.info;
+      ref = resolved.ref;
+      registryStaleFetchedAt = resolved.staleFetchedAt;
     } else {
       ref = target.ref;
     }
@@ -4645,6 +4617,7 @@ export {
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,
+  formatTargetLabel,
   refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
