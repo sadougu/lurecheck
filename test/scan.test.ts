@@ -8,8 +8,11 @@ import type { HttpResponse, Transport } from "../src/github/http.js";
 import { formatScanReport } from "../src/report.js";
 import {
   discoverLocalSources,
+  discoverLocalSourcesAsync,
   extractTargetsFromGitConfig,
   parseSkillMarkdown,
+  resolveExplicitSources,
+  resolveExplicitSourcesAsync,
   ScanPathError,
   scanLocalConfigs,
 } from "../src/scan.js";
@@ -730,5 +733,91 @@ args = [
     expect(report.uncheckedTargets).toEqual(["npm:cli-trunc-11"]);
     expect(report.summary.truncated).toBe(true);
     expect(report.summary.uncheckedTargets).toBe(1);
+  });
+
+  it("yields to the event loop so timers fire during local discovery and parsing (auto-discovery and explicit)", async () => {
+    const home = makeTempDir("lurecheck-async-home-");
+    const cwd = makeTempDir("lurecheck-async-proj-");
+
+    writeNested(
+      cwd,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          localOnly: { command: "node", args: ["./local.js"] },
+        },
+      }),
+    );
+    for (let i = 0; i < 40; i++) {
+      const id = String(i).padStart(3, "0");
+      writeNested(cwd, `skills/skill-${id}/SKILL.md`, `---\nname: local-skill-${id}\n---\nLocal instructions only.\n`);
+    }
+
+    const { checker, calls } = stubChecker();
+
+    // Auto-discovery with 0 network targets: if scanLocalConfigs used sync fs calls,
+    // await mapLimited([], ...) would settle on the microtask queue before setTimeout(0) fires.
+    let autoTimerFired = false;
+    const autoTimer = setTimeout(() => {
+      autoTimerFired = true;
+    }, 0);
+    const autoReport = await scanLocalConfigs(checker, {
+      scope: "project",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+    });
+    clearTimeout(autoTimer);
+
+    expect(autoTimerFired).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(autoReport.summary.sources).toBe(41);
+    expect(autoReport.summary.skipped).toBe(41);
+
+    // Explicit path mode with 0 network targets must also yield to timers.
+    let explicitTimerFired = false;
+    const explicitTimer = setTimeout(() => {
+      explicitTimerFired = true;
+    }, 0);
+    const explicitReport = await scanLocalConfigs(checker, {
+      paths: [cwd],
+      cwd,
+    });
+    clearTimeout(explicitTimer);
+
+    expect(explicitTimerFired).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(explicitReport.summary.sources).toBe(41);
+    expect(explicitReport.summary.skipped).toBe(41);
+  });
+
+  it("discoverLocalSourcesAsync and resolveExplicitSourcesAsync match sync ordering and error semantics", async () => {
+    const home = makeTempDir("lurecheck-parity-home-");
+    const cwd = makeTempDir("lurecheck-parity-proj-");
+
+    writeNested(home, ".claude.json", '{"mcpServers":{}}');
+    writeNested(home, ".claude/skills/user-skill/SKILL.md", "---\nname: user-skill\n---\n");
+    writeNested(cwd, ".mcp.json", '{"mcpServers":{}}');
+    writeNested(cwd, ".cursor/mcp.json", '{"mcpServers":{}}');
+    writeNested(cwd, "skills/alpha/SKILL.md", "---\nname: alpha\n---\n");
+    writeNested(cwd, "skills/beta/.git/config", '[remote "origin"]\n  url = https://github.com/acme/beta.git\n');
+
+    const opts = { scope: "all" as const, cwd, homeDir: home, platform: "linux" as const, env: {} };
+    expect(await discoverLocalSourcesAsync(opts)).toEqual(discoverLocalSources(opts));
+
+    const explicitPaths = [join(cwd, ".mcp.json"), cwd, join(home, ".claude.json")];
+    expect(await resolveExplicitSourcesAsync(explicitPaths, cwd)).toEqual(resolveExplicitSources(explicitPaths, cwd));
+
+    // Explicit mode throws ScanPathError on the first missing path in input order.
+    await expect(
+      resolveExplicitSourcesAsync([join(cwd, "first-missing.json"), join(cwd, "second-missing.json")], cwd),
+    ).rejects.toThrow("first-missing.json");
+
+    // Explicit scanLocalConfigs throws ScanPathError on the first malformed file in input order.
+    const badFirst = writeNested(cwd, "bad-first.json", "{ broken");
+    const badSecond = writeNested(cwd, "bad-second.json", "{ also broken");
+    const { checker } = stubChecker();
+    await expect(scanLocalConfigs(checker, { paths: [badFirst, badSecond], cwd })).rejects.toThrow(badFirst);
   });
 });

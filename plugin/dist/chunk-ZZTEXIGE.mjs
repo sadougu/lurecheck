@@ -29,7 +29,8 @@ import {
 } from "./chunk-PCLQ4SNO.mjs";
 
 // src/scan.ts
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "fs";
+import { access, readdir, readFile, realpath, stat } from "fs/promises";
 import { homedir } from "os";
 import { basename, dirname, extname, join, resolve } from "path";
 
@@ -299,46 +300,52 @@ function projectCandidates(cwd) {
     { path: join(cwd, "skills"), agent: "Project", kind: "skills-root" }
   ];
 }
-function safeStat(p) {
+var FS_CONCURRENCY = 16;
+async function safeStatAsync(p) {
   try {
-    return statSync(p);
+    return await stat(p);
   } catch {
     return null;
   }
 }
-function canonicalPath(p) {
+async function pathExistsAsync(p) {
   try {
-    return realpathSync(p);
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function canonicalPathAsync(p) {
+  try {
+    return await realpath(p);
   } catch {
     return resolve(p);
   }
 }
-function isSkillDirectory(dir) {
-  return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
+async function isSkillDirectoryAsync(dir) {
+  return await pathExistsAsync(join(dir, "SKILL.md")) || await pathExistsAsync(join(dir, ".git", "config"));
 }
-function collectSkillDirsFromRoot(rootDir, agent, seen, out) {
-  const st = safeStat(rootDir);
-  if (!st?.isDirectory()) return;
+async function collectSkillDirsFromRootAsync(rootDir, agent) {
   let entries;
   try {
-    entries = readdirSync(rootDir, { withFileTypes: true });
+    entries = await readdir(rootDir, { withFileTypes: true });
   } catch {
-    return;
+    return [];
   }
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
+  const inspected = await mapLimited(entries, FS_CONCURRENCY, async (entry) => {
+    if (entry.name.startsWith(".")) return null;
     const child = join(rootDir, entry.name);
-    const childStat = entry.isSymbolicLink() ? safeStat(child) : null;
+    const childStat = entry.isSymbolicLink() ? await safeStatAsync(child) : null;
     const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
-    if (!isDir) continue;
-    if (!isSkillDirectory(child)) continue;
-    const key = canonicalPath(child);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ path: child, agent, kind: "skill-dir" });
-  }
+    if (!isDir) return null;
+    if (!await isSkillDirectoryAsync(child)) return null;
+    const key = await canonicalPathAsync(child);
+    return { source: { path: child, agent, kind: "skill-dir" }, key };
+  });
+  return inspected.filter((item) => item !== null);
 }
-function discoverLocalSources(opts = {}) {
+async function discoverLocalSourcesAsync(opts = {}) {
   const scope = opts.scope ?? "all";
   const cwd = opts.cwd ?? process.cwd();
   const home = opts.homeDir ?? homedir();
@@ -347,67 +354,107 @@ function discoverLocalSources(opts = {}) {
   const candidates = [];
   if (scope === "user" || scope === "all") candidates.push(...userCandidates(home, platform, env));
   if (scope === "project" || scope === "all") candidates.push(...projectCandidates(cwd));
+  const probed = await mapLimited(candidates, FS_CONCURRENCY, async (c) => {
+    const st = await safeStatAsync(c.path);
+    if (!st) return null;
+    if (c.kind === "mcp-config") {
+      if (!st.isFile()) return null;
+      return {
+        kind: "file",
+        source: { path: c.path, agent: c.agent, kind: "mcp-config" },
+        key: await canonicalPathAsync(c.path)
+      };
+    }
+    if (st.isDirectory()) {
+      return { kind: "root", path: c.path, agent: c.agent };
+    }
+    return null;
+  });
   const seen = /* @__PURE__ */ new Set();
   const sources = [];
-  for (const c of candidates) {
-    const st = safeStat(c.path);
-    if (!st) continue;
-    if (c.kind === "mcp-config") {
-      if (!st.isFile()) continue;
-      const key = canonicalPath(c.path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sources.push({ path: c.path, agent: c.agent, kind: "mcp-config" });
-    } else if (st.isDirectory()) {
-      collectSkillDirsFromRoot(c.path, c.agent, seen, sources);
+  for (const item of probed) {
+    if (!item) continue;
+    if (item.kind === "file") {
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      sources.push(item.source);
+    } else {
+      const found = await collectSkillDirsFromRootAsync(item.path, item.agent);
+      for (const { source, key } of found) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        sources.push(source);
+      }
     }
   }
   return sources;
 }
-function resolveExplicitSources(paths, cwd = process.cwd()) {
+async function resolveExplicitSourcesAsync(paths, cwd = process.cwd()) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  const pushUnique = (src) => {
-    const key = canonicalPath(src.path);
+  const pushUniqueWithKey = (src, key) => {
     if (seen.has(key)) return;
     seen.add(key);
     out.push(src);
+  };
+  const pushUnique = async (src) => {
+    pushUniqueWithKey(src, await canonicalPathAsync(src.path));
   };
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
     let st;
     try {
-      st = statSync(full);
+      st = await stat(full);
     } catch {
       throw new ScanPathError(`Path does not exist or cannot be accessed: ${rawPath}`);
     }
     if (st.isFile()) {
       const name = basename(full);
       if (name.toLowerCase() === "skill.md") {
-        pushUnique({ path: full, agent: "Skill", kind: "skill-file" });
+        await pushUnique({ path: full, agent: "Skill", kind: "skill-file" });
       } else {
-        pushUnique({ path: full, agent: inferAgentFromPath(full), kind: "mcp-config" });
+        await pushUnique({ path: full, agent: inferAgentFromPath(full), kind: "mcp-config" });
       }
       continue;
     }
     if (st.isDirectory()) {
-      if (existsSync(join(full, "SKILL.md"))) {
-        pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
+      if (await pathExistsAsync(join(full, "SKILL.md"))) {
+        await pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
         continue;
       }
       const beforeCount = out.length;
-      for (const c of projectCandidates(full)) {
-        const cst = safeStat(c.path);
-        if (!cst) continue;
+      const probed = await mapLimited(projectCandidates(full), FS_CONCURRENCY, async (c) => {
+        const cst = await safeStatAsync(c.path);
+        if (!cst) return null;
         if (c.kind === "mcp-config" && cst.isFile()) {
-          pushUnique({ path: c.path, agent: c.agent, kind: "mcp-config" });
-        } else if (c.kind === "skills-root" && cst.isDirectory()) {
-          collectSkillDirsFromRoot(c.path, c.agent, seen, out);
+          return {
+            kind: "file",
+            source: { path: c.path, agent: c.agent, kind: "mcp-config" },
+            key: await canonicalPathAsync(c.path)
+          };
+        }
+        if (c.kind === "skills-root" && cst.isDirectory()) {
+          return { kind: "root", path: c.path, agent: c.agent };
+        }
+        return null;
+      });
+      for (const item of probed) {
+        if (!item) continue;
+        if (item.kind === "file") {
+          pushUniqueWithKey(item.source, item.key);
+        } else {
+          const found = await collectSkillDirsFromRootAsync(item.path, item.agent);
+          for (const { source, key } of found) {
+            pushUniqueWithKey(source, key);
+          }
         }
       }
-      collectSkillDirsFromRoot(full, "Skill", seen, out);
-      if (out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
-        pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
+      const directSkills = await collectSkillDirsFromRootAsync(full, "Skill");
+      for (const { source, key } of directSkills) {
+        pushUniqueWithKey(source, key);
+      }
+      if (out.length === beforeCount && await pathExistsAsync(join(full, ".git", "config"))) {
+        await pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
       }
       continue;
     }
@@ -709,38 +756,37 @@ function parseSkillMarkdown(content) {
   const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
-function parseSkillSource(source) {
+async function parseSkillSourceAsync(source) {
   const targets = [];
   const unchecked = [];
   let skillName;
   if (source.kind === "skill-file") {
-    const md = readFileSync(source.path, "utf8");
+    const md = await readFile(source.path, "utf8");
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
     unchecked.push(...parsed.uncheckedTargets);
     const gitCfg = join(dirname(source.path), ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-      }
+    try {
+      targets.push(...extractTargetsFromGitConfig(await readFile(gitCfg, "utf8")));
+    } catch {
     }
   } else {
     skillName = basename(source.path);
     const gitCfg = join(source.path, ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-      }
+    try {
+      targets.push(...extractTargetsFromGitConfig(await readFile(gitCfg, "utf8")));
+    } catch {
     }
     const skillMd = join(source.path, "SKILL.md");
-    if (existsSync(skillMd)) {
-      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+    try {
+      const md = await readFile(skillMd, "utf8");
+      const parsed = parseSkillMarkdown(md);
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
       unchecked.push(...parsed.uncheckedTargets);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
     }
   }
   skillName = sanitizeInlineText(skillName);
@@ -764,31 +810,34 @@ function readFailure(err) {
   const code = err?.code;
   return typeof code === "string" ? code : "unexpected content";
 }
-function parseDiscoveredSource(source) {
-  if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
-  const content = readFileSync(source.path, "utf8");
+async function parseDiscoveredSourceAsync(source) {
+  if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSourceAsync(source);
+  const content = await readFile(source.path, "utf8");
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
 async function scanLocalConfigs(checker, opts = {}) {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
+  const sources = explicit ? await resolveExplicitSourcesAsync(opts.paths, opts.cwd) : await discoverLocalSourcesAsync(opts);
+  const parsedResults = await mapLimited(sources, FS_CONCURRENCY, async (src) => {
+    try {
+      return { ok: true, source: src, items: await parseDiscoveredSourceAsync(src) };
+    } catch (err) {
+      return { ok: false, source: src, error: readFailure(err) };
+    }
+  });
   const itemsBySource = /* @__PURE__ */ new Map();
   const uniqueTargets = /* @__PURE__ */ new Map();
   const rawUnchecked = [];
   const unreadable = [];
-  for (const src of sources) {
-    let items;
-    try {
-      items = parseDiscoveredSource(src);
-    } catch (err) {
-      const error = readFailure(err);
-      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
-      unreadable.push({ source: src.path, agent: src.agent, error });
+  for (const res of parsedResults) {
+    if (!res.ok) {
+      if (explicit) throw new ScanPathError(`Cannot read ${res.source.path}: ${res.error}`);
+      unreadable.push({ source: res.source.path, agent: res.source.agent, error: res.error });
       continue;
     }
-    itemsBySource.set(src.path, { source: src, items });
-    for (const item of items) {
+    itemsBySource.set(res.source.path, { source: res.source, items: res.items });
+    for (const item of res.items) {
       for (const t of item.targets) {
         const key = targetKey(t);
         if (!uniqueTargets.has(key)) uniqueTargets.set(key, t);
@@ -1081,7 +1130,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-ZE3AMZ5R.mjs");
       await runMcpServer();
       return -1;
     }
