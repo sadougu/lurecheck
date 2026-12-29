@@ -3,7 +3,7 @@ import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
-import { isRepoTarget, parseTarget, refDisplayName, refKey, repoWebUrlRef, targetFromRepoRef } from "./target.js";
+import { formatTargetLabel, isRepoTarget, parseTarget, refKey, repoWebUrlRef, targetFromRepoRef } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
@@ -75,10 +75,6 @@ function inspectTarget(r: CheckResult): string {
   return sanitizeInlineText(r.repo ?? r.target);
 }
 
-function formatTargetId(t: Target): string {
-  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
-}
-
 function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
   const joined = targets.join(" ");
   return plugin
@@ -92,7 +88,7 @@ function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
 
 function truncationLine(checkedCount: number, uncheckedTargets: Target[], lang: Lang): string {
   const total = checkedCount + uncheckedTargets.length;
-  const shown = uncheckedTargets.slice(0, 5).map(formatTargetId);
+  const shown = uncheckedTargets.slice(0, 5).map(formatTargetLabel);
   const extra = uncheckedTargets.length - shown.length;
   const list =
     extra > 0
@@ -112,7 +108,7 @@ function truncationReasonText(
   opts: { plugin?: boolean } = {},
 ): string {
   const line = truncationLine(checkedCount, uncheckedTargets, lang);
-  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetId), lang, opts.plugin);
+  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin);
   return `[lurecheck]\n${line}\n${tail}`;
 }
 
@@ -193,6 +189,39 @@ function overrideHint(allowTargets: string, lang: Lang): string {
   return lang === "zh"
     ? `[lurecheck] 已拦截高风险目标。如需仅放行此目标，请设置 LURECHECK_ALLOW=${allowTargets}；如需改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。`
     : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
+}
+
+function serializeGateDecision(opts: {
+  agent: Agent;
+  action: "deny" | "ask";
+  reason: string;
+  userHint?: string | null;
+  codexDeny: boolean;
+}): string | null {
+  const { agent, action, reason, userHint, codexDeny } = opts;
+  if (agent === "cursor") {
+    // Cursor reads the snake_case names only; anything else is dropped without a warning.
+    const userMessage = userHint ? `${reason}\n${userHint}` : reason;
+    return JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason });
+  }
+  if (agent === "codex") {
+    // Codex hooks only support deny; a review result is left to Codex's own approval flow
+    // unless targets were truncated and remain unchecked.
+    return codexDeny
+      ? JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: reason,
+          },
+        })
+      : null;
+  }
+  // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
+  return JSON.stringify({
+    ...(userHint ? { systemMessage: userHint } : {}),
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+  });
 }
 
 /** Shared bilingual fail-open notice for `incomplete` verdicts with cause-specific remediation. */
@@ -307,40 +336,13 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
-    if (opts.agent === "cursor") {
-      // Cursor reads the snake_case names only; anything else is dropped without a warning.
-      const userMessage = userHint ? `${reason}\n${userHint}` : reason;
-      return {
-        stdout: JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      // Codex hooks only support deny; a review result is left to Codex's own approval flow
-      // unless targets were truncated and remain unchecked.
-      return {
-        stdout:
-          isKnownMalicious || isHeuristicHigh || isTruncated
-            ? JSON.stringify({
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason: reason,
-                },
-              })
-            : null,
-        stderr: null,
-      };
-    }
-    // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
     return {
-      stdout: JSON.stringify({
-        ...(userHint ? { systemMessage: userHint } : {}),
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: action,
-          permissionDecisionReason: reason,
-        },
+      stdout: serializeGateDecision({
+        agent: opts.agent,
+        action,
+        reason,
+        userHint,
+        codexDeny: isKnownMalicious || isHeuristicHigh || isTruncated,
       }),
       stderr: null,
     };
@@ -348,31 +350,12 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
 
   if (isTruncated) {
     const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
-    if (opts.agent === "cursor") {
-      return {
-        stdout: JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      return {
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: reason,
-          },
-        }),
-        stderr: null,
-      };
-    }
     return {
-      stdout: JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: reason,
-        },
+      stdout: serializeGateDecision({
+        agent: opts.agent,
+        action: "ask",
+        reason,
+        codexDeny: true,
       }),
       stderr: null,
     };

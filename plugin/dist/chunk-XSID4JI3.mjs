@@ -4,7 +4,7 @@ import {
   localizeCheckError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-SKAM6MAL.mjs";
+} from "./chunk-IAAYZUEF.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {

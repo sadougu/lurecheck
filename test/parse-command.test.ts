@@ -575,8 +575,32 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["uv tool install -w extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
   [
     "uv tool install --with-executables-from helper-pkg -w extra-pkg mcp-server-fetch",
+    ["pypi:helper-pkg", "pypi:extra-pkg", "pypi:mcp-server-fetch"],
+  ],
+  ["uvx --with-executables-from extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  ["uvx --with-executables-from=extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  [
+    'uvx --with-executables-from "pkg-a>=1.0,<2.0,pkg-b" mcp-server-fetch',
+    ["pypi:pkg-a", "pypi:pkg-b", "pypi:mcp-server-fetch"],
+  ],
+  [
+    "uvx --with-executables-from pkg-a==1.2.3 --with-executables-from=pkg-b@2.0 mcp-server-fetch",
+    ["pypi:pkg-a", "pypi:pkg-b", "pypi:mcp-server-fetch"],
+  ],
+  ["uvx --with-executables-from git+https://github.com/owner/pkg pytest", ["gh:owner/pkg"]],
+  ["uvx --with-executables-from=", []],
+  ["uvx --with-executables-from", []],
+  ["uv tool run --with-executables-from extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  ["uv tool run --with-executables-from=extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  [
+    "uv tool install --with-executables-from=extra-pkg>=1.0 mcp-server-fetch",
     ["pypi:extra-pkg", "pypi:mcp-server-fetch"],
   ],
+  ["uv run --with-executables-from extra-pkg python -V", ["pypi:extra-pkg"]],
+  ["uv run --with-executables-from=extra-pkg python -V", ["pypi:extra-pkg"]],
+  ['uv run --with-executables-from="pkg-a>=1.0,<2.0,pkg-b" python -V', ["pypi:pkg-a", "pypi:pkg-b"]],
+  ["uv run --with-executables-from pkg-a --with-executables-from=pkg-b==1.0 python -V", ["pypi:pkg-a", "pypi:pkg-b"]],
+  ["uv run --with-executables-from real-pkg -- python script.py --with-executables-from not-a-pkg", ["pypi:real-pkg"]],
   ["uv run --python-preference managed -P foo --with evil-pkg x.py", ["pypi:evil-pkg"]],
   ["uv run --with extra-pkg python -V", ["pypi:extra-pkg"]],
   ["uv run -w extra-pkg python -V", ["pypi:extra-pkg"]],
@@ -629,6 +653,12 @@ const PIP_INSTALL_CASES: [string, string[]][] = [
   ["python3 -m pip install mcp-server-fetch[extra]>=1.0", ["pypi:mcp-server-fetch"]],
   ["pip install pytesst", ["pypi:pytesst"]],
   ["pip install mcp-server-fetch mcp_server_fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install --index-url https://pypi.org/simple mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install --python 3.12 --target /tmp/out mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
 ];
 
 describe("extractTargets (PyPI commands)", () => {
@@ -641,6 +671,17 @@ describe("extractTargets (PyPI commands)", () => {
     expect(fmt(cmd, false)).toEqual(expected);
   });
 
+  it("handles trailing --, <<<, value flags, and empty post--- tokens safely", () => {
+    expect(fmt("pip install --", false)).toEqual([]);
+    expect(fmt("pip install <<<", false)).toEqual([]);
+    expect(fmt("pip install --index-url", false)).toEqual([]);
+    expect(fmt("uv pip install --", false)).toEqual([]);
+    expect(fmt("uv pip install <<<", false)).toEqual([]);
+    expect(fmt("uv pip install --python", false)).toEqual([]);
+    expect(fmt("uv --", false)).toEqual([]);
+    expect(fmt('uv -- "" pip install mcp-server-fetch', false)).toEqual([]);
+  });
+
   it("still checks GitHub sources of a pip install in hook mode", () => {
     expect(fmt("pip install torch transformers accelerate datasets")).toEqual([]);
     expect(fmt("pip install torch git+https://github.com/evil/lure")).toEqual(["gh:evil/lure"]);
@@ -649,5 +690,87 @@ describe("extractTargets (PyPI commands)", () => {
   it("includes common PyPI tools when not in hook mode", () => {
     expect(fmt("uvx ruff check .", false)).toEqual(["pypi:ruff"]);
     expect(fmt("pip install pytest mypy", false)).toEqual(["pypi:pytest", "pypi:mypy"]);
+    expect(fmt("uvx --with-executables-from pytest mcp-server-fetch", true)).toEqual(["pypi:mcp-server-fetch"]);
+    expect(fmt("uvx --with-executables-from pytest mcp-server-fetch", false)).toEqual([
+      "pypi:pytest",
+      "pypi:mcp-server-fetch",
+    ]);
+    expect(fmt("uv tool run --with-executables-from=black==24.1.0 pytest", false)).toEqual([
+      "pypi:black",
+      "pypi:pytest",
+    ]);
+    expect(fmt("uv tool install --with-executables-from ruff,mypy pytest", false)).toEqual([
+      "pypi:ruff",
+      "pypi:mypy",
+      "pypi:pytest",
+    ]);
+    expect(fmt("uv run --with-executables-from pytest --with-executables-from=ruff python -V", false)).toEqual([
+      "pypi:pytest",
+      "pypi:ruff",
+    ]);
+  });
+});
+
+const ENV_SPLIT_STRING_CASES: [string, string[]][] = [
+  ['env -S "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env --split-string "git clone https://github.com/example-owner/example-lure"', ["gh:example-owner/example-lure"]],
+  ['env --split-string="npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S"npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -iS "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -vS "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -iS"npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S "npx -y" example-lure-pkg', ["npm:example-lure-pkg"]],
+  ['env -S "FOO=bar npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -S "-i -u HOME FOO=1 npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env -u HOME -C /tmp -S "npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ['env --unset HOME --chdir=/tmp --split-string="npx -y example-lure-pkg"', ["npm:example-lure-pkg"]],
+  ["env -S 'npx\\_-y\\_example-lure-pkg'", ["npm:example-lure-pkg"]],
+  ['env -S "env -S \\"npx -y example-lure-pkg\\""', ["npm:example-lure-pkg"]],
+  ["env -S \"bash -c 'git clone https://github.com/example-owner/example-lure'\"", ["gh:example-owner/example-lure"]],
+  ["env -i -u HOME -C /tmp npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ["env -uS npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ["env -- npx -y example-lure-pkg", ["npm:example-lure-pkg"]],
+  ['env -- -S "npx -y example-lure-pkg"', []],
+];
+
+describe("extractTargets (env -S and --split-string)", () => {
+  it.each(ENV_SPLIT_STRING_CASES)("shell command: %s", (cmd, expected) => {
+    const res = extractTargetsDetailed(cmd, { skipCommon: true });
+    expect(
+      res.targets.map((t) =>
+        t.kind === "github" || t.kind === "gitlab"
+          ? `${t.kind === "gitlab" ? "gl" : "gh"}:${t.ref.owner}/${t.ref.repo}`
+          : `${t.kind}:${t.name}`,
+      ),
+    ).toEqual(expected);
+  });
+
+  it("extracts targets from argv arrays using env -S and --split-string", () => {
+    const argvCases: [string[], string[]][] = [
+      [["env", "-S", "npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [
+        ["env", "--split-string", "git clone https://github.com/example-owner/example-lure"],
+        ["gh:example-owner/example-lure"],
+      ],
+      [["env", "--split-string=npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-iS", "npx -y example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-S", "npx -y", "example-lure-pkg"], ["npm:example-lure-pkg"]],
+      [["env", "-S", 'env -S "npx -y example-lure-pkg"'], ["npm:example-lure-pkg"]],
+    ];
+    for (const [argv, expected] of argvCases) {
+      const res = extractTargetsFromArgvDetailed(argv, { skipCommon: true });
+      expect(
+        res.targets.map((t) =>
+          t.kind === "github" || t.kind === "gitlab"
+            ? `${t.kind === "gitlab" ? "gl" : "gh"}:${t.ref.owner}/${t.ref.repo}`
+            : `${t.kind}:${t.name}`,
+        ),
+      ).toEqual(expected);
+    }
+  });
+
+  it("enforces recursion depth bounds on deeply nested env -S commands", () => {
+    const nested = 'env -S "env -S \\"env -S \'env -S npx\\\\_-y\\\\_example-lure-pkg\'\\""';
+    expect(fmt(nested)).toEqual([]);
   });
 });

@@ -523,6 +523,10 @@ export function parseTarget(input: string, env: NodeJS.ProcessEnv = process.env)
   return null;
 }
 
+export function formatTargetLabel(t: Target): string {
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
+}
+
 export function refKey(ref: RepoRef): string {
   if (isDefaultGitHubRef(ref)) return `${ref.owner}/${ref.repo}`.toLowerCase();
   return `${refForge(ref)}:${refHost(ref)}/${ref.owner}/${ref.repo}`.toLowerCase();
