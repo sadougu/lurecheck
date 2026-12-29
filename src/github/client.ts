@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync } from "node:child_process";
 import {
   BudgetError,
   Http,
@@ -39,17 +39,22 @@ export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | nu
   }
 }
 
-/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+function startTokenDiscovery(env: NodeJS.ProcessEnv = process.env): {
+  promise: Promise<string | null>;
+  child: ChildProcess | null;
+} {
   const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
-  return new Promise((resolve) => {
+  if (token || skipGh) return { promise: Promise.resolve(token), child: null };
+  let child: ChildProcess | null = null;
+  let settled = false;
+  const promise = new Promise<string | null>((resolve) => {
     try {
-      execFile(
+      child = execFile(
         "gh",
         ["auth", "token"],
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
+          settled = true;
           if (err) {
             resolve(null);
             return;
@@ -59,9 +64,16 @@ export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promis
         },
       );
     } catch {
+      settled = true;
       resolve(null);
     }
   });
+  return { promise, child: settled ? null : child };
+}
+
+/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
+export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return startTokenDiscovery(env).promise;
 }
 
 export interface GitHubClientOptions extends HttpOptions {
@@ -101,6 +113,7 @@ interface PoolState {
   token: string | null;
   tokenResolved: boolean;
   tokenPromise: Promise<string | null> | null;
+  tokenProcess: ChildProcess | null;
   tokenInvalid: boolean;
 }
 
@@ -138,6 +151,7 @@ export class GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
+        tokenProcess: null,
         tokenInvalid: false,
       };
     }
@@ -196,14 +210,34 @@ export class GitHubClient {
     this.staleFetchedAt = null;
   }
 
+  /** Starts async gh CLI token discovery in the background so it can overlap with registry lookups. */
+  prefetchToken(): void {
+    if (this.state.tokenInvalid || this.state.tokenResolved || this.http.fixtureDir !== null) return;
+    void this.activeToken();
+  }
+
+  /** Cancels any in-flight gh token discovery subprocess so a one-shot process can exit. */
+  dispose(): void {
+    const child = this.state.tokenProcess;
+    this.state.tokenProcess = null;
+    try {
+      child?.kill?.();
+    } catch {
+      // Ignore errors if the subprocess has already exited.
+    }
+  }
+
   private async activeToken(): Promise<string | null> {
-    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenInvalid || this.http.fixtureDir !== null) return null;
     if (this.state.tokenResolved) return this.state.token;
     if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      const { promise, child } = startTokenDiscovery();
+      this.state.tokenProcess = child;
+      this.state.tokenPromise = promise.then((tok) => {
         this.state.token = tok;
         this.state.tokenResolved = true;
         this.state.tokenPromise = null;
+        this.state.tokenProcess = null;
         return tok;
       });
     }

@@ -29,6 +29,7 @@ import {
   readResponseBody,
   type Transport,
 } from "../src/github/http.js";
+import { runHookOnInput } from "../src/hook.js";
 import { IocStore } from "../src/sources/ioc.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
@@ -373,6 +374,212 @@ describe("GitHubClient lazy async token discovery", () => {
     expect(discoverToken({ GITHUB_TOKEN: "env_sync" })).toBe("env_sync");
     expect(discoverToken({ LURECHECK_NO_GH: "1" })).toBeNull();
     expect(childProcessMock.execFileSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefetches gh token while npm and PyPI registry lookups are in flight and shares one lookup across concurrent checks", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    childProcessMock.execFile.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+        finishGh = cb;
+        return { kill: vi.fn() } as never;
+      },
+    );
+
+    const ghAuthHeaders: Array<string | undefined> = [];
+    const seenBeforeRegistryResolve: Array<{ url: string; ghCalls: number }> = [];
+    const releaseRegistry: Array<() => void> = [];
+
+    const transport: Transport = async (url, headers): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/") || url.startsWith("https://pypi.org/")) {
+        seenBeforeRegistryResolve.push({ url, ghCalls: childProcessMock.execFile.mock.calls.length });
+        await new Promise<void>((resolve) => {
+          releaseRegistry.push(resolve);
+        });
+        if (url.startsWith("https://registry.npmjs.org/")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              name: "acme-widget",
+              version: "1.0.0",
+              repository: { url: "https://github.com/acme/widget" },
+            }),
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "acme-py",
+              version: "1.0.0",
+              project_urls: { Source: "https://github.com/acme/widget" },
+            },
+          }),
+        };
+      }
+      if (url.startsWith("https://api.github.com/")) {
+        ghAuthHeaders.push(headers.Authorization);
+        if (url.endsWith("/repos/acme/widget")) {
+          return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+        }
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, ioc: null, skipRegistry: true });
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+
+    const pNpm = checker.check("npm:acme-widget");
+    const pPypi = checker.check("pypi:acme-py");
+
+    // Wait a microtask for both registry requests to enter transport.
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(seenBeforeRegistryResolve).toEqual([
+      { url: "https://registry.npmjs.org/acme-widget/latest", ghCalls: 1 },
+      { url: "https://pypi.org/pypi/acme-py/json", ghCalls: 1 },
+    ]);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.execFile).toHaveBeenCalledWith(
+      "gh",
+      ["auth", "token"],
+      expect.objectContaining({ timeout: 1500 }),
+      expect.any(Function),
+    );
+
+    // Finish gh before registry responses resolve so GitHub calls use the prefetched token immediately.
+    finishGh(null, "gho_prefetched\n", "");
+    for (const release of releaseRegistry) release();
+
+    const [npmRes, pypiRes] = await Promise.all([pNpm, pPypi]);
+    expect(npmRes.verdict).toBe("not-found");
+    expect(pypiRes.verdict).toBe("not-found");
+    expect(ghAuthHeaders.length).toBeGreaterThan(0);
+    expect(ghAuthHeaders.every((h) => h === "Bearer gho_prefetched")).toBe(true);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips gh prefetch on construction, invalid targets, explicit tokens, env tokens, LURECHECK_NO_GH=1, and fixtureDir", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: "{}",
+    });
+
+    // Construction and invalid target
+    const checkerDefault = new Checker({ transport, cacheDir: null, ioc: null });
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    const invalidRes = await checkerDefault.check("not a valid target!!!");
+    expect(invalidRes.verdict).toBe("error");
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+
+    // Explicit token string and null
+    const checkerTok = new Checker({ transport, cacheDir: null, ioc: null, token: "explicit_tok" });
+    await checkerTok.check("npm:missing-pkg");
+    const checkerNull = new Checker({ transport, cacheDir: null, ioc: null, token: null });
+    await checkerNull.check("pypi:missing-pkg");
+
+    // Env token
+    process.env.GITHUB_TOKEN = "env_tok";
+    const checkerEnv = new Checker({ transport, cacheDir: null, ioc: null });
+    await checkerEnv.check("npm:missing-pkg");
+    delete process.env.GITHUB_TOKEN;
+
+    // LURECHECK_NO_GH=1
+    process.env.LURECHECK_NO_GH = "1";
+    const checkerNoGh = new Checker({ transport, cacheDir: null, ioc: null });
+    await checkerNoGh.check("pypi:missing-pkg");
+    delete process.env.LURECHECK_NO_GH;
+
+    // fixtureDir without explicit token: null
+    const fixtureDir = mkdtempSync(join(tmpdir(), "lurecheck-prefetch-fixture-"));
+    try {
+      const checkerFixture = new Checker({ fixtureDir, cacheDir: null, ioc: null });
+      await checkerFixture.check("npm:missing-pkg");
+      await checkerFixture.check("pypi:missing-pkg");
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+  });
+
+  it("kills an in-flight gh subprocess on Checker.dispose() when registry lookup exits early", async () => {
+    for (const status of [404, 500]) {
+      childProcessMock.execFile.mockReset();
+      const kill = vi.fn();
+      let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+      childProcessMock.execFile.mockImplementation(
+        (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+          finishGh = cb;
+          return { kill } as never;
+        },
+      );
+
+      const transport: Transport = async (): Promise<HttpResponse> => ({
+        status,
+        headers: {},
+        body: "{}",
+      });
+
+      const checker = new Checker({ transport, cacheDir: null, ioc: null });
+      const res = await checker.check("npm:early-exit-pkg");
+      expect(res.verdict).toBe(status === 404 ? "not-found" : "incomplete");
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
+
+      checker.dispose();
+      expect(kill).toHaveBeenCalledTimes(1);
+
+      // Disposing again is a no-op; late callback after kill resolves cleanly.
+      checker.dispose();
+      expect(kill).toHaveBeenCalledTimes(1);
+      finishGh(Object.assign(new Error("killed"), { killed: true }), "", "");
+    }
+  });
+
+  it("disposes internally created checkers in runHookOnInput while leaving caller-supplied checkers untouched", async () => {
+    const killCaller = vi.fn();
+    childProcessMock.execFile.mockImplementation(() => ({ kill: killCaller }) as never);
+
+    const transport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: "{}",
+    });
+    const callerChecker = new Checker({ transport, cacheDir: null, ioc: null });
+    await runHookOnInput(
+      { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npx acme-missing" } },
+      { checker: callerChecker, lang: "en" },
+    );
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(killCaller).not.toHaveBeenCalled();
+    callerChecker.dispose();
+    expect(killCaller).toHaveBeenCalledTimes(1);
+
+    // Internal checker created by runHookOnInput is disposed on completion.
+    childProcessMock.execFile.mockReset();
+    const killInternal = vi.fn();
+    childProcessMock.execFile.mockImplementation(() => ({ kill: killInternal }) as never);
+    const prevNoIoc = process.env.LURECHECK_NO_IOC;
+    process.env.LURECHECK_NO_IOC = "1";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 404, headers: { "content-type": "application/json" } }));
+    try {
+      await runHookOnInput(
+        { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npx acme-missing-2" } },
+        { lang: "en" },
+      );
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+      expect(killInternal).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevNoIoc === undefined) delete process.env.LURECHECK_NO_IOC;
+      else process.env.LURECHECK_NO_IOC = prevNoIoc;
+    }
   });
 });
 

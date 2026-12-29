@@ -2142,16 +2142,19 @@ function discoverToken(env = process.env) {
     return null;
   }
 }
-function discoverTokenAsync(env = process.env) {
+function startTokenDiscovery(env = process.env) {
   const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
-  return new Promise((resolve) => {
+  if (token || skipGh) return { promise: Promise.resolve(token), child: null };
+  let child = null;
+  let settled = false;
+  const promise = new Promise((resolve) => {
     try {
-      execFile(
+      child = execFile(
         "gh",
         ["auth", "token"],
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
+          settled = true;
           if (err) {
             resolve(null);
             return;
@@ -2161,9 +2164,11 @@ function discoverTokenAsync(env = process.env) {
         }
       );
     } catch {
+      settled = true;
       resolve(null);
     }
   });
+  return { promise, child: settled ? null : child };
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -2216,6 +2221,7 @@ var GitHubClient = class _GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
+        tokenProcess: null,
         tokenInvalid: false
       };
     }
@@ -2264,14 +2270,31 @@ var GitHubClient = class _GitHubClient {
     this.stale = false;
     this.staleFetchedAt = null;
   }
+  /** Starts async gh CLI token discovery in the background so it can overlap with registry lookups. */
+  prefetchToken() {
+    if (this.state.tokenInvalid || this.state.tokenResolved || this.http.fixtureDir !== null) return;
+    void this.activeToken();
+  }
+  /** Cancels any in-flight gh token discovery subprocess so a one-shot process can exit. */
+  dispose() {
+    const child = this.state.tokenProcess;
+    this.state.tokenProcess = null;
+    try {
+      child?.kill?.();
+    } catch {
+    }
+  }
   async activeToken() {
-    if (this.state.tokenInvalid) return null;
+    if (this.state.tokenInvalid || this.http.fixtureDir !== null) return null;
     if (this.state.tokenResolved) return this.state.token;
     if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      const { promise, child } = startTokenDiscovery();
+      this.state.tokenProcess = child;
+      this.state.tokenPromise = promise.then((tok) => {
         this.state.token = tok;
         this.state.tokenResolved = true;
         this.state.tokenPromise = null;
+        this.state.tokenProcess = null;
         return tok;
       });
     }
@@ -4414,9 +4437,10 @@ var Checker = class {
     }
     return raceWithSignal(this.iocPromise, signal);
   }
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose() {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
@@ -4452,6 +4476,7 @@ var Checker = class {
     let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
+      gh.prefetchToken();
       try {
         npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
           registryStaleFetchedAt = ts;
@@ -4520,6 +4545,7 @@ var Checker = class {
       }
       ref = npmInfo.repository;
     } else if (target.kind === "pypi") {
+      gh.prefetchToken();
       try {
         pypiInfo = await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
           registryStaleFetchedAt = ts;

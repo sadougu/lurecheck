@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-4FDZE4ET.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -26,7 +26,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-4AKSN3OZ.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -971,7 +971,12 @@ async function cmdCheck(flags) {
     return 1;
   }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  let results;
+  try {
+    results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  } finally {
+    checker.dispose();
+  }
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
 `);
@@ -1019,6 +1024,8 @@ async function cmdScan(flags) {
       return 1;
     }
     throw err;
+  } finally {
+    checker.dispose();
   }
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}
@@ -1077,11 +1084,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-DCDPGTP6.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-XZ2TFVRF.mjs");
       await runMcpServer();
       return -1;
     }
