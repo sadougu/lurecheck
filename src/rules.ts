@@ -14,7 +14,7 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
-import type { Evidence, Localized, NpmInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
+import type { Evidence, Localized, NpmInfo, PypiInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export interface RuleContext {
@@ -811,18 +811,20 @@ const npmRepositoryMismatch: Rule = (ctx) => {
 };
 
 const PYPI_PROJECT_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
+const MAX_PYPI_LINK_FILES = 3;
+const PYPI_MANIFEST_PRIORITY: Record<string, number> = {
+  "pyproject.toml": 0,
+  "setup.cfg": 1,
+  "setup.py": 2,
+};
 
-const pypiRepositoryMismatch: Rule = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
-
+function readmeOrPathsNamePypi(pypi: PypiInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
 
   // The claimed name counts too: GitHub redirects it here only if this repository used to have it (dbt-core, now dbt).
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
@@ -837,16 +839,226 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
     !GENERIC_TREE_NAMES.has(pkgUnder) &&
-    ctx.data.tree.files.some((f) => {
+    tree.files.some((f) => {
       const parts = f.path.toLowerCase().split("/");
       const file = parts[parts.length - 1] ?? "";
-      if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      if (PYPI_PROJECT_FILES.has(file)) {
+        return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      }
       if (file !== "__init__.py") return false;
       if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
       return false;
     });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+
+/**
+ * Python manifest files to read from the claimed repository when its README, repo name, and paths do not already
+ * mention the PyPI package: the root manifest first, then manifests in the highest-likeness non-sample directories,
+ * then any secondary root manifests, capped at `MAX_PYPI_LINK_FILES`.
+ */
+export function pypiLinkFiles(data: RepoData): string[] {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || !meta || readme === undefined || !tree) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir: string) => {
+    const words = new Set(wordsOf(dir));
+    const shared = [...words].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== undefined && words.has(lastWord) ? 1 : 0);
+  };
+
+  const rootFiles: { path: string; priority: number }[] = [];
+  const byDir = new Map<string, { path: string; score: number; priority: number }>();
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1)!.toLowerCase();
+    const priority = PYPI_MANIFEST_PRIORITY[file];
+    if (priority === undefined) continue;
+    if (parts.length === 1) {
+      rootFiles.push({ path, priority });
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)!), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    const existing = byDir.get(dir);
+    if (!existing || priority < existing.priority) {
+      byDir.set(dir, { path, score, priority });
+    }
+  }
+
+  rootFiles.sort((a, b) => a.priority - b.priority);
+  const [primaryRoot, ...extraRoots] = rootFiles.map((f) => f.path);
+  const nested = [...byDir.values()].sort(
+    (a, b) => b.score - a.score || a.priority - b.priority || a.path.length - b.path.length,
+  );
+  const files = [...(primaryRoot ? [primaryRoot] : []), ...nested.map((f) => f.path), ...extraRoots];
+  return files.slice(0, MAX_PYPI_LINK_FILES);
+}
+
+const PYPROJECT_NAME_SECTIONS = new Set(["project", "tool.poetry", "tool.flit.metadata"]);
+
+function parsePyprojectNames(text: string): string[] {
+  const names: string[] = [];
+  let section = "";
+  let inMultilineString: string | null = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (inMultilineString) {
+      if (line.includes(inMultilineString)) inMultilineString = null;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const triple = line.match(/("""|''')/);
+    if (triple?.[1]) {
+      const delim = triple[1];
+      const first = line.indexOf(delim);
+      const second = line.indexOf(delim, first + 3);
+      if (second === -1) inMultilineString = delim;
+      continue;
+    }
+    const header = line.match(/^\[(\[?)\s*([^\]]+?)\s*\]\]?(?:\s*#.*)?$/);
+    if (header) {
+      // Array-of-tables (`[[project.authors]]`) is never a package metadata section.
+      section = header[1] ? "" : header[2]!.replace(/\s+/g, "").toLowerCase();
+      continue;
+    }
+    if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
+    const keyPattern = section === "tool.flit.metadata" ? /^(?:dist-name|module)\s*=\s*(.+)$/ : /^name\s*=\s*(.+)$/;
+    const kv = line.match(keyPattern);
+    if (!kv?.[1]) continue;
+    const val = kv[1].match(/^"([^"\\]+)"(?:\s*#.*)?$/)?.[1] ?? kv[1].match(/^'([^']+)'(?:\s*#.*)?$/)?.[1];
+    if (val) names.push(val.trim());
+  }
+  return names;
+}
+
+function parseSetupCfgNames(text: string): string[] {
+  const names: string[] = [];
+  let inMetadata = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    // Indented lines are continuation values of a previous key, not new keys.
+    if (/^\s/.test(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = line.match(/^\[([^\]]+)\](?:\s*[#;].*)?$/);
+    if (header?.[1]) {
+      inMetadata = header[1].trim().toLowerCase() === "metadata";
+      continue;
+    }
+    if (!inMetadata) continue;
+    const kv = line.match(/^name\s*[:=]\s*(.+)$/);
+    if (!kv?.[1]) continue;
+    const rawVal = kv[1].replace(/\s+[#;].*$/, "").trim();
+    const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
+    if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
+      names.push(unquoted);
+    }
+  }
+  return names;
+}
+
+function extractSetupCallTopLevel(text: string, openParenIdx: number): string {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  let out = "";
+  while (i < text.length && depth > 0) {
+    const ch = text[i]!;
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = i;
+      i += quoteLen;
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === ch.repeat(3) : text[i] === ch) {
+          i += quoteLen;
+          break;
+        }
+        i++;
+      }
+      if (depth === 1) out += text.slice(start, i);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 1) out += " ";
+      i++;
+      continue;
+    }
+    if (depth === 1) out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseSetupPyNames(text: string): string[] {
+  const names: string[] = [];
+  const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  for (const match of text.matchAll(callRe)) {
+    const idx = match.index ?? 0;
+    const lineStart = text.lastIndexOf("\n", idx) + 1;
+    if (text.slice(lineStart, idx).includes("#")) continue;
+    const openParenIdx = idx + match[0].length - 1;
+    const topLevel = extractSetupCallTopLevel(text, openParenIdx);
+    const nameMatch = topLevel.match(
+      /(?:^|[,;\s])name\s*=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:,|$)))/,
+    );
+    if (!nameMatch) continue;
+    const literal = nameMatch[1] ?? nameMatch[2];
+    if (literal) {
+      names.push(literal.trim());
+      continue;
+    }
+    const ident = nameMatch[3];
+    if (ident) {
+      const assignRe = new RegExp(`^${escapeRegExp(ident)}\\s*=\\s*(?:"([^"\\\\]+)"|'([^'\\\\]+)')`, "m");
+      const assigned = text.match(assignRe);
+      const val = assigned?.[1] ?? assigned?.[2];
+      if (val) names.push(val.trim());
+    }
+  }
+  return names;
+}
+
+/** Whether a Python manifest file from the claimed repository declares this PyPI package name. */
+export function fileVouchesForPypi(pypi: PypiInfo, file: { path: string; text: string }): boolean {
+  const pkgNorm = normalizePypiName(pypi.name);
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  let declared: string[];
+  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
+  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
+  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
+  else return false;
+  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+}
+
+const pypiRepositoryMismatch: Rule = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+
+  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);

@@ -1,6 +1,6 @@
 import type { GitHubClient } from "./github/client.js";
 import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
-import { npmLinkFiles } from "./rules.js";
+import { npmLinkFiles, pypiLinkFiles } from "./rules.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import type {
@@ -10,6 +10,7 @@ import type {
   ImpersonationInfo,
   NpmInfo,
   OwnerInfo,
+  PypiInfo,
   ReleaseInfo,
   RepoData,
   RepoMeta,
@@ -202,6 +203,8 @@ export interface CollectDeps {
   skipRegistry?: boolean;
   /** The npm package that claims this repository. */
   npm?: NpmInfo;
+  /** The PyPI package that claims this repository. */
+  pypi?: PypiInfo;
   now?: Date;
 }
 
@@ -211,6 +214,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const data: RepoData = {
     ref,
     ...(deps.npm ? { npm: deps.npm } : {}),
+    ...(deps.pypi ? { pypi: deps.pypi } : {}),
     missing: [],
     rateLimited: false,
     notFound: false,
@@ -373,23 +377,35 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   ];
 
   await Promise.all(parallelTasks);
-  const linkFiles = npmLinkFiles(data);
-  if (linkFiles.length > 0) {
-    await runTask("npmLinkFiles", async () => {
+  const fetchLinkFiles = async (
+    taskName: "npmLinkFiles" | "pypiLinkFiles",
+    paths: string[],
+    assign: (files: { path: string; text: string }[]) => void,
+  ) => {
+    if (paths.length === 0) return;
+    await runTask(taskName, async () => {
       const reads = await Promise.allSettled(
-        linkFiles.map(async (path) => {
+        paths.map(async (path) => {
           const encoded = path.split("/").map(encodeURIComponent).join("/");
           return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
         }),
       );
-      data.npmLinkFiles = reads.flatMap((read, i) =>
-        read.status === "fulfilled" && read.value ? [{ path: linkFiles[i]!, text: read.value }] : [],
+      assign(
+        reads.flatMap((read, i) =>
+          read.status === "fulfilled" && read.value ? [{ path: paths[i]!, text: read.value }] : [],
+        ),
       );
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
       // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
-      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push(taskName);
     });
-  }
+  };
+  await fetchLinkFiles("npmLinkFiles", npmLinkFiles(data), (files) => {
+    data.npmLinkFiles = files;
+  });
+  await fetchLinkFiles("pypiLinkFiles", pypiLinkFiles(data), (files) => {
+    data.pypiLinkFiles = files;
+  });
   return finalize();
 }

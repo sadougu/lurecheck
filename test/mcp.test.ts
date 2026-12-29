@@ -495,6 +495,96 @@ describe("registries", () => {
     expect(await lookupPypi(http, "missing-py-pkg")).toBeNull();
     expect(urls[0]).toBe("https://pypi.org/pypi/mcp-server-fetch/json");
   });
+
+  it("preserves non-GitHub repositoryHost and repositoryUrl in lookupPypi and prefers GitHub then PYPI_URL_PRIORITY", async () => {
+    const packages: Record<string, Record<string, unknown>> = {
+      "gitlab-py": {
+        version: "1.4.0",
+        project_urls: {
+          Issues: "https://bitbucket.org/acme/gitlab-py/issues",
+          Source: "https://gitlab.com/acme/gitlab-py",
+        },
+      },
+      "bitbucket-py": {
+        version: "2.1.0",
+        project_urls: {
+          Repository: "git+https://bitbucket.org/acme/bitbucket-py.git",
+        },
+      },
+      "sourcehut-py": {
+        version: "0.3.1",
+        project_urls: {
+          Code: "https://git.sr.ht/~acme/sourcehut-py",
+        },
+      },
+      "custom-git-py": {
+        version: "3.0.0",
+        project_urls: {
+          "Source Code": "https://git.acme.example/team/custom-git-py",
+        },
+      },
+      "legacy-gitlab-home": {
+        version: "0.9.0",
+        home_page: "https://gitlab.com/acme/legacy-gitlab-home",
+        project_urls: null,
+      },
+      "github-beats-gitlab": {
+        version: "1.0.0",
+        project_urls: {
+          Source: "https://gitlab.com/acme/mirror",
+          Homepage: "https://github.com/acme/canonical",
+        },
+      },
+    };
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      const m = url.match(/pypi\.org\/pypi\/([^/]+)\/json$/);
+      const info = m?.[1] ? packages[m[1]] : undefined;
+      if (info) return { status: 200, headers: {}, body: JSON.stringify({ info }) };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const http = new Http({ transport, cacheDir: null });
+
+    expect(await lookupPypi(http, "gitlab-py")).toEqual({
+      name: "gitlab-py",
+      repository: null,
+      repositoryUrl: "https://gitlab.com/acme/gitlab-py",
+      repositoryHost: "gitlab.com",
+      latest: "1.4.0",
+    });
+    expect(await lookupPypi(http, "bitbucket-py")).toEqual({
+      name: "bitbucket-py",
+      repository: null,
+      repositoryUrl: "git+https://bitbucket.org/acme/bitbucket-py.git",
+      repositoryHost: "bitbucket.org",
+      latest: "2.1.0",
+    });
+    expect(await lookupPypi(http, "sourcehut-py")).toEqual({
+      name: "sourcehut-py",
+      repository: null,
+      repositoryUrl: "https://git.sr.ht/~acme/sourcehut-py",
+      repositoryHost: "git.sr.ht",
+      latest: "0.3.1",
+    });
+    expect(await lookupPypi(http, "custom-git-py")).toEqual({
+      name: "custom-git-py",
+      repository: null,
+      repositoryUrl: "https://git.acme.example/team/custom-git-py",
+      repositoryHost: "git.acme.example",
+      latest: "3.0.0",
+    });
+    expect(await lookupPypi(http, "legacy-gitlab-home")).toEqual({
+      name: "legacy-gitlab-home",
+      repository: null,
+      repositoryUrl: "https://gitlab.com/acme/legacy-gitlab-home",
+      repositoryHost: "gitlab.com",
+      latest: "0.9.0",
+    });
+    expect(await lookupPypi(http, "github-beats-gitlab")).toEqual({
+      name: "github-beats-gitlab",
+      repository: { owner: "acme", repo: "canonical" },
+      latest: "1.0.0",
+    });
+  });
 });
 
 describe("MCP server diagnostics", () => {

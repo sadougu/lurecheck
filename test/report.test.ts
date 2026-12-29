@@ -1027,4 +1027,62 @@ describe("score breakdown and localized presentation layer", () => {
     expect(formatResult(missing, "en")).toContain("missing repository metadata");
     expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
   });
+
+  it("distinguishes non-GitHub PyPI hosts from missing repository metadata and reports latest version", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/gitlab-py-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "gitlab-py-pkg",
+              version: "1.8.0",
+              project_urls: { Source: "https://gitlab.com/acme/gitlab-py-pkg" },
+            },
+          }),
+        };
+      }
+      if (url === "https://pypi.org/pypi/no-meta-py-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "no-meta-py-pkg",
+              version: "0.4.2",
+              home_page: null,
+              project_urls: null,
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+
+    const gitlab = await checker.check("pypi:gitlab-py-pkg");
+    expect(gitlab.verdict).toBe("incomplete");
+    expect(gitlab.pypiPackage).toBe("gitlab-py-pkg");
+    expect(gitlab.repositoryHost).toBe("gitlab.com");
+    expect(gitlab.repositoryUrl).toBe("https://gitlab.com/acme/gitlab-py-pkg");
+    expect(gitlab.latestVersion).toBe("1.8.0");
+    expect(gitlab.error).toContain("gitlab.com");
+    expect(gitlab.error).toContain("1.8.0");
+    expect(formatResult(gitlab, "en")).toContain("non-GitHub repository on gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("主机：gitlab.com");
+    expect(formatResult(gitlab, "zh")).toContain("最新版本：1.8.0");
+
+    const missing = await checker.check("pypi:no-meta-py-pkg");
+    expect(missing.verdict).toBe("incomplete");
+    expect(missing.pypiPackage).toBe("no-meta-py-pkg");
+    expect(missing.repositoryHost).toBeUndefined();
+    expect(missing.repositoryUrl).toBeUndefined();
+    expect(missing.latestVersion).toBe("0.4.2");
+    expect(missing.error).toContain("missing repository metadata");
+    expect(missing.error).toContain("0.4.2");
+    expect(formatResult(missing, "en")).toContain("missing repository metadata");
+    expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+    expect(formatResult(missing, "zh")).toContain("最新版本：0.4.2");
+  });
 });

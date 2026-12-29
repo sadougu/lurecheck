@@ -1,0 +1,349 @@
+import { describe, expect, it } from "vitest";
+import { Checker } from "../src/check.js";
+import type { HttpResponse, Transport } from "../src/github/http.js";
+import { fileVouchesForPypi } from "../src/rules.js";
+
+interface PypiClaim {
+  pkg: string;
+  repo: string;
+  readme: string;
+  files: Record<string, string>;
+  failing?: string[];
+  gone?: string[];
+}
+
+async function checkPypi(claim: PypiClaim) {
+  const [owner, name] = claim.repo.split("/") as [string, string];
+  const base = `https://api.github.com/repos/${claim.repo}`;
+  const reads: string[] = [];
+  const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+  const transport: Transport = async (url): Promise<HttpResponse> => {
+    if (url.startsWith("https://pypi.org/pypi/") && url.endsWith("/json")) {
+      return json({
+        info: {
+          name: claim.pkg,
+          version: "1.0.0",
+          project_urls: { Source: `https://github.com/${claim.repo}` },
+        },
+      });
+    }
+    if (url === base) {
+      return json({
+        full_name: claim.repo,
+        name,
+        owner: { login: owner, type: "Organization" },
+        stargazers_count: 60_000,
+        forks_count: 6_000,
+        subscribers_count: 500,
+        open_issues_count: 100,
+        default_branch: "main",
+        created_at: "2018-01-01T00:00:00Z",
+      });
+    }
+    if (url === `https://api.github.com/orgs/${owner}`) {
+      return json({
+        login: owner,
+        type: "Organization",
+        is_verified: true,
+        created_at: "2015-01-01T00:00:00Z",
+        followers: 50_000,
+        public_repos: 200,
+      });
+    }
+    if (url === `${base}/readme`) return { status: 200, headers: {}, body: claim.readme };
+    if (url.startsWith(`${base}/git/trees/`)) {
+      return json({ tree: Object.keys(claim.files).map((path) => ({ path, type: "blob", size: 100 })) });
+    }
+    if (url.startsWith(`${base}/contents/`)) {
+      const path = decodeURIComponent(url.slice(`${base}/contents/`.length));
+      reads.push(path);
+      if (claim.failing?.includes(path)) return { status: 502, headers: {}, body: "" };
+      if (claim.gone?.includes(path)) return { status: 404, headers: {}, body: "{}" };
+      return { status: 200, headers: {}, body: claim.files[path]! };
+    }
+    if (url.startsWith(`${base}/`)) return json([]);
+    return { status: 404, headers: {}, body: "{}" };
+  };
+  const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+  const result = await checker.check(`pypi:${claim.pkg}`);
+  return { result, reads, mismatch: result.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") };
+}
+
+describe("PyPI packages verified via in-repo Python manifests", () => {
+  const genuine: [string, PypiClaim, string[]][] = [
+    [
+      "root pyproject.toml [project] declares normalized name",
+      {
+        pkg: "acme-sdk",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "pyproject.toml": '[project]\nname = "Acme_SDK" # dist name\nversion = "1.0.0"\n',
+        },
+      },
+      ["pyproject.toml"],
+    ],
+    [
+      "root pyproject.toml [tool.poetry] declares name",
+      {
+        pkg: "acme-poetry-tool",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "pyproject.toml": "[tool.poetry]\nname = 'acme.poetry.tool'\nversion = '0.2.0'\n",
+        },
+      },
+      ["pyproject.toml"],
+    ],
+    [
+      "root pyproject.toml [tool.flit.metadata] declares dist-name",
+      {
+        pkg: "acme-flit",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "pyproject.toml": '[tool.flit.metadata]\nmodule = "flitmod"\ndist-name = "acme-flit"\n',
+        },
+      },
+      ["pyproject.toml"],
+    ],
+    [
+      "root setup.cfg [metadata] declares name",
+      {
+        pkg: "acme-cfg-pkg",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "setup.cfg": "[metadata]\nname = Acme_Cfg_Pkg\nversion = 1.0.0\n",
+        },
+      },
+      ["setup.cfg"],
+    ],
+    [
+      "root setup.py static setup(name=...) declares name",
+      {
+        pkg: "acme-setup-pkg",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "setup.py": 'from setuptools import setup\n\nsetup(\n    version="1.0.0",\n    name="acme_setup_pkg",\n)\n',
+        },
+      },
+      ["setup.py"],
+    ],
+    [
+      "root pyproject.toml has only [build-system] while root setup.py declares name",
+      {
+        pkg: "legacy-bridge",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "pyproject.toml": '[build-system]\nrequires = ["setuptools"]\n',
+          "setup.py": 'import setuptools\nsetuptools.setup(name="legacy-bridge")\n',
+        },
+      },
+      ["pyproject.toml", "setup.py"],
+    ],
+    [
+      "monorepo nested directory manifest selected by likeness declares name",
+      {
+        pkg: "widgets-mcp-server",
+        repo: "acme/monorepo",
+        readme: "# Acme Monorepo\n",
+        files: {
+          "pyproject.toml": '[project]\nname = "acme-monorepo"\n',
+          "packages/core/pyproject.toml": '[project]\nname = "acme-core"\n',
+          "packages/mcp/pyproject.toml": '[project]\nname = "widgets-mcp-server"\n',
+        },
+      },
+      ["pyproject.toml", "packages/mcp/pyproject.toml"],
+    ],
+    [
+      "setup.py with static constant NAME = ... and nested Extension(name=...)",
+      {
+        pkg: "fast-parser",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          "setup.py":
+            'NAME = "fast-parser"\nsetup(\n    ext_modules=[Extension(name="other_ext", sources=[])],\n    name=NAME,\n)\n',
+        },
+      },
+      ["setup.py"],
+    ],
+  ];
+
+  it.each(genuine)("clears package when %s", async (_, claim, expectedReads) => {
+    const { result, reads, mismatch } = await checkPypi(claim);
+    expect(mismatch).toBe(false);
+    expect(result.verdict).toBe("no-lure-signals");
+    expect(result.coverage.complete).toBe(true);
+    expect(reads).toEqual(expectedReads);
+  });
+});
+
+describe("PyPI mismatch guardrails and bounded manifest reads", () => {
+  it("still fires PYPI_REPOSITORY_MISMATCH (+40, zeroed trust) when manifests declare another name or are absent", async () => {
+    const wrongName = await checkPypi({
+      pkg: "spoofed-pkg",
+      repo: "acme/platform",
+      readme: "# Acme Platform\n",
+      files: {
+        "pyproject.toml": '[project]\nname = "acme-platform"\n',
+      },
+    });
+    expect(wrongName.mismatch).toBe(true);
+    expect(wrongName.result.verdict).toBe("review");
+    expect(wrongName.result.score).toBe(40);
+    expect(wrongName.result.scoreBreakdown?.appliedTrustOffset).toBe(0);
+    expect(wrongName.reads).toEqual(["pyproject.toml"]);
+
+    const noManifests = await checkPypi({
+      pkg: "spoofed-pkg",
+      repo: "acme/platform",
+      readme: "# Acme Platform\n",
+      files: { "go.mod": "module acme/platform\n" },
+    });
+    expect(noManifests.mismatch).toBe(true);
+    expect(noManifests.result.verdict).toBe("review");
+    expect(noManifests.reads).toEqual([]);
+  });
+
+  it("ignores manifests inside IGNORED_TREE_DIRS and SAMPLE_DIRS", async () => {
+    for (const dir of [
+      "tests",
+      "test/fixtures",
+      "examples",
+      "samples",
+      "vendor",
+      "templates",
+      "demo",
+      "e2e",
+      "regression-tests",
+    ]) {
+      const res = await checkPypi({
+        pkg: "acme-starter",
+        repo: "acme/platform",
+        readme: "# Acme Platform\n",
+        files: {
+          [`${dir}/starter/pyproject.toml`]: '[project]\nname = "acme-starter"\n',
+        },
+      });
+      expect(res.mismatch, dir).toBe(true);
+      expect(res.reads, dir).toEqual([]);
+    }
+  });
+
+  it("skips manifest reads when README, repo name, or tree heuristics already match", async () => {
+    const byReadme = await checkPypi({
+      pkg: "acme-sdk",
+      repo: "acme/platform",
+      readme: "# Acme\nInstall via `uvx acme-sdk`.\n",
+      files: { "pyproject.toml": '[project]\nname = "something-else"\n' },
+    });
+    expect(byReadme.mismatch).toBe(false);
+    expect(byReadme.reads).toEqual([]);
+
+    const byRepoName = await checkPypi({
+      pkg: "acme-sdk",
+      repo: "acme/acme_sdk",
+      readme: "# SDK\n",
+      files: { "pyproject.toml": '[project]\nname = "something-else"\n' },
+    });
+    expect(byRepoName.mismatch).toBe(false);
+    expect(byRepoName.reads).toEqual([]);
+
+    const byTree = await checkPypi({
+      pkg: "acme-sdk",
+      repo: "acme/platform",
+      readme: "# Platform\n",
+      files: { "packages/acme-sdk/pyproject.toml": '[project]\nname = "something-else"\n' },
+    });
+    expect(byTree.mismatch).toBe(false);
+    expect(byTree.reads).toEqual([]);
+  });
+
+  it("caps extra GitHub API reads at 3 manifests, picking root and highest-likeness directories first", async () => {
+    const dirs = ["docs", "mcp", "react", "react-mcp-server", "react-native", "server-mcp"];
+    const files: Record<string, string> = Object.fromEntries(
+      dirs.map((d) => [`packages/${d}/pyproject.toml`, `[project]\nname = "other-${d}"\n`]),
+    );
+    files["pyproject.toml"] = '[project]\nname = "root-pkg"\n';
+    const { mismatch, reads } = await checkPypi({
+      pkg: "acme-react-mcp",
+      repo: "acme/platform",
+      readme: "# Platform\n",
+      files,
+    });
+    expect(mismatch).toBe(true);
+    expect(reads).toEqual([
+      "pyproject.toml",
+      "packages/react-mcp-server/pyproject.toml",
+      "packages/mcp/pyproject.toml",
+    ]);
+  });
+
+  it("reports partial coverage (pypiLinkFiles) when a manifest fetch fails or returns 404", async () => {
+    const failing = await checkPypi({
+      pkg: "acme-sdk",
+      repo: "acme/platform",
+      readme: "# Platform\n",
+      files: { "pyproject.toml": '[project]\nname = "acme-sdk"\n' },
+      failing: ["pyproject.toml"],
+    });
+    expect(failing.mismatch).toBe(true);
+    expect(failing.result.coverage.complete).toBe(false);
+    expect(failing.result.coverage.missing).toContain("pypiLinkFiles");
+
+    const gone = await checkPypi({
+      pkg: "acme-sdk",
+      repo: "acme/platform",
+      readme: "# Platform\n",
+      files: { "pyproject.toml": '[project]\nname = "acme-sdk"\n' },
+      gone: ["pyproject.toml"],
+    });
+    expect(gone.mismatch).toBe(true);
+    expect(gone.result.coverage.complete).toBe(false);
+    expect(gone.result.coverage.missing).toEqual(["pypiLinkFiles"]);
+    expect(gone.result.failureReason).toBeUndefined();
+  });
+
+  it("does not accept names from comments, authors, multiline strings, or nested setup.py calls", () => {
+    const pypi = { name: "evil-pkg", repository: { owner: "acme", repo: "platform" }, latest: "1.0.0" };
+
+    expect(
+      fileVouchesForPypi(pypi, {
+        path: "pyproject.toml",
+        text: '[project]\nname = "real-pkg"\n[[project.authors]]\nname = "evil-pkg"\n',
+      }),
+    ).toBe(false);
+
+    expect(
+      fileVouchesForPypi(pypi, {
+        path: "pyproject.toml",
+        text: '[project]\n# name = "evil-pkg"\ndescription = """\nname = "evil-pkg"\n"""\nname = "real-pkg"\n',
+      }),
+    ).toBe(false);
+
+    expect(
+      fileVouchesForPypi(pypi, {
+        path: "setup.cfg",
+        text: "[metadata]\nlong_description =\n    name = evil-pkg\n[options]\nname = evil-pkg\n",
+      }),
+    ).toBe(false);
+
+    expect(
+      fileVouchesForPypi(pypi, {
+        path: "setup.py",
+        text: '# setup(name="evil-pkg")\nsetup(ext_modules=[Extension(name="evil-pkg")], name="real-pkg")\n',
+      }),
+    ).toBe(false);
+
+    expect(
+      fileVouchesForPypi(pypi, {
+        path: "setup.py",
+        text: 'f = "evil-pkg"\nsetup(name=f"real-{x}")\n',
+      }),
+    ).toBe(false);
+  });
+});
