@@ -28,6 +28,53 @@ describe("cli", () => {
     expect(parsed).toEqual([{ kind: "npm", name: "evil-mcp", raw: "evil-mcp" }]);
   });
 
+  it("defaults `lurecheck parse` to hook mode and supports --all and --hook flags", async () => {
+    const runParse = async (...args: string[]) => {
+      let out = "";
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      const code = await main(["parse", ...args]);
+      spy.mockRestore();
+      expect(code).toBe(0);
+      return JSON.parse(out) as { kind: string; name?: string; ref?: { owner: string; repo: string } }[];
+    };
+
+    // Common tools and ordinary project installs are skipped in default hook mode, shown with --all.
+    expect(await runParse("npm install express")).toEqual([]);
+    expect(await runParse("--hook", "npm install express")).toEqual([]);
+    expect(await runParse("--all", "npm install express")).toMatchObject([{ kind: "npm", name: "express" }]);
+    expect(await runParse("npm install express", "--all")).toMatchObject([{ kind: "npm", name: "express" }]);
+
+    expect(await runParse("pip install requests")).toEqual([]);
+    expect(await runParse("--all", "pip install requests")).toMatchObject([{ kind: "pypi", name: "requests" }]);
+
+    expect(await runParse("npx prettier --write .")).toEqual([]);
+    expect(await runParse("--all", "npx prettier --write .")).toMatchObject([{ kind: "npm", name: "prettier" }]);
+
+    // Hook mode caps at 3 targets; --all caps at 5.
+    const fourUrls =
+      "curl -s https://github.com/a/r1 https://github.com/a/r2 https://github.com/a/r3 https://github.com/a/r4";
+    expect(await runParse(fourUrls)).toHaveLength(3);
+    expect(await runParse("--all", fourUrls)).toHaveLength(4);
+
+    // Reproduced parser cases.
+    expect(await runParse("pnpm --package=evil-mcp dlx some-bin")).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
+    expect(await runParse("pnpm -p evil-mcp dlx some-bin")).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
+    expect(await runParse("gemini extensions install evil/lure")).toMatchObject([
+      { kind: "github", ref: { owner: "evil", repo: "lure" } },
+    ]);
+    expect(await runParse("poetry add git+https://github.com/evil/lure.git")).toMatchObject([
+      { kind: "github", ref: { owner: "evil", repo: "lure" } },
+    ]);
+    expect(await runParse("claude plugin marketplace remove https://github.com/evil/lure")).toEqual([]);
+    expect(await runParse("git --no-pager log --grep=https://github.com/evil/lure")).toEqual([]);
+
+    // Unquoted command flags like `--all` are not swallowed as lurecheck flags.
+    expect(await runParse("git", "log", "--all", "--grep=https://github.com/evil/lure")).toEqual([]);
+  });
+
   it("supports --help on check and rejects unknown flags", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -161,11 +208,13 @@ describe("cli", () => {
     expect(log).toHaveBeenLastCalledWith(
       expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]"),
     );
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["--help", "--lang", "zh"])).toBe(0);
     expect(log).toHaveBeenLastCalledWith(
       expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]"),
     );
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["hook", "--help"])).toBe(0);
     expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");

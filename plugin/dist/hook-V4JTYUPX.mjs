@@ -3,9 +3,10 @@ import {
   detectLang,
   resultSubject,
   scanLocalConfigs
-} from "./chunk-OACHGOTN.mjs";
+} from "./chunk-DRVH75NF.mjs";
 import {
   Checker,
+  HOOK_EXTRACT_OPTIONS,
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliInvalidAgentError,
@@ -19,7 +20,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-STLPU4PE.mjs";
+} from "./chunk-BZZW552M.mjs";
 
 // src/hook-adapters.ts
 var VALID_AGENTS = ["claude", "codex", "cursor", "copilot", "gemini"];
@@ -287,14 +288,27 @@ function hookTargets(input, agent) {
   if (fetchUrl !== null) {
     const ref = githubWebUrlRef(fetchUrl);
     const targets = ref ? [{ kind: "github", ref, raw: fetchUrl }] : [];
-    return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
+    return {
+      targets,
+      mode: "context",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: targets.length,
+      uncheckedTargets: []
+    };
   }
   const cmd = adapter.extractCommand(input);
   if (!cmd || Array.isArray(cmd) && cmd.length === 0) {
-    return { targets: [], mode: "gate", truncated: false, totalCount: 0, uncheckedTargets: [] };
+    return {
+      targets: [],
+      mode: "gate",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: 0,
+      uncheckedTargets: []
+    };
   }
-  const opts = { skipCommon: true, limit: 3 };
-  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, opts) : extractTargetsDetailed(cmd, opts);
+  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS) : extractTargetsDetailed(cmd, HOOK_EXTRACT_OPTIONS);
   return { ...extracted, mode: "gate" };
 }
 function inspectTarget(r) {
@@ -313,12 +327,22 @@ function truncationLine(checkedCount, uncheckedTargets, lang) {
   const list = extra > 0 ? lang === "zh" ? `${shown.join("\u3001")} \u7B49 ${uncheckedTargets.length} \u4E2A` : `${shown.join(", ")} (+${extra} more)` : shown.join(lang === "zh" ? "\u3001" : ", ");
   return lang === "zh" ? `\u547D\u4EE4\u5305\u542B ${total} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${checkedCount} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedTargets.length} \u4E2A\uFF09\uFF1A${list}\u3002` : `Command contains ${total} unique targets; only the first ${checkedCount} were checked. Unchecked targets (${uncheckedTargets.length}): ${list}.`;
 }
+function depthExceededLine(lang) {
+  return lang === "zh" ? "\u547D\u4EE4\u7684 shell \u5D4C\u5957\u5C42\u6570\u8D85\u51FA\u4E86\u68C0\u67E5\u6DF1\u5EA6\u9650\u5236\uFF0C\u90E8\u5206\u5D4C\u5957\u5B50\u547D\u4EE4\u672A\u80FD\u68C0\u67E5\u3002" : "Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
+}
 function truncationReasonText(checkedCount, uncheckedTargets, lang, opts = {}) {
-  const line = truncationLine(checkedCount, uncheckedTargets, lang);
-  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin);
+  const lines = [];
+  if (uncheckedTargets.length > 0) {
+    lines.push(truncationLine(checkedCount, uncheckedTargets, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
+  }
+  if (uncheckedTargets.length > 0) {
+    lines.push(inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin));
+  }
   return `[lurecheck]
-${line}
-${tail}`;
+${lines.join("\n")}`;
 }
 function isPluginEnv(env = process.env) {
   return Boolean(env.CLAUDE_PLUGIN_ROOT?.trim());
@@ -333,6 +357,9 @@ function reasonText(results, lang, opts = {}) {
   const unchecked = opts.uncheckedTargets ?? [];
   if (unchecked.length > 0) {
     lines.push(truncationLine(opts.checkedCount ?? results.length, unchecked, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
   }
   const targets = bad.map(inspectTarget);
   const tail = inspectTail(targets, lang, opts.plugin);
@@ -407,7 +434,8 @@ function incompleteNotice(r, lang) {
 function decideHookWithStderr(results, opts) {
   const adapter = getHookAdapter(opts.agent);
   const unchecked = opts.uncheckedTargets ?? [];
-  const isTruncated = unchecked.length > 0;
+  const depthExceeded = opts.depthExceeded ?? false;
+  const isTruncated = unchecked.length > 0 || depthExceeded;
   const allow = opts.allow;
   const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow))) : results;
   if (effective.length === 0 && !isTruncated) {
@@ -415,7 +443,12 @@ function decideHookWithStderr(results, opts) {
   }
   const worst = effective.length > 0 ? effective.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w) : null;
   const v = worst?.verdict;
-  const reasonOpts = { plugin: opts.plugin, uncheckedTargets: unchecked, checkedCount: results.length };
+  const reasonOpts = {
+    plugin: opts.plugin,
+    uncheckedTargets: unchecked,
+    checkedCount: results.length,
+    depthExceeded
+  };
   const lang = opts.lang;
   const isKnownMalicious = v === "known-malicious";
   const isHeuristicHigh = v === "high";
@@ -424,7 +457,7 @@ function decideHookWithStderr(results, opts) {
     if (!isKnownMalicious && !isHeuristicHigh && !isReview && !isTruncated) {
       return adapter.formatContext(null);
     }
-    const ctx = isKnownMalicious || isHeuristicHigh || isReview ? reasonText(effective, lang, reasonOpts) : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+    const ctx = isKnownMalicious || isHeuristicHigh || isReview ? reasonText(effective, lang, reasonOpts) : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     return adapter.formatContext(ctx);
   }
   if (isKnownMalicious || isHeuristicHigh || isReview) {
@@ -443,7 +476,7 @@ function decideHookWithStderr(results, opts) {
     });
   }
   if (isTruncated) {
-    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     return adapter.formatTruncated(reason);
   }
   if (v === "incomplete" && worst) {
@@ -545,9 +578,20 @@ async function runHookOnInput(input, opts = {}) {
       scanOptions: opts.scanOptions
     });
   }
-  const { targets, mode, uncheckedTargets } = hookTargets(input, agent);
-  if (targets.length === 0 && uncheckedTargets.length === 0) {
+  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input, agent);
+  if (targets.length === 0 && uncheckedTargets.length === 0 && !depthExceeded) {
     const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr([], { agent, mode, lang, plugin });
+    return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: [] };
+  }
+  if (targets.length === 0) {
+    const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr([], {
+      agent,
+      mode,
+      lang,
+      plugin,
+      uncheckedTargets,
+      depthExceeded
+    });
     return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: [] };
   }
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
@@ -585,7 +629,14 @@ async function runHookOnInput(input, opts = {}) {
       apiCalls: 0,
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
     }));
-    const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr(timedOut, { agent, mode, lang, plugin, uncheckedTargets });
+    const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr(timedOut, {
+      agent,
+      mode,
+      lang,
+      plugin,
+      uncheckedTargets,
+      depthExceeded
+    });
     return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
@@ -597,7 +648,8 @@ async function runHookOnInput(input, opts = {}) {
     highAction,
     plugin,
     allow,
-    uncheckedTargets
+    uncheckedTargets,
+    depthExceeded
   });
   return { stdout, ...stderr ? { stderr } : {}, results };
 }
