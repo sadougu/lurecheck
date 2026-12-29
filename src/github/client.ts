@@ -106,7 +106,7 @@ interface PoolState {
 
 export class GitHubClient {
   readonly http: Http;
-  budget: number;
+  readonly budget: number;
   calls = 0;
   stale = false;
   staleFetchedAt: number | null = null;
@@ -186,14 +186,6 @@ export class GitHubClient {
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt(): number | null {
     return this.state.resetBy.core ? this.state.resetBy.core * 1000 : null;
-  }
-
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget): void {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
   }
 
   private async activeToken(): Promise<string | null> {
