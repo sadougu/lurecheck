@@ -248,6 +248,23 @@ function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
   return null;
 }
 
+function projectPypiBody(body: string): string {
+  const data = JSON.parse(body) as PypiJsonResponse;
+  const info = data?.info;
+  if (!info || typeof info !== "object") {
+    return "{}";
+  }
+  const projected: {
+    version?: string | null;
+    home_page?: string | null;
+    project_urls?: Record<string, string | null> | null;
+  } = {};
+  if ("version" in info) projected.version = info.version;
+  if ("home_page" in info) projected.home_page = info.home_page;
+  if ("project_urls" in info) projected.project_urls = info.project_urls;
+  return JSON.stringify({ info: projected });
+}
+
 /** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
 export async function lookupPypi(
   http: Http,
@@ -257,7 +274,10 @@ export async function lookupPypi(
 ): Promise<PypiInfo | null> {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
+    jsonPrefixKey: "info",
+    transformBody: projectPypiBody,
+  });
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
