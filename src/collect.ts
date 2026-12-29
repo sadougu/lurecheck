@@ -24,6 +24,17 @@ type Json = any;
 /** Maximum README size (bytes/characters) retained for rule evaluation. */
 export const MAX_README_BYTES = 512 * 1024;
 
+/** Star count at or above which impersonation probes are skipped. */
+export const IMPERSONATION_MAX_STARS = 50_000;
+
+/**
+ * Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
+ * (>= 500k for a 50k+ repo), so skipping forks and >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
+ */
+export function skipsImpersonation(meta: RepoMeta): boolean {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
+
 export function parseMeta(j: Json): RepoMeta {
   return {
     fullName: j.full_name,
@@ -126,9 +137,7 @@ export async function findImpersonation(
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
 ): Promise<ImpersonationInfo | null> {
-  // Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
-  // (>= 500k for a 50k+ repo), so skipping >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
-  if (meta.fork || meta.stars >= 50_000) return null;
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
@@ -319,6 +328,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     }
   };
 
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+
   const parallelTasks: Promise<void>[] = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -328,9 +339,9 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
-      // Keep the full page: lure operators bump the README dozens of times, which pushes the copied
-      // commits that findImpersonation looks for past the first 30 entries.
-      const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
+      // Keep the full page when impersonation probes run: lure operators bump the README dozens of times,
+      // pushing copied commits past the first 30 entries. When impersonation skips, keepalive only reads 5 commits.
+      const list = await gh.json<Json[]>(`${base}/commits?per_page=${commitsPerPage}`);
       data.commits = list ? parseCommits(list) : [];
     }).then(() => {
       if (gh.signal?.aborted) {
