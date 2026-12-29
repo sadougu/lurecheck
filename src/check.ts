@@ -7,7 +7,7 @@ import {
   localizedLookupError,
   localizedNpmWithoutRepo,
   localizedPackageNotFound,
-  localizedPackageWithoutRepo,
+  localizedPypiWithoutRepo,
 } from "./i18n.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
@@ -57,7 +57,7 @@ type RegistryLookupFn<T extends RegistryLookupInfo> = (
 
 type WithoutRepoDetails = {
   errorLocalized: Localized;
-  extra?: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
+  extra: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
 };
 
 type RegistryLookupOutcome<T extends RegistryLookupInfo> =
@@ -72,7 +72,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   name: string;
   base: CheckResultBase;
   signal?: AbortSignal;
-  withoutRepo?: (info: T) => WithoutRepoDetails;
+  withoutRepo: (info: T) => WithoutRepoDetails;
 }): Promise<RegistryLookupOutcome<T>> {
   const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
   const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
@@ -126,8 +126,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
     };
   }
   if (!info.repository) {
-    const details = withoutRepo?.(info);
-    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
     return {
       ok: false,
       result: {
@@ -136,7 +135,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
         ...packageMeta,
         verdict: "incomplete",
         ...(staleIso ? { stale: true } : {}),
-        ...details?.extra,
+        ...extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -292,6 +291,14 @@ export class Checker {
         name: target.name,
         base,
         signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
+            ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
+            latestVersion: info.latest,
+          },
+        }),
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -308,8 +315,8 @@ export class Checker {
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
       npm: npmInfo,
+      pypi: pypiInfo,
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;

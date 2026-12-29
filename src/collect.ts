@@ -1,6 +1,6 @@
 import type { GitHubClient } from "./github/client.js";
 import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
-import { npmLinkFiles } from "./rules.js";
+import { npmLinkFiles, pypiLinkFiles } from "./rules.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import type {
@@ -10,6 +10,7 @@ import type {
   ImpersonationInfo,
   NpmInfo,
   OwnerInfo,
+  PypiInfo,
   ReleaseInfo,
   RepoData,
   RepoMeta,
@@ -237,6 +238,8 @@ export interface CollectDeps {
   skipRegistry?: boolean;
   /** The npm package that claims this repository. */
   npm?: NpmInfo;
+  /** The PyPI package that claims this repository. */
+  pypi?: PypiInfo;
   now?: Date;
 }
 
@@ -246,6 +249,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const data: RepoData = {
     ref,
     ...(deps.npm ? { npm: deps.npm } : {}),
+    ...(deps.pypi ? { pypi: deps.pypi } : {}),
     missing: [],
     rateLimited: false,
     notFound: false,
@@ -374,6 +378,38 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
 
   const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
 
+  /** Reads the package files that `pick` selects once the README and the file list are in, next to the slower probes. */
+  const readLinkFiles = async (
+    name: "npmLinkFiles" | "pypiLinkFiles",
+    pick: (data: RepoData) => string[],
+    assign: (files: { path: string; text: string }[]) => void,
+  ) => {
+    await Promise.all([readmeTask, treeTask]);
+    const paths = pick(data);
+    if (paths.length === 0) return;
+    if (gh.signal?.aborted) {
+      note(name, gh.signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    await runTask(name, async () => {
+      const reads = await Promise.allSettled(
+        paths.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        }),
+      );
+      assign(
+        reads.flatMap((read, i) =>
+          read.status === "fulfilled" && read.value ? [{ path: paths[i]!, text: read.value }] : [],
+        ),
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push(name);
+    });
+  };
+
   const parallelTasks: Promise<void>[] = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -400,30 +436,15 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     treeTask,
     ...(deps.npm && !deps.npm.hasProvenance
       ? [
-          Promise.all([readmeTask, treeTask]).then(() => {
-            const linkFiles = npmLinkFiles(data);
-            if (linkFiles.length === 0) return;
-            if (gh.signal?.aborted) {
-              note("npmLinkFiles", gh.signal.reason ?? new Error("Aborted"));
-              return;
-            }
-            return runTask("npmLinkFiles", async () => {
-              const reads = await Promise.allSettled(
-                linkFiles.map(async (path) => {
-                  const encoded = path.split("/").map(encodeURIComponent).join("/");
-                  return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-                }),
-              );
-              data.npmLinkFiles = reads.flatMap((read, i) =>
-                read.status === "fulfilled" && read.value ? [{ path: linkFiles[i]!, text: read.value }] : [],
-              );
-              const failed = reads.find((read) => read.status === "rejected");
-              if (failed) throw failed.reason;
-              // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
-              if (reads.some((read) => read.status === "fulfilled" && read.value === null)) {
-                data.missing.push("npmLinkFiles");
-              }
-            });
+          readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
+            data.npmLinkFiles = files;
+          }),
+        ]
+      : []),
+    ...(deps.pypi
+      ? [
+          readLinkFiles("pypiLinkFiles", pypiLinkFiles, (files) => {
+            data.pypiLinkFiles = files;
           }),
         ]
       : []),

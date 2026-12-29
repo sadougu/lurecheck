@@ -569,6 +569,7 @@ var COLLECTOR_LABELS = {
   npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
   npmLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
   pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684 Python \u5305\u63CF\u8FF0\u6587\u4EF6" },
   ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
   repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
   timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
@@ -661,12 +662,6 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedPackageWithoutRepo(ecosystem) {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
 function localizedNpmWithoutRepo(opts) {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
@@ -683,6 +678,22 @@ function localizedNpmWithoutRepo(opts) {
   return {
     en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
     zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
+function localizedPypiWithoutRepo(opts) {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "\u672A\u77E5";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 PyPI \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 PyPI \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
 function localizeCheckError(r, lang) {
@@ -3495,31 +3506,74 @@ var PYPI_URL_PRIORITY = [
   "issues",
   "tracker"
 ];
+var PYPI_EXTERNAL_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "sourcehut",
+  "codeberg",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+var KNOWN_GIT_HOSTS = /* @__PURE__ */ new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
+var EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+function isKnownExternalRepo(parsed) {
+  return Boolean(
+    parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url))
+  );
+}
 function extractPypiRepo(info) {
-  if (!info) return null;
+  if (!info) return { repository: null };
   const urls = info.project_urls;
+  const entries = [];
   if (urls && typeof urls === "object") {
-    const entries = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+  }
+  for (const key of PYPI_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.github) return { repository: parsed.github };
+      }
+    }
+  }
+  for (const [, v] of entries) {
+    const parsed = parseRepoField(v);
+    if (parsed?.github) return { repository: parsed.github };
+  }
+  const homeParsed = typeof info.home_page === "string" ? parseRepoField(info.home_page) : null;
+  if (homeParsed?.github) return { repository: homeParsed.github };
+  for (const key of PYPI_EXTERNAL_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+  }
+  for (const key of ["homepage", "home"]) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (isKnownExternalRepo(parsed)) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
     }
   }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+  if (isKnownExternalRepo(homeParsed)) {
+    return { repository: null, repositoryUrl: homeParsed.url, repositoryHost: homeParsed.host };
   }
-  return null;
+  return { repository: null };
 }
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
@@ -3531,7 +3585,7 @@ async function lookupPypi(http, name, signal, onStale) {
   const data = JSON.parse(response.body);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null
   };
 }
@@ -4200,32 +4254,230 @@ var npmRepositoryMismatch = (ctx) => {
   );
 };
 var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
-var pypiRepositoryMismatch = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+var MAX_PYPI_LINK_FILES = 3;
+var PYPI_MANIFEST_PRIORITY = {
+  "pyproject.toml": 0,
+  "setup.cfg": 1,
+  "setup.py": 2
+};
+function readmeOrPathsNamePypi(pypi, meta, readme, tree) {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
   const isPackageDir = (dir) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
   const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
-  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
-    if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    if (PYPI_PROJECT_FILES.has(file)) {
+      return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    }
     if (file !== "__init__.py") return false;
     if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+function pypiLinkFiles(data) {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || !meta || readme === void 0 || !tree) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir) => {
+    const words2 = new Set(wordsOf(dir));
+    const shared = [...words2].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== void 0 && words2.has(lastWord) ? 1 : 0);
+  };
+  const rootFiles = [];
+  const byDir = /* @__PURE__ */ new Map();
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1).toLowerCase();
+    const priority = PYPI_MANIFEST_PRIORITY[file];
+    if (priority === void 0) continue;
+    if (parts.length === 1) {
+      rootFiles.push({ path, priority });
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    const existing = byDir.get(dir);
+    if (!existing || priority < existing.priority) {
+      byDir.set(dir, { path, score, priority });
+    }
+  }
+  rootFiles.sort((a, b) => a.priority - b.priority);
+  const [primaryRoot, ...extraRoots] = rootFiles.map((f) => f.path);
+  const nested = [...byDir.values()].sort(
+    (a, b) => b.score - a.score || a.priority - b.priority || a.path.length - b.path.length
+  );
+  const files = [...primaryRoot ? [primaryRoot] : [], ...nested.map((f) => f.path), ...extraRoots];
+  return files.slice(0, MAX_PYPI_LINK_FILES);
+}
+var MAX_SETUP_CALLS = 20;
+var PYPROJECT_NAME_SECTIONS = /* @__PURE__ */ new Set(["project", "tool.poetry", "tool.flit.metadata"]);
+function parsePyprojectNames(text) {
+  const names = [];
+  let section = "";
+  let inMultilineString = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (inMultilineString) {
+      if (line.includes(inMultilineString)) inMultilineString = null;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const triple = line.match(/("""|''')/);
+    if (triple?.[1]) {
+      const delim = triple[1];
+      const first = line.indexOf(delim);
+      const second = line.indexOf(delim, first + 3);
+      if (second === -1) inMultilineString = delim;
+      continue;
+    }
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
+      continue;
+    }
+    if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
+    const keyPattern = section === "tool.flit.metadata" ? /^(?:dist-name|module)\s*=\s*(.+)$/ : /^name\s*=\s*(.+)$/;
+    const kv = line.match(keyPattern);
+    if (!kv?.[1]) continue;
+    const val = kv[1].match(/^"([^"\\]+)"(?:\s*#.*)?$/)?.[1] ?? kv[1].match(/^'([^']+)'(?:\s*#.*)?$/)?.[1];
+    if (val) names.push(val.trim());
+  }
+  return names;
+}
+function parseSetupCfgNames(text) {
+  const names = [];
+  let inMetadata = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (/^\s/.test(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = line.match(/^\[([^\]]+)\](?:\s*[#;].*)?$/);
+    if (header?.[1]) {
+      inMetadata = header[1].trim().toLowerCase() === "metadata";
+      continue;
+    }
+    if (!inMetadata) continue;
+    const kv = line.match(/^name\s*[:=]\s*(.+)$/);
+    if (!kv?.[1]) continue;
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
+    const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
+    if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
+      names.push(unquoted);
+    }
+  }
+  return names;
+}
+function extractSetupCallTopLevel(text, openParenIdx) {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  let out = "";
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = i;
+      i += quoteLen;
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === ch.repeat(3) : text[i] === ch) {
+          i += quoteLen;
+          break;
+        }
+        i++;
+      }
+      if (depth === 1) out += text.slice(start, i);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 1) out += " ";
+      i++;
+      continue;
+    }
+    if (depth === 1) out += ch;
+    i++;
+  }
+  return out;
+}
+function parseSetupPyNames(text) {
+  const names = [];
+  const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
+  for (const match of text.matchAll(callRe)) {
+    if (++calls > MAX_SETUP_CALLS) break;
+    const idx = match.index ?? 0;
+    const lineStart = text.lastIndexOf("\n", idx) + 1;
+    if (text.slice(lineStart, idx).includes("#")) continue;
+    const openParenIdx = idx + match[0].length - 1;
+    const topLevel = extractSetupCallTopLevel(text, openParenIdx);
+    const nameMatch = topLevel.match(
+      /(?:^|[,;\s])name\s*=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:,|$)))/
+    );
+    if (!nameMatch) continue;
+    const literal = nameMatch[1] ?? nameMatch[2];
+    if (literal) {
+      names.push(literal.trim());
+      continue;
+    }
+    const ident = nameMatch[3];
+    if (ident) {
+      const assignRe = new RegExp(`^${escapeRegExp(ident)}\\s*=\\s*(?:"([^"\\\\]+)"|'([^'\\\\]+)')`, "m");
+      const assigned = text.match(assignRe);
+      const val = assigned?.[1] ?? assigned?.[2];
+      if (val) names.push(val.trim());
+    }
+  }
+  return names;
+}
+function fileVouchesForPypi(pypi, file) {
+  const pkgNorm = normalizePypiName(pypi.name);
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  let declared;
+  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
+  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
+  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
+  else return false;
+  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+}
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
@@ -4693,6 +4945,7 @@ async function collectRepo(ref, deps) {
   const data = {
     ref,
     ...deps.npm ? { npm: deps.npm } : {},
+    ...deps.pypi ? { pypi: deps.pypi } : {},
     missing: [],
     rateLimited: false,
     notFound: false
@@ -4792,6 +5045,31 @@ async function collectRepo(ref, deps) {
     data.tree = t ? parseTree(t) : { truncated: false, files: [] };
   });
   const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+  const readLinkFiles = async (name, pick, assign) => {
+    await Promise.all([readmeTask, treeTask]);
+    const paths = pick(data);
+    if (paths.length === 0) return;
+    if (gh.signal?.aborted) {
+      note(name, gh.signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    await runTask(name, async () => {
+      const reads = await Promise.allSettled(
+        paths.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        })
+      );
+      assign(
+        reads.flatMap(
+          (read, i) => read.status === "fulfilled" && read.value ? [{ path: paths[i], text: read.value }] : []
+        )
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push(name);
+    });
+  };
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -4815,29 +5093,13 @@ async function collectRepo(ref, deps) {
     })(),
     treeTask,
     ...deps.npm && !deps.npm.hasProvenance ? [
-      Promise.all([readmeTask, treeTask]).then(() => {
-        const linkFiles = npmLinkFiles(data);
-        if (linkFiles.length === 0) return;
-        if (gh.signal?.aborted) {
-          note("npmLinkFiles", gh.signal.reason ?? new Error("Aborted"));
-          return;
-        }
-        return runTask("npmLinkFiles", async () => {
-          const reads = await Promise.allSettled(
-            linkFiles.map(async (path) => {
-              const encoded = path.split("/").map(encodeURIComponent).join("/");
-              return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-            })
-          );
-          data.npmLinkFiles = reads.flatMap(
-            (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
-          );
-          const failed = reads.find((read) => read.status === "rejected");
-          if (failed) throw failed.reason;
-          if (reads.some((read) => read.status === "fulfilled" && read.value === null)) {
-            data.missing.push("npmLinkFiles");
-          }
-        });
+      readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
+        data.npmLinkFiles = files;
+      })
+    ] : [],
+    ...deps.pypi ? [
+      readLinkFiles("pypiLinkFiles", pypiLinkFiles, (files) => {
+        data.pypiLinkFiles = files;
       })
     ] : [],
     runTask("releases", async () => {
@@ -4931,8 +5193,7 @@ async function resolveRegistryTarget(opts) {
     };
   }
   if (!info.repository) {
-    const details = withoutRepo?.(info);
-    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
     return {
       ok: false,
       result: {
@@ -4941,7 +5202,7 @@ async function resolveRegistryTarget(opts) {
         ...packageMeta,
         verdict: "incomplete",
         ...staleIso ? { stale: true } : {},
-        ...details?.extra,
+        ...extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -5085,7 +5346,15 @@ var Checker = class {
         http: gh.http,
         name: target.name,
         base,
-        signal: opts.signal
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...info.repositoryHost ? { repositoryHost: info.repositoryHost } : {},
+            ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},
+            latestVersion: info.latest
+          }
+        })
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -5100,9 +5369,9 @@ var Checker = class {
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
-      npm: npmInfo
+      npm: npmInfo,
+      pypi: pypiInfo
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
