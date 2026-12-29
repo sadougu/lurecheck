@@ -26,6 +26,34 @@ type Json = any;
 /** Maximum README size (bytes/characters) retained for rule evaluation. */
 export const MAX_README_BYTES = 512 * 1024;
 
+/** Minimum remaining GitHub Search API quota required to overlap same-name search with commits. */
+const SPECULATIVE_SEARCH_MIN_REMAINING = 5;
+
+export type SpeculativeSearchResult = { ok: true; value: Json | null } | { ok: false; error: unknown };
+
+function sameNameSearchPath(repoName: string): string {
+  const q = encodeURIComponent(`${repoName} in:name fork:false`);
+  return `/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`;
+}
+
+function startSpeculativeSearch(gh: GitHubClient, repoName: string): Promise<SpeculativeSearchResult> {
+  return gh.json<Json>(sameNameSearchPath(repoName)).then(
+    (value): SpeculativeSearchResult => ({ ok: true, value }),
+    (error): SpeculativeSearchResult => ({ ok: false, error }),
+  );
+}
+
+/** Star count at or above which impersonation probes are skipped. */
+export const IMPERSONATION_MAX_STARS = 50_000;
+
+/**
+ * Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
+ * (>= 500k for a 50k+ repo), so skipping forks and >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
+ */
+export function skipsImpersonation(meta: RepoMeta): boolean {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
+
 export function parseMeta(j: Json): RepoMeta {
   return {
     fullName: j.full_name,
@@ -221,10 +249,9 @@ export async function findImpersonation(
   gh: GitHubClient,
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
+  speculativeSearch?: Promise<SpeculativeSearchResult>,
 ): Promise<ImpersonationInfo | null> {
-  // Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
-  // (>= 500k for a 50k+ repo), so skipping >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
-  if (meta.fork || meta.stars >= 50_000) return null;
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
@@ -254,8 +281,14 @@ export async function findImpersonation(
   }
 
   if (meta.stars < 2000 && meta.name.length >= 4) {
-    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
-    const s = await gh.json<Json>(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    let s: Json | null;
+    if (speculativeSearch) {
+      const result = await speculativeSearch;
+      if (!result.ok) throw result.error;
+      s = result.value;
+    } else {
+      s = await gh.json<Json>(sameNameSearchPath(meta.name));
+    }
     const hit = (s?.items ?? []).find(
       (i: Json) =>
         String(i.name).toLowerCase() === meta.name.toLowerCase() &&
@@ -296,7 +329,7 @@ async function findGitLabImpersonation(
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
 ): Promise<ImpersonationInfo | null> {
-  if (meta.fork || meta.stars >= 50_000) return null;
+  if (skipsImpersonation(meta)) return null;
   if (meta.stars >= 2000 || meta.name.length < 4) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
@@ -373,12 +406,18 @@ export interface ForgeAdapter {
 
   fetchMeta(ref: RepoRef): Promise<RepoMeta | null>;
   fetchReadme(ref: RepoRef, meta: RepoMeta): Promise<string>;
-  fetchCommits(ref: RepoRef, meta: RepoMeta): Promise<CommitInfo[]>;
+  fetchCommits(ref: RepoRef, meta: RepoMeta, perPage?: number): Promise<CommitInfo[]>;
   fetchTree(ref: RepoRef, meta: RepoMeta): Promise<TreeInfo>;
   fetchReleases(ref: RepoRef, meta: RepoMeta): Promise<ReleaseInfo[]>;
   fetchOwner(ref: RepoRef, meta: RepoMeta): Promise<OwnerInfo | null>;
   fetchStarHistory?(ref: RepoRef, meta: RepoMeta): Promise<DailyStars[] | null>;
-  findImpersonation(ref: RepoRef, meta: RepoMeta, commits: CommitInfo[] | undefined): Promise<ImpersonationInfo | null>;
+  startSpeculativeSearch?(ref: RepoRef, meta: RepoMeta): Promise<SpeculativeSearchResult> | undefined;
+  findImpersonation(
+    ref: RepoRef,
+    meta: RepoMeta,
+    commits: CommitInfo[] | undefined,
+    speculativeSearch?: Promise<SpeculativeSearchResult>,
+  ): Promise<ImpersonationInfo | null>;
   fetchFileText(ref: RepoRef, meta: RepoMeta, path: string): Promise<string | null>;
 }
 
@@ -429,10 +468,10 @@ export function githubAdapter(gh: GitHubClient): ForgeAdapter {
       return raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     },
 
-    async fetchCommits(_ref, meta) {
-      // Keep the full page: lure operators bump the README dozens of times, which pushes the copied
-      // commits that findImpersonation looks for past the first 30 entries.
-      const list = await gh.json<Json[]>(`/repos/${meta.fullName}/commits?per_page=100`);
+    async fetchCommits(_ref, meta, perPage = skipsImpersonation(meta) ? 5 : 100) {
+      // Keep the full page when impersonation probes run: lure operators bump the README dozens of times,
+      // pushing copied commits past the first 30 entries. When impersonation skips, keepalive only reads 5 commits.
+      const list = await gh.json<Json[]>(`/repos/${meta.fullName}/commits?per_page=${perPage}`);
       return list ? parseCommits(list) : [];
     },
 
@@ -458,8 +497,21 @@ export function githubAdapter(gh: GitHubClient): ForgeAdapter {
       return weeks ? parseStarHistory(weeks) : null;
     },
 
-    async findImpersonation(_ref, meta, commits) {
-      return findImpersonation(gh, meta, commits);
+    startSpeculativeSearch(_ref, meta) {
+      const canSpeculate =
+        !meta.fork &&
+        meta.stars < 2000 &&
+        meta.name.length >= 4 &&
+        gh.hasActiveToken &&
+        !gh.isWaitOnSearchLimit &&
+        !gh.searchRateLimited &&
+        (gh.searchRemaining === null || gh.searchRemaining >= SPECULATIVE_SEARCH_MIN_REMAINING) &&
+        !gh.signal?.aborted;
+      return canSpeculate ? startSpeculativeSearch(gh, meta.name) : undefined;
+    },
+
+    async findImpersonation(_ref, meta, commits, speculativeSearch) {
+      return findImpersonation(gh, meta, commits, speculativeSearch);
     },
 
     async fetchFileText(_ref, meta, path) {
@@ -527,8 +579,8 @@ export function gitlabAdapter(gl: GitLabClient): ForgeAdapter {
       return raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     },
 
-    async fetchCommits(_ref, meta) {
-      const list = await gl.json<Json[]>(`/projects/${projectId(meta)}/repository/commits?per_page=100`);
+    async fetchCommits(_ref, meta, perPage = skipsImpersonation(meta) ? 5 : 100) {
+      const list = await gl.json<Json[]>(`/projects/${projectId(meta)}/repository/commits?per_page=${perPage}`);
       return list ? parseGitLabCommits(list) : [];
     },
 
@@ -704,6 +756,8 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     }
   };
 
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+
   const parallelTasks: Promise<void>[] = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -711,17 +765,21 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     runTask("readme", async () => {
       data.readme = await adapter.fetchReadme(ref, meta);
     }),
-    runTask("commits", async () => {
-      data.commits = await adapter.fetchCommits(ref, meta);
-    }).then(() => {
-      if (adapter.signal?.aborted) {
-        note("impersonation", adapter.signal.reason ?? new Error("Aborted"));
-        return;
-      }
-      return runTask("impersonation", async () => {
-        data.impersonation = await adapter.findImpersonation(ref, meta, data.commits);
+    (() => {
+      const commitsTask = runTask("commits", async () => {
+        data.commits = await adapter.fetchCommits(ref, meta, commitsPerPage);
       });
-    }),
+      const speculativeSearch = adapter.startSpeculativeSearch?.(ref, meta);
+      return commitsTask.then(() => {
+        if (adapter.signal?.aborted) {
+          note("impersonation", adapter.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        return runTask("impersonation", async () => {
+          data.impersonation = await adapter.findImpersonation(ref, meta, data.commits, speculativeSearch);
+        });
+      });
+    })(),
     runTask("tree", async () => {
       data.tree = await adapter.fetchTree(ref, meta);
     }),
