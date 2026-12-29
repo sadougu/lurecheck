@@ -4,7 +4,9 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMissingParseCommandError,
   cliMissingTargetError,
+  cliUnknownCommandError,
   cliUnknownOptionsError,
   parseLang,
 } from "./i18n.js";
@@ -13,8 +15,9 @@ import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
+import { isTopLevelTargetShortcut } from "./target.js";
 import type { Lang, ScanReport, ScanScope } from "./types.js";
-import { mapLimited } from "./util.js";
+import { levenshtein, mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
 
@@ -186,6 +189,10 @@ function cmdParse(args: string[]): number {
     return 0;
   }
   const cmdArgs = args[0] === "--" ? args.slice(1) : args;
+  if (cmdArgs.length === 0 || cmdArgs.every((a) => !a.trim())) {
+    console.error(cliMissingParseCommandError(detectLang(null)));
+    return 1;
+  }
   const targets = extractTargets(cmdArgs.join(" "));
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
   return 0;
@@ -216,6 +223,26 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
   console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
+}
+
+const KNOWN_COMMANDS = ["check", "scan", "parse", "hook", "mcp", "update-ioc", "help", "--version", "--help"] as const;
+
+function suggestCommand(raw: string): string | null {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 3) {
+    const prefixMatch = KNOWN_COMMANDS.find((c) => c.startsWith(`${lower}-`));
+    if (prefixMatch) return prefixMatch;
+  }
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const candidate of KNOWN_COMMANDS) {
+    const d = levenshtein(lower, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -250,9 +277,16 @@ export async function main(argv: string[]): Promise<number> {
       console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
     }
-    default:
-      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`.
-      return cmdCheck(parseFlags(argv));
+    default: {
+      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`, gated on explicit target syntax.
+      if (isTopLevelTargetShortcut(cmd)) {
+        return cmdCheck(parseFlags(argv));
+      }
+      const flags = parseFlags(rest);
+      const lang = flags.lang ?? detectLang(null);
+      console.error(cliUnknownCommandError(cmd, suggestCommand(cmd), lang));
+      return 1;
+    }
   }
 }
 

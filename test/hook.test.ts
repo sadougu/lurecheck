@@ -15,7 +15,13 @@ import {
 } from "../src/hook.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import {
+  githubRefFromString,
+  githubShortRefFromString,
+  githubWebUrlRef,
+  parseTarget,
+  parseTargetDiagnostic,
+} from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -1747,14 +1753,22 @@ describe("targets and IOC lists", () => {
     for (const input of [
       "owner/repo",
       "  owner/repo  ",
+      "owner/repo/",
+      "owner/repo/tree/main",
+      "owner/repo/tree/main/src",
+      "owner/repo/blob/main/README.md",
       "github:owner/repo",
+      "github:owner/repo/",
+      "github:owner/repo/tree/main",
       "GITHUB:owner/repo#main",
       "gh:owner/repo",
+      "gh:owner/repo/",
       "GH:owner/repo#v1.0.0",
       "owner/repo#feature/branch",
       "owner/repo.git",
     ]) {
       expect(githubShortRefFromString(input), input).toEqual(expected);
+      expect(parseTarget(input), input).toMatchObject({ kind: "github", ref: expected });
     }
 
     for (const bad of [
@@ -1775,6 +1789,33 @@ describe("targets and IOC lists", () => {
     ]) {
       expect(githubShortRefFromString(bad), bad).toBeNull();
     }
+
+    expect(parseTargetDiagnostic("https://github.com/orgs/acme")).toEqual({
+      ok: false,
+      reason: "reserved-github-path",
+      raw: "https://github.com/orgs/acme",
+      reservedOwner: "orgs",
+    });
+    expect(parseTargetDiagnostic("gh:settings/tokens")).toEqual({
+      ok: false,
+      reason: "reserved-github-path",
+      raw: "gh:settings/tokens",
+      reservedOwner: "settings",
+    });
+    expect(parseTargetDiagnostic("not a valid target!")).toEqual({
+      ok: false,
+      reason: "invalid-syntax",
+      raw: "not a valid target!",
+    });
+    expect(parseTargetDiagnostic("lodash", { allowBareNpm: false })).toEqual({
+      ok: false,
+      reason: "invalid-syntax",
+      raw: "lodash",
+    });
+    expect(parseTargetDiagnostic("lodash")).toEqual({
+      ok: true,
+      target: { kind: "npm", name: "lodash", raw: "lodash" },
+    });
   });
 
   it("canonicalizes non-canonical GitHub URLs and rejects invalid or third-party URLs", () => {

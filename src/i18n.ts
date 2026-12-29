@@ -1,3 +1,4 @@
+import type { TargetParseFailureReason } from "./target.js";
 import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
@@ -96,10 +97,24 @@ export function formatPatternList(ids: string[], labels: Record<string, Localize
 
 export type Ecosystem = "npm" | "PyPI";
 
-export function localizedInvalidTargetError(raw: string): Localized {
+const TARGET_EXAMPLES_EN =
+  "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
+const TARGET_EXAMPLES_ZH =
+  "支持格式如 owner/repo、https://github.com/owner/repo、gh:owner/repo、npm:<包名> 或 pypi:<包名>。运行 `lurecheck --help` 查看全部格式。";
+
+export function localizedInvalidTargetError(
+  raw: string,
+  diagnostic?: { reason: TargetParseFailureReason; reservedOwner?: string },
+): Localized {
+  if (diagnostic?.reason === "reserved-github-path" && diagnostic.reservedOwner) {
+    return {
+      en: `"${diagnostic.reservedOwner}" is a GitHub page, not a repository: ${raw}. ${TARGET_EXAMPLES_EN}`,
+      zh: `"${diagnostic.reservedOwner}" 是 GitHub 页面路径而非仓库：${raw}。${TARGET_EXAMPLES_ZH}`,
+    };
+  }
   return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `不是有效的 GitHub 仓库、npm 包或 PyPI 包：${raw}`,
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}. ${TARGET_EXAMPLES_EN}`,
+    zh: `不是有效的 GitHub 仓库、npm 包或 PyPI 包：${raw}。${TARGET_EXAMPLES_ZH}`,
   };
 }
 
@@ -180,7 +195,10 @@ export function cliHelpText(version: string, lang: Lang): string {
 
 用法
   lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-      目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
+  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc]
+      显式目标快捷方式：owner/repo、GitHub URL、github:owner/repo、gh:owner/repo、
+      npmjs.com / pypi.org URL、npm:<包名>、pypi:<包名> 或 @scope/package
+      （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
@@ -188,6 +206,8 @@ export function cliHelpText(version: string, lang: Lang): string {
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
   lurecheck update-ioc                  刷新公开的已知恶意仓库列表
+  lurecheck -v, --version               显示 CLI 版本号
+  lurecheck -h, --help                  显示此帮助信息
 
 退出码：0 未发现诱饵信号 · 1 出错/未找到 · 2 需要核实 · 3 高风险 · 4 数据不全
 GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每小时 60 → 5,000 次请求）。`;
@@ -196,7 +216,10 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+      shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
+      npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
+      (use \`lurecheck check <package>\` for bare npm package names)
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -204,6 +227,8 @@ Usage
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck -v, --version               print the CLI version
+  lurecheck -h, --help                  show this help message
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
@@ -269,6 +294,26 @@ export function cliMissingTargetError(lang: Lang): string {
   return lang === "zh"
     ? "lurecheck check: 请至少提供一个检查目标，例如 lurecheck check owner/repo"
     : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+
+export function cliMissingParseCommandError(lang: Lang): string {
+  return lang === "zh"
+    ? 'lurecheck parse: 请提供要解析的 shell 命令，例如 lurecheck parse "npx -y some-mcp-server"'
+    : 'lurecheck parse: provide a shell command to inspect, e.g. lurecheck parse "npx -y some-mcp-server"';
+}
+
+export function cliUnknownCommandError(cmd: string, suggestion: string | null, lang: Lang): string {
+  const safeCmd = sanitizeInlineText(cmd, 80);
+  if (lang === "zh") {
+    const headline = suggestion
+      ? `lurecheck: 未知命令 "${safeCmd}"。你是不是想运行 \`lurecheck ${suggestion}\`？`
+      : `lurecheck: 未知命令 "${safeCmd}"。`;
+    return `${headline}\n如果要检查不带前缀的 npm 包名，请运行 \`lurecheck check <package>\`。\n运行 \`lurecheck --help\` 查看用法。`;
+  }
+  const headline = suggestion
+    ? `lurecheck: unknown command "${safeCmd}". Did you mean \`lurecheck ${suggestion}\`?`
+    : `lurecheck: unknown command "${safeCmd}".`;
+  return `${headline}\nTo check a bare npm package name, run \`lurecheck check <package>\`.\nRun \`lurecheck --help\` for usage.`;
 }
 
 export function cliInvalidScopeError(value: string, lang: Lang): string {

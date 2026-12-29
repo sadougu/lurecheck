@@ -628,10 +628,18 @@ function formatPatternList(ids, labels, lang) {
   const sep = lang === "zh" ? "\u3001" : ", ";
   return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
 }
-function localizedInvalidTargetError(raw) {
+var TARGET_EXAMPLES_EN = "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
+var TARGET_EXAMPLES_ZH = "\u652F\u6301\u683C\u5F0F\u5982 owner/repo\u3001https://github.com/owner/repo\u3001gh:owner/repo\u3001npm:<\u5305\u540D> \u6216 pypi:<\u5305\u540D>\u3002\u8FD0\u884C `lurecheck --help` \u67E5\u770B\u5168\u90E8\u683C\u5F0F\u3002";
+function localizedInvalidTargetError(raw, diagnostic) {
+  if (diagnostic?.reason === "reserved-github-path" && diagnostic.reservedOwner) {
+    return {
+      en: `"${diagnostic.reservedOwner}" is a GitHub page, not a repository: ${raw}. ${TARGET_EXAMPLES_EN}`,
+      zh: `"${diagnostic.reservedOwner}" \u662F GitHub \u9875\u9762\u8DEF\u5F84\u800C\u975E\u4ED3\u5E93\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
+    };
+  }
   return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}. ${TARGET_EXAMPLES_EN}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
   };
 }
 function localizedLookupError(ecosystem, name, reason, status) {
@@ -694,7 +702,10 @@ function cliHelpText(version, lang) {
 
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
+      npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
+      \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
@@ -702,6 +713,8 @@ function cliHelpText(version, lang) {
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
   lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck -v, --version               \u663E\u793A CLI \u7248\u672C\u53F7
+  lurecheck -h, --help                  \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -710,7 +723,10 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+      shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
+      npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
+      (use \`lurecheck check <package>\` for bare npm package names)
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -718,6 +734,8 @@ Usage
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck -v, --version               print the CLI version
+  lurecheck -h, --help                  show this help message
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -771,6 +789,22 @@ function cliUnknownOptionsError(command, unknown, lang) {
 }
 function cliMissingTargetError(lang) {
   return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliMissingParseCommandError(lang) {
+  return lang === "zh" ? 'lurecheck parse: \u8BF7\u63D0\u4F9B\u8981\u89E3\u6790\u7684 shell \u547D\u4EE4\uFF0C\u4F8B\u5982 lurecheck parse "npx -y some-mcp-server"' : 'lurecheck parse: provide a shell command to inspect, e.g. lurecheck parse "npx -y some-mcp-server"';
+}
+function cliUnknownCommandError(cmd, suggestion, lang) {
+  const safeCmd = sanitizeInlineText(cmd, 80);
+  if (lang === "zh") {
+    const headline2 = suggestion ? `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002\u4F60\u662F\u4E0D\u662F\u60F3\u8FD0\u884C \`lurecheck ${suggestion}\`\uFF1F` : `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002`;
+    return `${headline2}
+\u5982\u679C\u8981\u68C0\u67E5\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\uFF0C\u8BF7\u8FD0\u884C \`lurecheck check <package>\`\u3002
+\u8FD0\u884C \`lurecheck --help\` \u67E5\u770B\u7528\u6CD5\u3002`;
+  }
+  const headline = suggestion ? `lurecheck: unknown command "${safeCmd}". Did you mean \`lurecheck ${suggestion}\`?` : `lurecheck: unknown command "${safeCmd}".`;
+  return `${headline}
+To check a bare npm package name, run \`lurecheck check <package>\`.
+Run \`lurecheck --help\` for usage.`;
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
@@ -902,7 +936,44 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+function reservedOwnerFromUrl(url, hosts) {
+  if (!hosts.has(normalizeHost(url.hostname))) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 1) return null;
+  let owner;
+  try {
+    owner = decodeURIComponent(segments[0]);
+  } catch {
+    return null;
+  }
+  const lower = owner.toLowerCase();
+  return RESERVED_OWNERS.has(lower) ? lower : null;
+}
+function reservedGithubOwnerFromString(s) {
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const url = parseUrl(m[0]);
+    if (!url) continue;
+    const direct = reservedOwnerFromUrl(url, GITHUB_ALL_HOSTS);
+    if (direct) return direct;
+    if (GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) continue;
+    const proxied = url.pathname.match(PROXIED_URL);
+    const inner = proxied ? parseUrl(proxied[0]) : null;
+    const proxiedOwner = inner ? reservedOwnerFromUrl(inner, GITHUB_ALL_HOSTS) : null;
+    if (proxiedOwner) return proxiedOwner;
+  }
+  const rest = s.replace(EMBEDDED_URL, " ");
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = rest.match(re);
+    if (m?.[1] && RESERVED_OWNERS.has(m[1].toLowerCase())) {
+      return m[1].toLowerCase();
+    }
+  }
+  return null;
+}
+var SHORT_REF = new RegExp(
+  `^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:/(?:(?:tree/[^?#\\s]+|blob/[^/?#\\s]+/[^?#\\s]+)?))?(?:#.*)?$`,
+  "i"
+);
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -915,30 +986,52 @@ function githubShortRefFromString(s) {
   const m = s.trim().match(SHORT_REF);
   return m ? refFromMatch(m[1], m[2]) : null;
 }
-function parseTarget(input) {
+function parseTargetDiagnostic(input, opts) {
   const raw = input.trim();
-  if (!raw) return null;
+  if (!raw) return { ok: false, reason: "empty", raw };
   const npmUrl = raw.match(NPM_URL);
-  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  if (npmUrl?.[1]) return { ok: true, target: { kind: "npm", name: npmUrl[1].toLowerCase(), raw } };
   const pypiUrl = raw.match(PYPI_URL);
-  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
+  if (pypiUrl?.[1]) return { ok: true, target: { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw } };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
-    return ref ? { kind: "github", ref, raw } : null;
+    if (ref) return { ok: true, target: { kind: "github", ref, raw } };
+    const reservedOwner = reservedGithubOwnerFromString(raw);
+    if (reservedOwner) return { ok: false, reason: "reserved-github-path", raw, reservedOwner };
+    return { ok: false, reason: "invalid-syntax", raw };
   }
   if (/^pypi:/i.test(raw)) {
     const m = raw.match(PYPI_PREFIX_NAME);
-    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "pypi", name: normalizePypiName(m[1]), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  if (raw.startsWith("npm:") || raw.startsWith("@")) {
+  if (/^npm:/i.test(raw) || raw.startsWith("@")) {
     const m = raw.match(NPM_NAME);
-    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "npm", name: m[1].toLowerCase(), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  const short2 = githubShortRefFromString(raw);
-  if (short2) return { kind: "github", ref: short2, raw };
-  const npm = raw.match(NPM_NAME);
-  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
-  return null;
+  const shortMatch = raw.match(SHORT_REF);
+  if (shortMatch) {
+    const owner = shortMatch[1];
+    const repo = shortMatch[2];
+    if (RESERVED_OWNERS.has(owner.toLowerCase())) {
+      return { ok: false, reason: "reserved-github-path", raw, reservedOwner: owner.toLowerCase() };
+    }
+    const short2 = refFromMatch(owner, repo);
+    if (short2) return { ok: true, target: { kind: "github", ref: short2, raw } };
+    return { ok: false, reason: "invalid-syntax", raw };
+  }
+  if (opts?.allowBareNpm !== false) {
+    const npm = raw.match(NPM_NAME);
+    if (npm?.[1]) return { ok: true, target: { kind: "npm", name: npm[1].toLowerCase(), raw } };
+  }
+  return { ok: false, reason: "invalid-syntax", raw };
+}
+function isTopLevelTargetShortcut(input) {
+  const res = parseTargetDiagnostic(input, { allowBareNpm: false });
+  return res.ok || res.reason === "reserved-github-path";
+}
+function parseTarget(input) {
+  const res = parseTargetDiagnostic(input);
+  return res.ok ? res.target : null;
 }
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
@@ -4422,7 +4515,7 @@ var Checker = class {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
   async check(input, opts = {}) {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : { ok: true, target: input };
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -4434,8 +4527,8 @@ var Checker = class {
       apiCalls: 0,
       checkedAt
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -4445,6 +4538,7 @@ var Checker = class {
         errorLocalized: errLoc
       };
     }
+    const target = parsed.target;
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
@@ -4628,6 +4722,7 @@ export {
   __toESM,
   defaultCacheDir,
   Http,
+  levenshtein,
   mapLimited,
   sanitizeInlineText,
   parseLang,
@@ -4638,10 +4733,13 @@ export {
   cliInvalidAgentError,
   cliUnknownOptionsError,
   cliMissingTargetError,
+  cliMissingParseCommandError,
+  cliUnknownCommandError,
   cliInvalidScopeError,
   cliLangError,
   githubWebUrlRef,
   githubRefFromString,
+  isTopLevelTargetShortcut,
   parseTarget,
   refKey,
   extractTargetsDetailed,

@@ -290,4 +290,144 @@ describe("cli", () => {
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it("rejects unrecognized top-level commands with suggestions and zero HTTP calls", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const checkSpy = vi.spyOn(Checker.prototype, "check");
+
+    expect(await main(["version"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown command"));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck --version"));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck check <package>"));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck --help"));
+
+    expect(await main(["update"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc"));
+
+    expect(await main(["chek", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck check"));
+
+    expect(await main(["lodash"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unknown command "lodash"'));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck check <package>"));
+    expect(err).toHaveBeenLastCalledWith(expect.not.stringContaining("Did you mean"));
+
+    expect(await main(["chek", "--lang", "zh"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("未知命令"));
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck check"));
+
+    expect(checkSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("routes explicit top-level target shortcuts to check and preserves bare npm names under `check`", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const seen: string[] = [];
+    vi.spyOn(Checker.prototype, "check").mockImplementation(async (input) => {
+      const target = typeof input === "string" ? input : input.raw;
+      seen.push(target);
+      return {
+        target,
+        repo: target,
+        verdict: "no-lure-signals",
+        score: 0,
+        evidence: [],
+        trust: [],
+        coverage: { complete: true, missing: [] },
+        apiCalls: 0,
+        checkedAt: "2026-12-29T00:00:00Z",
+      };
+    });
+
+    const shortcuts = [
+      "owner/repo",
+      "owner/repo/",
+      "owner/repo/tree/main",
+      "owner/repo/blob/main/README.md",
+      "github:owner/repo",
+      "gh:owner/repo",
+      "https://github.com/owner/repo",
+      "https://www.npmjs.com/package/lodash",
+      "npm:pkg",
+      "@scope/pkg",
+      "pypi:requests",
+    ];
+    for (const target of shortcuts) {
+      expect(await main([target, "--json"]), target).toBe(0);
+    }
+    expect(seen).toEqual(shortcuts);
+
+    // Explicit `lurecheck check <bare-npm-name>` still resolves bare npm packages.
+    seen.length = 0;
+    expect(await main(["check", "lodash", "--json"])).toBe(0);
+    expect(seen).toEqual(["lodash"]);
+  });
+
+  it("reports a specific GitHub page diagnostic for reserved owners and format examples for invalid targets", async () => {
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    expect(await main(["check", "https://github.com/orgs/acme", "--json"])).toBe(1);
+    const orgsRes = JSON.parse(out) as CheckResult;
+    expect(orgsRes.verdict).toBe("error");
+    expect(orgsRes.error).toContain('"orgs" is a GitHub page, not a repository');
+    expect(orgsRes.error).toContain("owner/repo");
+    expect(orgsRes.error).toContain("lurecheck --help");
+
+    // Top-level reserved GitHub URL also routes to the specific target error rather than unknown command.
+    out = "";
+    expect(await main(["https://github.com/orgs/acme", "--json"])).toBe(1);
+    const topOrgsRes = JSON.parse(out) as CheckResult;
+    expect(topOrgsRes.verdict).toBe("error");
+    expect(topOrgsRes.error).toContain('"orgs" is a GitHub page, not a repository');
+
+    out = "";
+    expect(await main(["check", "not a valid target!", "--json"])).toBe(1);
+    const invalidRes = JSON.parse(out) as CheckResult;
+    expect(invalidRes.verdict).toBe("error");
+    expect(invalidRes.error).toContain("owner/repo");
+    expect(invalidRes.error).toContain("lurecheck --help");
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("documents --version/-v, gh:owner/repo, npmjs.com URLs, hook --agent, and target shortcut in --help", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(await main(["--help", "--lang", "en"])).toBe(0);
+    const helpEn = String(log.mock.calls.at(-1)?.[0] ?? "");
+    expect(helpEn).toContain("--version");
+    expect(helpEn).toContain("-v");
+    expect(helpEn).toContain("gh:owner/repo");
+    expect(helpEn).toContain("npmjs.com");
+    expect(helpEn).toContain("hook [--agent claude|codex|cursor]");
+    expect(helpEn).toContain("lurecheck <target...>");
+
+    expect(await main(["--help", "--lang", "zh"])).toBe(0);
+    const helpZh = String(log.mock.calls.at(-1)?.[0] ?? "");
+    expect(helpZh).toContain("--version");
+    expect(helpZh).toContain("-v");
+    expect(helpZh).toContain("gh:owner/repo");
+    expect(helpZh).toContain("npmjs.com");
+    expect(helpZh).toContain("hook [--agent claude|codex|cursor]");
+    expect(helpZh).toContain("lurecheck <目标...>");
+  });
+
+  it("exits 1 with a usage example on stderr when `lurecheck parse` is invoked with no command arguments", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    expect(await main(["parse"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse"));
+    expect(stdoutSpy).not.toHaveBeenCalled();
+
+    expect(await main(["parse", "--"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse"));
+    expect(stdoutSpy).not.toHaveBeenCalled();
+  });
 });
