@@ -128,6 +128,30 @@ export function githubWebUrlRef(s: string): RepoRef | null {
   return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
 }
 
+const SSH_URL_ALL = new RegExp(SSH_URL.source, "gi");
+const RAW_BARE_URL_ALL = new RegExp(RAW_BARE_URL.source, "gi");
+const CODELOAD_BARE_URL_ALL = new RegExp(CODELOAD_BARE_URL.source, "gi");
+const GITHUB_BARE_URL_ALL = new RegExp(GITHUB_BARE_URL.source, "gi");
+
+/** Extracts all GitHub repository references found anywhere in a string, in source order. */
+export function githubRefsFromString(s: string): RepoRef[] {
+  const found: { index: number; ref: RepoRef }[] = [];
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const ref = refFromSchemeUrl(m[0]);
+    if (ref) found.push({ index: m.index ?? 0, ref });
+  }
+  // Scheme-less forms; URLs are blanked out (preserving offsets) so a path on another host cannot match.
+  const rest = s.replace(EMBEDDED_URL, (m) => " ".repeat(m.length));
+  for (const re of [SSH_URL_ALL, RAW_BARE_URL_ALL, CODELOAD_BARE_URL_ALL, GITHUB_BARE_URL_ALL]) {
+    for (const m of rest.matchAll(re)) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) found.push({ index: m.index ?? 0, ref });
+    }
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found.map((f) => f.ref);
+}
+
 /** Extracts the first GitHub repository reference found anywhere in a string. */
 export function githubRefFromString(s: string): RepoRef | null {
   for (const m of s.matchAll(EMBEDDED_URL)) {
