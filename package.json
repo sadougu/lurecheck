@@ -1,6 +1,6 @@
 {
   "name": "lurecheck",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Check whether a GitHub repo, agent skill or MCP server is a lure or an impersonation before you (or your AI agent) install it.",
   "type": "module",
   "bin": {
@@ -8,7 +8,7 @@
   },
   "files": [
     "dist",
-    "README*.md",
+    "README.md",
     "LICENSE"
   ],
   "engines": {
@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome ci --error-on-warnings .",
     "format": "biome check --write --linter-enabled=false .",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build",
     "eval": "node dist/eval.mjs"
   },
   "repository": {
