@@ -472,9 +472,8 @@ const NON_FETCH_SUBCOMMANDS: Record<string, Set<string>> = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
-  poetry: words(
-    "show check about version config env export search remove publish build run shell cache debug help list",
-  ),
+  // Not `run`: like `uv run`, it starts any command, such as `poetry run pip install git+https://…`.
+  poetry: words("show check about version config env export search remove publish build shell cache debug help list"),
   uv: new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
   cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),

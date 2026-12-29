@@ -600,6 +600,8 @@ const SCOPED_INSTALL_CASES: [string, string[]][] = [
   ["pip download https://github.com/owner/pkg/archive/refs/heads/main.zip", ["gh:owner/pkg"]],
   ["pipx install git+https://github.com/owner/tool", ["gh:owner/tool"]],
   ["poetry add git+https://github.com/evil/lure.git", ["gh:evil/lure"]],
+  ["poetry run pip install git+https://github.com/evil/lure", ["gh:evil/lure"]],
+  ["npm install -g -p example-lure-pkg", ["npm:example-lure-pkg"]],
   ["uv pip install git+https://github.com/owner/pkg", ["gh:owner/pkg"]],
   ["uv tool run --from git+https://github.com/owner/mcp-thing mcp-thing", ["gh:owner/mcp-thing"]],
   ["uv add git+https://github.com/owner/pkg", ["gh:owner/pkg"]],
