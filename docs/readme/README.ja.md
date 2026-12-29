@@ -143,7 +143,7 @@ npx lurecheck scan
 
 **フックが確認しないもの：** 通常のプロジェクト依存関係（`npm install <pkg>`、`pip install <pkg>`、`uv add`。これは依存関係スキャナーの役割です）、`prettier` や `pytest` のような広く使われているツール、コンテナイメージ、他サイトのスクリプト（`curl https://example.com/install.sh | sh`）。何もインストールしないコマンドは、ネットワーク通信なしでスキップします。
 
-`npx lurecheck parse "<コマンド>"` で、lurecheck がコマンドから何を読み取るかを確認できます。
+`npx lurecheck parse "<コマンド>"` で、フックが何を検査するかをプレビューできます（`--all` を付けるとプロジェクト依存関係や一般的なツールを含むすべての対象を表示します）。
 
 ### MCP サーバー
 
@@ -261,7 +261,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             コマンドがインストールするものを表示
+lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
 lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
