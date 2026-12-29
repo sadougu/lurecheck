@@ -1072,6 +1072,9 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1107,10 +1110,10 @@ function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, 
   return explicit;
 }
 
-/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
-function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate packages with their position, plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; index: number }[]; explicit: string[] } {
   const explicit: string[] = [];
-  const candidates: { pkg: string; rest: string[] }[] = [];
+  const candidates: { pkg: string; index: number }[] = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -1130,12 +1133,12 @@ function runnerPackage(args: string[]): { candidates: { pkg: string; rest: strin
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
       prevUnknownFlag = false;
@@ -1546,46 +1549,72 @@ function analyzeSegment(
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb)) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === "<<<") {
-        if (args[i + 1]) {
-          if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          if (nextDepth < 3) {
-            const script = isPs ? args.slice(next).join(" ") : args[next]!;
-            analyzeScript(script, out, opts, state, nextDepth + 1);
-          } else {
-            state.depthExceeded = true;
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
           }
+          return;
         }
-        // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
-        // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        // At the depth limit that check is the only one left for PowerShell.
-        if (psValueFlag || (isPs && nextDepth >= 3)) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
+          // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
+          // At the depth limit that check is the only one left for PowerShell.
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex]!, out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
@@ -1713,9 +1742,15 @@ function analyzeSegment(
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    // Reading a tool's arguments once is enough, and keeps a command padded with thousands of flags from holding the hook
+    // until it times out: the first occurrence already sees everything after the later ones.
+    const tools = new Set<string>();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;

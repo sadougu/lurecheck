@@ -121,6 +121,20 @@ function combinedSignal(timeoutMs, signal) {
   }
   return ac.signal;
 }
+function decodeChunks(chunks, total) {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+function isJsonWhitespace(ch) {
+  return ch === " " || ch === "	" || ch === "\n" || ch === "\r";
+}
 async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false) {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {
@@ -160,15 +174,145 @@ async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = 
     reader.releaseLock();
   }
   if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
-  if (chunks.length === 0) return "";
-  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  return decodeChunks(chunks, total);
+}
+async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = true) {
+  if (maxBytes <= 0 || !res.body) {
+    return readResponseBody(res, maxBytes, whole);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const chunks = [];
+  const decoded = [];
+  let total = 0;
+  let truncated = false;
+  let extracted = null;
+  let phase = "open-root";
+  let keyPos = 0;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      let slice = value;
+      const exceeded = total + value.byteLength > maxBytes;
+      if (exceeded) {
+        const remaining = maxBytes - total;
+        slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0);
+      }
+      if (slice.byteLength > 0) {
+        chunks.push(slice);
+        total += slice.byteLength;
+        if (phase !== "mismatch") {
+          const text = decoder.decode(slice, { stream: true });
+          let closeIdx = -1;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (phase === "in-object") {
+              if (inString) {
+                if (escaped) {
+                  escaped = false;
+                } else if (ch === "\\") {
+                  escaped = true;
+                } else if (ch === '"') {
+                  inString = false;
+                }
+                continue;
+              }
+              if (ch === '"') {
+                inString = true;
+              } else if (ch === "{") {
+                depth++;
+              } else if (ch === "}") {
+                depth--;
+                if (depth === 0) {
+                  closeIdx = i;
+                  break;
+                }
+              }
+              continue;
+            }
+            if (phase === "key") {
+              if (keyPos < key.length) {
+                if (ch === key[keyPos]) {
+                  keyPos++;
+                } else {
+                  phase = "mismatch";
+                  break;
+                }
+              } else if (ch === '"') {
+                phase = "colon";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+              continue;
+            }
+            if (isJsonWhitespace(ch)) continue;
+            if (phase === "open-root") {
+              if (ch === "{") {
+                phase = "open-key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-key") {
+              if (ch === '"') {
+                keyPos = 0;
+                phase = "key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "colon") {
+              if (ch === ":") {
+                phase = "open-value";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-value") {
+              if (ch === "{") {
+                depth = 1;
+                inString = false;
+                escaped = false;
+                phase = "in-object";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            }
+          }
+          if (closeIdx !== -1) {
+            decoded.push(text.slice(0, closeIdx + 1));
+            extracted = `${decoded.join("")}}`;
+            break;
+          }
+          if (phase === "mismatch") {
+            decoded.length = 0;
+          } else {
+            decoded.push(text);
+          }
+        }
+      }
+      if (exceeded) {
+        truncated = true;
+        break;
+      }
+    }
+  } finally {
+    if (extracted !== null || truncated) {
+      await reader.cancel().catch(() => {
+      });
+    }
+    reader.releaseLock();
+  }
+  if (extracted !== null) return extracted;
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  return decodeChunks(chunks, total);
 }
 var fetchTransport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
@@ -177,7 +321,7 @@ var fetchTransport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
+  const body = opts?.jsonPrefixKey && res.status === 200 ? await readJsonObjectPrefix(res, opts.jsonPrefixKey, opts.maxBodyBytes, opts.maxBodyBytes === void 0) : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
   return { status: res.status, headers: out, body };
 };
 function defaultCacheDir(env = process.env) {
@@ -400,12 +544,11 @@ var Http = class {
   async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
-      res = await this.transport(
-        url,
-        reqHeaders,
-        signal,
-        opts?.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : void 0
-      );
+      const transportOpts = opts?.maxBodyBytes !== void 0 || opts?.jsonPrefixKey !== void 0 ? {
+        ...opts.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : {},
+        ...opts.jsonPrefixKey !== void 0 ? { jsonPrefixKey: opts.jsonPrefixKey } : {}
+      } : void 0;
+      res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -423,6 +566,9 @@ var Http = class {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
+    if (res.status === 200 && opts?.transformBody) {
+      res = { ...res, body: opts.transformBody(res.body, res) };
+    }
     const fetchedAt = Date.now();
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) {
@@ -434,6 +580,14 @@ var Http = class {
       await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
+  }
+  /** Returns the on-disk `fetchedAt` timestamp for a 200 cache entry without touching memory cache or network. */
+  async diskCacheFetchedAt(url, headers = {}) {
+    if (!this.cacheDir) return null;
+    const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const entry = await this.readCache(cacheKeyFor(url, accept, authed));
+    return entry && entry.status === 200 ? entry.fetchedAt : null;
   }
   async readCache(cacheKey) {
     if (!this.cacheDir) return null;
@@ -569,6 +723,7 @@ var COLLECTOR_LABELS = {
   npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
   npmLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
   pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684 Python \u5305\u63CF\u8FF0\u6587\u4EF6" },
   ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
   repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
   timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
@@ -628,10 +783,18 @@ function formatPatternList(ids, labels, lang) {
   const sep = lang === "zh" ? "\u3001" : ", ";
   return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
 }
-function localizedInvalidTargetError(raw) {
+var TARGET_EXAMPLES_EN = "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
+var TARGET_EXAMPLES_ZH = "\u652F\u6301\u683C\u5F0F\u5982 owner/repo\u3001https://github.com/owner/repo\u3001gh:owner/repo\u3001npm:<\u5305\u540D> \u6216 pypi:<\u5305\u540D>\u3002\u8FD0\u884C `lurecheck --help` \u67E5\u770B\u5168\u90E8\u683C\u5F0F\u3002";
+function localizedInvalidTargetError(raw, diagnostic) {
+  if (diagnostic?.reason === "reserved-github-path" && diagnostic.reservedOwner) {
+    return {
+      en: `"${diagnostic.reservedOwner}" is a GitHub page, not a repository: ${raw}. ${TARGET_EXAMPLES_EN}`,
+      zh: `"${diagnostic.reservedOwner}" \u662F GitHub \u9875\u9762\u8DEF\u5F84\u800C\u975E\u4ED3\u5E93\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
+    };
+  }
   return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}. ${TARGET_EXAMPLES_EN}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
   };
 }
 function localizedLookupError(ecosystem, name, reason, status) {
@@ -661,12 +824,6 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedPackageWithoutRepo(ecosystem) {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
 function localizedNpmWithoutRepo(opts) {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
@@ -685,8 +842,90 @@ function localizedNpmWithoutRepo(opts) {
     zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
+function localizedPypiWithoutRepo(opts) {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "\u672A\u77E5";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 PyPI \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 PyPI \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
 function localizeCheckError(r, lang) {
   return r.errorLocalized?.[lang] ?? r.error;
+}
+var SCAN_SCOPE_LABELS = {
+  all: { en: "all", zh: "\u5168\u90E8" },
+  user: { en: "user", zh: "\u7528\u6237\u7EA7" },
+  project: { en: "project", zh: "\u9879\u76EE\u7EA7" },
+  explicit: { en: "explicit paths", zh: "\u6307\u5B9A\u8DEF\u5F84" }
+};
+function formatScanScope(scope, lang) {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+function localizedConfigSyntaxError(line) {
+  return line === null ? { en: "syntax error", zh: "\u8BED\u6CD5\u9519\u8BEF" } : { en: `syntax error at line ${line}`, zh: `\u7B2C ${line} \u884C\u8BED\u6CD5\u9519\u8BEF` };
+}
+function localizedScanPathNotFound(rawPath) {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE\uFF1A${rawPath}`
+  };
+}
+function localizedScanUnsupportedPathType(rawPath) {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `\u4E0D\u652F\u6301\u7684\u8DEF\u5F84\u7C7B\u578B\uFF08\u65E2\u4E0D\u662F\u6587\u4EF6\u4E5F\u4E0D\u662F\u76EE\u5F55\uFF09\uFF1A${rawPath}`
+  };
+}
+function localizedConfigTopLevelObjectError() {
+  return {
+    en: "expected an object at the top level",
+    zh: "\u914D\u7F6E\u6587\u4EF6\u9876\u5C42\u5E94\u4E3A\u5BF9\u8C61"
+  };
+}
+function localizedUnexpectedContentError() {
+  return {
+    en: "unexpected content",
+    zh: "\u5185\u5BB9\u683C\u5F0F\u5F02\u5E38"
+  };
+}
+function localizedScanCwdEmpty() {
+  return { en: "Project directory (cwd) must not be empty.", zh: "\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
+}
+function localizedScanCwdNotFound(rawCwd) {
+  return {
+    en: `Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`,
+    zh: `\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE\uFF1A${rawCwd}`
+  };
+}
+function localizedScanCwdNotDirectory(rawCwd) {
+  return {
+    en: `Project directory (cwd) is not a directory: ${rawCwd}`,
+    zh: `\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u662F\u76EE\u5F55\uFF1A${rawCwd}`
+  };
+}
+function localizeUnreadableError(u, lang) {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+function formatUpdateIocSummary(size, loaded, stale, lang) {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources2 = [...loaded, ...stale.map((id) => `${id}\uFF08\u5DF2\u8FC7\u671F\uFF09`)];
+    return `IOC \u6761\u76EE\uFF1A${count} \u6761\uFF08\u6765\u6E90\uFF1A${sources2.join("\u3001") || "\u65E0"}\uFF09`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+function hookExpectedJsonObjectError(lang) {
+  return lang === "zh" ? "\u6807\u51C6\u8F93\u5165\u5E94\u4E3A JSON \u5BF9\u8C61" : "expected a JSON object on stdin";
 }
 function cliHelpText(version, lang) {
   if (lang === "zh") {
@@ -694,7 +933,10 @@ function cliHelpText(version, lang) {
 
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
+      npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
+      \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse [--hook|--all] "<shell \u547D\u4EE4>"
@@ -702,7 +944,9 @@ function cliHelpText(version, lang) {
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
-  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck update-ioc [--lang en|zh]   \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck -v, --version               \u663E\u793A CLI \u7248\u672C\u53F7
+  lurecheck -h, --help                  \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -711,7 +955,10 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+      shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
+      npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
+      (use \`lurecheck check <package>\` for bare npm package names)
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
@@ -719,7 +966,9 @@ Usage
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
+  lurecheck -v, --version               print the CLI version
+  lurecheck -h, --help                  show this help message
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -773,6 +1022,22 @@ function cliUnknownOptionsError(command, unknown, lang) {
 }
 function cliMissingTargetError(lang) {
   return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliMissingParseCommandError(lang) {
+  return lang === "zh" ? 'lurecheck parse: \u8BF7\u63D0\u4F9B\u8981\u89E3\u6790\u7684 shell \u547D\u4EE4\uFF0C\u4F8B\u5982 lurecheck parse "npx -y some-mcp-server"' : 'lurecheck parse: provide a shell command to inspect, e.g. lurecheck parse "npx -y some-mcp-server"';
+}
+function cliUnknownCommandError(cmd, suggestion, lang) {
+  const safeCmd = sanitizeInlineText(cmd, 80);
+  if (lang === "zh") {
+    const headline2 = suggestion ? `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002\u4F60\u662F\u4E0D\u662F\u60F3\u8FD0\u884C \`lurecheck ${suggestion}\`\uFF1F` : `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002`;
+    return `${headline2}
+\u5982\u679C\u8981\u68C0\u67E5\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\uFF0C\u8BF7\u8FD0\u884C \`lurecheck check <package>\`\u3002
+\u8FD0\u884C \`lurecheck --help\` \u67E5\u770B\u7528\u6CD5\u3002`;
+  }
+  const headline = suggestion ? `lurecheck: unknown command "${safeCmd}". Did you mean \`lurecheck ${suggestion}\`?` : `lurecheck: unknown command "${safeCmd}".`;
+  return `${headline}
+To check a bare npm package name, run \`lurecheck check <package>\`.
+Run \`lurecheck --help\` for usage.`;
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
@@ -924,7 +1189,44 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+function reservedOwnerFromUrl(url, hosts) {
+  if (!hosts.has(normalizeHost(url.hostname))) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 1) return null;
+  let owner;
+  try {
+    owner = decodeURIComponent(segments[0]);
+  } catch {
+    return null;
+  }
+  const lower = owner.toLowerCase();
+  return RESERVED_OWNERS.has(lower) ? lower : null;
+}
+function reservedGithubOwnerFromString(s) {
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const url = parseUrl(m[0]);
+    if (!url) continue;
+    const direct = reservedOwnerFromUrl(url, GITHUB_ALL_HOSTS);
+    if (direct) return direct;
+    if (GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) continue;
+    const proxied = url.pathname.match(PROXIED_URL);
+    const inner = proxied ? parseUrl(proxied[0]) : null;
+    const proxiedOwner = inner ? reservedOwnerFromUrl(inner, GITHUB_ALL_HOSTS) : null;
+    if (proxiedOwner) return proxiedOwner;
+  }
+  const rest = s.replace(EMBEDDED_URL, " ");
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = rest.match(re);
+    if (m?.[1] && RESERVED_OWNERS.has(m[1].toLowerCase())) {
+      return m[1].toLowerCase();
+    }
+  }
+  return null;
+}
+var SHORT_REF = new RegExp(
+  `^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:/(?:(?:tree/[^?#\\s]+|blob/[^/?#\\s]+/[^?#\\s]+)?))?(?:#.*)?$`,
+  "i"
+);
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -937,30 +1239,52 @@ function githubShortRefFromString(s) {
   const m = s.trim().match(SHORT_REF);
   return m ? refFromMatch(m[1], m[2]) : null;
 }
-function parseTarget(input) {
+function parseTargetDiagnostic(input, opts) {
   const raw = input.trim();
-  if (!raw) return null;
+  if (!raw) return { ok: false, reason: "empty", raw };
   const npmUrl = raw.match(NPM_URL);
-  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  if (npmUrl?.[1]) return { ok: true, target: { kind: "npm", name: npmUrl[1].toLowerCase(), raw } };
   const pypiUrl = raw.match(PYPI_URL);
-  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
+  if (pypiUrl?.[1]) return { ok: true, target: { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw } };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
-    return ref ? { kind: "github", ref, raw } : null;
+    if (ref) return { ok: true, target: { kind: "github", ref, raw } };
+    const reservedOwner = reservedGithubOwnerFromString(raw);
+    if (reservedOwner) return { ok: false, reason: "reserved-github-path", raw, reservedOwner };
+    return { ok: false, reason: "invalid-syntax", raw };
   }
   if (/^pypi:/i.test(raw)) {
     const m = raw.match(PYPI_PREFIX_NAME);
-    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "pypi", name: normalizePypiName(m[1]), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  if (raw.startsWith("npm:") || raw.startsWith("@")) {
+  if (/^npm:/i.test(raw) || raw.startsWith("@")) {
     const m = raw.match(NPM_NAME);
-    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "npm", name: m[1].toLowerCase(), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  const short2 = githubShortRefFromString(raw);
-  if (short2) return { kind: "github", ref: short2, raw };
-  const npm = raw.match(NPM_NAME);
-  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
-  return null;
+  const shortMatch = raw.match(SHORT_REF);
+  if (shortMatch) {
+    const owner = shortMatch[1];
+    const repo = shortMatch[2];
+    if (RESERVED_OWNERS.has(owner.toLowerCase())) {
+      return { ok: false, reason: "reserved-github-path", raw, reservedOwner: owner.toLowerCase() };
+    }
+    const short2 = refFromMatch(owner, repo);
+    if (short2) return { ok: true, target: { kind: "github", ref: short2, raw } };
+    return { ok: false, reason: "invalid-syntax", raw };
+  }
+  if (opts?.allowBareNpm !== false) {
+    const npm = raw.match(NPM_NAME);
+    if (npm?.[1]) return { ok: true, target: { kind: "npm", name: npm[1].toLowerCase(), raw } };
+  }
+  return { ok: false, reason: "invalid-syntax", raw };
+}
+function isTopLevelTargetShortcut(input) {
+  const res = parseTargetDiagnostic(input, { allowBareNpm: false });
+  return res.ok || res.reason === "reserved-github-path";
+}
+function parseTarget(input) {
+  const res = parseTargetDiagnostic(input);
+  return res.ok ? res.target : null;
 }
 function formatTargetLabel(t) {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
@@ -1865,6 +2189,9 @@ function extractPipx(subcmd, args, out, opts) {
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1919,12 +2246,12 @@ function runnerPackage(args) {
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1], rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1], index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       prevUnknownFlag = false;
     }
@@ -2275,43 +2602,69 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     return;
   }
   if (SHELLS.has(verb)) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (a === "<<<") {
-        if (args[i + 1]) {
-          if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          if (nextDepth < 3) {
-            const script = isPs ? args.slice(next).join(" ") : args[next];
-            analyzeScript(script, out, opts, state, nextDepth + 1);
-          } else {
-            state.depthExceeded = true;
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
           }
+          return;
         }
-        if (psValueFlag || isPs && nextDepth >= 3) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex], out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
@@ -2416,9 +2769,13 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    const tools = /* @__PURE__ */ new Set();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
@@ -2545,6 +2902,8 @@ var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
+var DEFAULT_TOKEN_RETRY_MS = 60 * 1e3;
+var DEFAULT_RATE_LIMIT_FALLBACK_MS = 60 * 1e3;
 var SEARCH_RESET_MAX_WAIT_MS = 7e4;
 var SEARCH_RESET_BUFFER_MS = 1500;
 function discoverEnvToken(env = process.env) {
@@ -2567,16 +2926,19 @@ function discoverToken(env = process.env) {
     return null;
   }
 }
-function discoverTokenAsync(env = process.env) {
+function startTokenDiscovery(env = process.env) {
   const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
-  return new Promise((resolve) => {
+  if (token || skipGh) return { promise: Promise.resolve(token), child: null };
+  let child = null;
+  let settled = false;
+  const promise = new Promise((resolve) => {
     try {
-      execFile(
+      child = execFile(
         "gh",
         ["auth", "token"],
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
+          settled = true;
           if (err) {
             resolve(null);
             return;
@@ -2586,9 +2948,11 @@ function discoverTokenAsync(env = process.env) {
         }
       );
     } catch {
+      settled = true;
       resolve(null);
     }
   });
+  return { promise, child: settled ? null : child };
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -2626,6 +2990,7 @@ var GitHubClient = class _GitHubClient {
     } else {
       let token = null;
       let tokenResolved = false;
+      let canProbeGh = false;
       if (opts.token !== void 0) {
         token = opts.token;
         tokenResolved = true;
@@ -2633,6 +2998,7 @@ var GitHubClient = class _GitHubClient {
         const env = discoverEnvToken();
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
+        canProbeGh = !tokenResolved;
       }
       this.state = {
         limited: /* @__PURE__ */ new Set(),
@@ -2641,7 +3007,13 @@ var GitHubClient = class _GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
-        tokenInvalid: false
+        tokenProcess: null,
+        tokenInvalid: false,
+        invalidToken: null,
+        tokenCheckedAt: 0,
+        canProbeGh,
+        tokenRetryMs: opts.tokenRetryMs ?? DEFAULT_TOKEN_RETRY_MS,
+        rateLimitFallbackMs: opts.rateLimitFallbackMs ?? DEFAULT_RATE_LIMIT_FALLBACK_MS
       };
     }
     this.signal = shared?.signal;
@@ -2685,27 +3057,64 @@ var GitHubClient = class _GitHubClient {
   get hasActiveToken() {
     return !this.state.tokenInvalid && this.state.token !== null;
   }
-  /** Forgets known limits after a reset (batch runs). */
+  /** Forgets known limits after a reset (batch runs or fresh auth). */
   resetLimits() {
     this.state.limited.clear();
-    delete this.state.remainingBy.core;
-    delete this.state.remainingBy.search;
+    this.state.remainingBy = {};
+    this.state.resetBy = {};
   }
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
   }
-  async activeToken() {
-    if (this.state.tokenInvalid) return null;
-    if (this.state.tokenResolved) return this.state.token;
-    if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
-        this.state.token = tok;
-        this.state.tokenResolved = true;
-        this.state.tokenPromise = null;
-        return tok;
-      });
+  /** Starts async gh CLI token discovery in the background so it can overlap with registry lookups. */
+  prefetchToken() {
+    void this.activeToken();
+  }
+  /** Cancels any in-flight gh token discovery subprocess so a one-shot process can exit. */
+  dispose() {
+    const child = this.state.tokenProcess;
+    this.state.tokenProcess = null;
+    try {
+      child?.kill?.();
+    } catch {
     }
+  }
+  async activeToken() {
+    if (this.http.fixtureDir !== null) return null;
+    if (this.state.tokenPromise) {
+      await this.state.tokenPromise;
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    if (this.state.tokenResolved && !this.state.tokenInvalid && this.state.token !== null) {
+      return this.state.token;
+    }
+    if (!this.state.canProbeGh) {
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    const needsInitialProbe = !this.state.tokenResolved;
+    const cooldownElapsed = Date.now() - this.state.tokenCheckedAt >= this.state.tokenRetryMs;
+    if (!needsInitialProbe && !cooldownElapsed) {
+      return null;
+    }
+    const { promise, child } = startTokenDiscovery();
+    this.state.tokenProcess = child;
+    this.state.tokenPromise = promise.then((tok) => {
+      this.state.tokenResolved = true;
+      this.state.tokenCheckedAt = Date.now();
+      if (tok && tok !== this.state.invalidToken) {
+        const changed = this.state.token !== tok || this.state.tokenInvalid;
+        this.state.token = tok;
+        this.state.tokenInvalid = false;
+        this.state.invalidToken = null;
+        if (changed) this.resetLimits();
+      } else if (!this.state.tokenInvalid) {
+        this.state.token = null;
+      }
+      this.state.tokenPromise = null;
+      this.state.tokenProcess = null;
+      return this.state.tokenInvalid ? null : this.state.token;
+    });
     await this.state.tokenPromise;
     return this.state.tokenInvalid ? null : this.state.token;
   }
@@ -2722,19 +3131,30 @@ var GitHubClient = class _GitHubClient {
     const rem = response.headers["x-ratelimit-remaining"];
     if (rem !== void 0) this.state.remainingBy[resource] = Number(rem);
     const reset = response.headers["x-ratelimit-reset"];
-    if (reset !== void 0) this.state.resetBy[resource] = Number(reset);
+    let hasResetHeader = false;
+    if (reset !== void 0) {
+      const parsed = Number(reset);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.state.resetBy[resource] = parsed;
+        hasResetHeader = true;
+      }
+    }
     const retryAfter = response.headers["retry-after"];
     if (retryAfter !== void 0) {
       const secs = Number(retryAfter);
       if (Number.isFinite(secs) && secs > 0) {
         const until = Math.ceil(Date.now() / 1e3) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
+        if (!hasResetHeader || !this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
           this.state.resetBy[resource] = until;
         }
+        hasResetHeader = true;
       }
     }
     if (isRateLimitResponse(response)) {
       this.state.limited.add(resource);
+      if (!hasResetHeader) {
+        this.state.resetBy[resource] = Math.max(1, Math.ceil((Date.now() + this.state.rateLimitFallbackMs) / 1e3));
+      }
     }
     return resource;
   }
@@ -2759,9 +3179,12 @@ var GitHubClient = class _GitHubClient {
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
+    return this.getRequest(path, accept, allowRetry, maxBodyBytes, true);
+  }
+  async getRequest(path, accept, allowRetry, maxBodyBytes, useAuth) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = await this.activeToken();
+    const token = useAuth ? await this.activeToken() : null;
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
@@ -2794,8 +3217,12 @@ var GitHubClient = class _GitHubClient {
     }
     if (response.status === 401) {
       if (token && allowRetry) {
-        this.state.tokenInvalid = true;
-        return this.get(path, accept, false, maxBodyBytes);
+        if (this.state.token === token) {
+          this.state.tokenInvalid = true;
+          this.state.invalidToken = token;
+          this.state.tokenCheckedAt = Date.now();
+        }
+        return this.getRequest(path, accept, false, maxBodyBytes, false);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
@@ -2959,6 +3386,20 @@ var IocStore = class _IocStore {
     store.addLines(list.join("\n"), sourceId);
     store.loaded.push(sourceId);
     return store;
+  }
+  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
+  static async hasFreshDiskCache(http, sourceIds, sources = IOC_SOURCES) {
+    if (!http.cacheDir || sourceIds.length === 0) return false;
+    const targets = sources.filter((s) => sourceIds.includes(s.id));
+    if (targets.length === 0) return false;
+    const now = Date.now();
+    const checks = await Promise.all(
+      targets.map(async (src) => {
+        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
+        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
+      })
+    );
+    return checks.some(Boolean);
   }
   /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
@@ -3508,43 +3949,101 @@ var PYPI_URL_PRIORITY = [
   "issues",
   "tracker"
 ];
+var PYPI_EXTERNAL_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "sourcehut",
+  "codeberg",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+var KNOWN_GIT_HOSTS = /* @__PURE__ */ new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
+var EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+function isKnownExternalRepo(parsed) {
+  return Boolean(
+    parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url))
+  );
+}
 function extractPypiRepo(info) {
-  if (!info) return null;
+  if (!info) return { repository: null };
   const urls = info.project_urls;
+  const entries = [];
   if (urls && typeof urls === "object") {
-    const entries = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+  }
+  for (const key of PYPI_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.github) return { repository: parsed.github };
+      }
+    }
+  }
+  for (const [, v] of entries) {
+    const parsed = parseRepoField(v);
+    if (parsed?.github) return { repository: parsed.github };
+  }
+  const homeParsed = typeof info.home_page === "string" ? parseRepoField(info.home_page) : null;
+  if (homeParsed?.github) return { repository: homeParsed.github };
+  for (const key of PYPI_EXTERNAL_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+  }
+  for (const key of ["homepage", "home"]) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (isKnownExternalRepo(parsed)) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
     }
   }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+  if (isKnownExternalRepo(homeParsed)) {
+    return { repository: null, repositoryUrl: homeParsed.url, repositoryHost: homeParsed.host };
   }
-  return null;
+  return { repository: null };
+}
+function projectPypiBody(body) {
+  const data = JSON.parse(body);
+  const info = data?.info;
+  if (!info || typeof info !== "object") {
+    return "{}";
+  }
+  const projected = {};
+  if ("version" in info) projected.version = info.version;
+  if ("home_page" in info) projected.home_page = info.home_page;
+  if ("project_urls" in info) projected.project_urls = info.project_urls;
+  return JSON.stringify({ info: projected });
 }
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
+    jsonPrefixKey: "info",
+    transformBody: projectPypiBody
+  });
   if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null
   };
 }
@@ -4213,32 +4712,230 @@ var npmRepositoryMismatch = (ctx) => {
   );
 };
 var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
-var pypiRepositoryMismatch = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+var MAX_PYPI_LINK_FILES = 3;
+var PYPI_MANIFEST_PRIORITY = {
+  "pyproject.toml": 0,
+  "setup.cfg": 1,
+  "setup.py": 2
+};
+function readmeOrPathsNamePypi(pypi, meta, readme, tree) {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
   const isPackageDir = (dir) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
   const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
-  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
-    if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    if (PYPI_PROJECT_FILES.has(file)) {
+      return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    }
     if (file !== "__init__.py") return false;
     if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+function pypiLinkFiles(data) {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || !meta || readme === void 0 || !tree) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir) => {
+    const words2 = new Set(wordsOf(dir));
+    const shared = [...words2].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== void 0 && words2.has(lastWord) ? 1 : 0);
+  };
+  const rootFiles = [];
+  const byDir = /* @__PURE__ */ new Map();
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1).toLowerCase();
+    const priority = PYPI_MANIFEST_PRIORITY[file];
+    if (priority === void 0) continue;
+    if (parts.length === 1) {
+      rootFiles.push({ path, priority });
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    const existing = byDir.get(dir);
+    if (!existing || priority < existing.priority) {
+      byDir.set(dir, { path, score, priority });
+    }
+  }
+  rootFiles.sort((a, b) => a.priority - b.priority);
+  const [primaryRoot, ...extraRoots] = rootFiles.map((f) => f.path);
+  const nested = [...byDir.values()].sort(
+    (a, b) => b.score - a.score || a.priority - b.priority || a.path.length - b.path.length
+  );
+  const files = [...primaryRoot ? [primaryRoot] : [], ...nested.map((f) => f.path), ...extraRoots];
+  return files.slice(0, MAX_PYPI_LINK_FILES);
+}
+var MAX_SETUP_CALLS = 20;
+var PYPROJECT_NAME_SECTIONS = /* @__PURE__ */ new Set(["project", "tool.poetry", "tool.flit.metadata"]);
+function parsePyprojectNames(text) {
+  const names = [];
+  let section = "";
+  let inMultilineString = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (inMultilineString) {
+      if (line.includes(inMultilineString)) inMultilineString = null;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const triple = line.match(/("""|''')/);
+    if (triple?.[1]) {
+      const delim = triple[1];
+      const first = line.indexOf(delim);
+      const second = line.indexOf(delim, first + 3);
+      if (second === -1) inMultilineString = delim;
+      continue;
+    }
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
+      continue;
+    }
+    if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
+    const keyPattern = section === "tool.flit.metadata" ? /^(?:dist-name|module)\s*=\s*(.+)$/ : /^name\s*=\s*(.+)$/;
+    const kv = line.match(keyPattern);
+    if (!kv?.[1]) continue;
+    const val = kv[1].match(/^"([^"\\]+)"(?:\s*#.*)?$/)?.[1] ?? kv[1].match(/^'([^']+)'(?:\s*#.*)?$/)?.[1];
+    if (val) names.push(val.trim());
+  }
+  return names;
+}
+function parseSetupCfgNames(text) {
+  const names = [];
+  let inMetadata = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (/^\s/.test(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = line.match(/^\[([^\]]+)\](?:\s*[#;].*)?$/);
+    if (header?.[1]) {
+      inMetadata = header[1].trim().toLowerCase() === "metadata";
+      continue;
+    }
+    if (!inMetadata) continue;
+    const kv = line.match(/^name\s*[:=]\s*(.+)$/);
+    if (!kv?.[1]) continue;
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
+    const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
+    if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
+      names.push(unquoted);
+    }
+  }
+  return names;
+}
+function extractSetupCallTopLevel(text, openParenIdx) {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  let out = "";
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = i;
+      i += quoteLen;
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === ch.repeat(3) : text[i] === ch) {
+          i += quoteLen;
+          break;
+        }
+        i++;
+      }
+      if (depth === 1) out += text.slice(start, i);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 1) out += " ";
+      i++;
+      continue;
+    }
+    if (depth === 1) out += ch;
+    i++;
+  }
+  return out;
+}
+function parseSetupPyNames(text) {
+  const names = [];
+  const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
+  for (const match of text.matchAll(callRe)) {
+    if (++calls > MAX_SETUP_CALLS) break;
+    const idx = match.index ?? 0;
+    const lineStart = text.lastIndexOf("\n", idx) + 1;
+    if (text.slice(lineStart, idx).includes("#")) continue;
+    const openParenIdx = idx + match[0].length - 1;
+    const topLevel = extractSetupCallTopLevel(text, openParenIdx);
+    const nameMatch = topLevel.match(
+      /(?:^|[,;\s])name\s*=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:,|$)))/
+    );
+    if (!nameMatch) continue;
+    const literal = nameMatch[1] ?? nameMatch[2];
+    if (literal) {
+      names.push(literal.trim());
+      continue;
+    }
+    const ident = nameMatch[3];
+    if (ident) {
+      const assignRe = new RegExp(`^${escapeRegExp(ident)}\\s*=\\s*(?:"([^"\\\\]+)"|'([^'\\\\]+)')`, "m");
+      const assigned = text.match(assignRe);
+      const val = assigned?.[1] ?? assigned?.[2];
+      if (val) names.push(val.trim());
+    }
+  }
+  return names;
+}
+function fileVouchesForPypi(pypi, file) {
+  const pkgNorm = normalizePypiName(pypi.name);
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  let declared;
+  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
+  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
+  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
+  else return false;
+  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+}
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
@@ -4706,6 +5403,7 @@ async function collectRepo(ref, deps) {
   const data = {
     ref,
     ...deps.npm ? { npm: deps.npm } : {},
+    ...deps.pypi ? { pypi: deps.pypi } : {},
     missing: [],
     rateLimited: false,
     notFound: false
@@ -4795,15 +5493,46 @@ async function collectRepo(ref, deps) {
       note(name, err);
     }
   };
+  const readmeTask = runTask("readme", async () => {
+    const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+    data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+  });
+  const treeTask = runTask("tree", async () => {
+    const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+    const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
+    data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+  });
   const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+  const readLinkFiles = async (name, pick, assign) => {
+    await Promise.all([readmeTask, treeTask]);
+    const paths = pick(data);
+    if (paths.length === 0) return;
+    if (gh.signal?.aborted) {
+      note(name, gh.signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    await runTask(name, async () => {
+      const reads = await Promise.allSettled(
+        paths.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        })
+      );
+      assign(
+        reads.flatMap(
+          (read, i) => read.status === "fulfilled" && read.value ? [{ path: paths[i], text: read.value }] : []
+        )
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push(name);
+    });
+  };
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
     }),
-    runTask("readme", async () => {
-      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
-      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
-    }),
+    readmeTask,
     (() => {
       const commitsTask = runTask("commits", async () => {
         const list = await gh.json(`${base}/commits?per_page=${commitsPerPage}`);
@@ -4820,11 +5549,17 @@ async function collectRepo(ref, deps) {
         });
       });
     })(),
-    runTask("tree", async () => {
-      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
-      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    }),
+    treeTask,
+    ...deps.npm && !deps.npm.hasProvenance ? [
+      readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
+        data.npmLinkFiles = files;
+      })
+    ] : [],
+    ...deps.pypi ? [
+      readLinkFiles("pypiLinkFiles", pypiLinkFiles, (files) => {
+        data.pypiLinkFiles = files;
+      })
+    ] : [],
     runTask("releases", async () => {
       const list = await gh.json(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
@@ -4849,23 +5584,6 @@ async function collectRepo(ref, deps) {
     ] : []
   ];
   await Promise.all(parallelTasks);
-  const linkFiles = npmLinkFiles(data);
-  if (linkFiles.length > 0) {
-    await runTask("npmLinkFiles", async () => {
-      const reads = await Promise.allSettled(
-        linkFiles.map(async (path) => {
-          const encoded = path.split("/").map(encodeURIComponent).join("/");
-          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-        })
-      );
-      data.npmLinkFiles = reads.flatMap(
-        (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
-      );
-      const failed = reads.find((read) => read.status === "rejected");
-      if (failed) throw failed.reason;
-      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
-    });
-  }
   return finalize();
 }
 
@@ -4933,8 +5651,7 @@ async function resolveRegistryTarget(opts) {
     };
   }
   if (!info.repository) {
-    const details = withoutRepo?.(info);
-    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
     return {
       ok: false,
       result: {
@@ -4943,7 +5660,7 @@ async function resolveRegistryTarget(opts) {
         ...packageMeta,
         verdict: "incomplete",
         ...staleIso ? { stale: true } : {},
-        ...details?.extra,
+        ...extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -4981,6 +5698,8 @@ var Checker = class {
   iocPromise;
   iocLoadedAt = 0;
   iocNeedsRetry = false;
+  iocRetrySources = [];
+  iocDiskCheckPromise = null;
   fixedIoc;
   iocDisabled;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -4993,35 +5712,62 @@ var Checker = class {
     this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
+  startIocLoad() {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+      this.iocNeedsRetry = store.needsRetry;
+      if (this.iocNeedsRetry) {
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = [...store.failed, ...store.stale];
+      }
+      return store;
+    }).catch(() => {
+      this.iocNeedsRetry = true;
+      this.iocLoadedAt = Date.now();
+      this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+      return null;
+    });
+    this.iocPromise = p;
+    return p;
+  }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
-        this.iocNeedsRetry = store.needsRetry;
-        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-        return store;
-      }).catch(() => {
-        this.iocNeedsRetry = true;
-        this.iocLoadedAt = Date.now();
-        return null;
-      });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds).then((refreshed) => {
+          if (refreshed && this.iocPromise === currentPromise) {
+            return this.startIocLoad();
+          }
+          return this.iocPromise;
+        }).finally(() => {
+          this.iocDiskCheckPromise = null;
+        });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose() {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
   async check(input, opts = {}) {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : { ok: true, target: input };
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -5033,8 +5779,8 @@ var Checker = class {
       apiCalls: 0,
       checkedAt
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -5044,6 +5790,7 @@ var Checker = class {
         errorLocalized: errLoc
       };
     }
+    const target = parsed.target;
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
@@ -5051,6 +5798,7 @@ var Checker = class {
     let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupNpm,
         ecosystem: "npm",
@@ -5079,6 +5827,7 @@ var Checker = class {
       ref = resolved.ref;
       registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupPypi,
         ecosystem: "PyPI",
@@ -5087,7 +5836,15 @@ var Checker = class {
         http: gh.http,
         name: target.name,
         base,
-        signal: opts.signal
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...info.repositoryHost ? { repositoryHost: info.repositoryHost } : {},
+            ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},
+            latestVersion: info.latest
+          }
+        })
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -5102,9 +5859,9 @@ var Checker = class {
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
-      npm: npmInfo
+      npm: npmInfo,
+      pypi: pypiInfo
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
@@ -5142,20 +5899,36 @@ export {
   __toESM,
   defaultCacheDir,
   Http,
+  levenshtein,
   mapLimited,
   sanitizeInlineText,
   parseLang,
   formatCollectorName,
   localizeCheckError,
+  formatScanScope,
+  localizedConfigSyntaxError,
+  localizedScanPathNotFound,
+  localizedScanUnsupportedPathType,
+  localizedConfigTopLevelObjectError,
+  localizedUnexpectedContentError,
+  localizedScanCwdEmpty,
+  localizedScanCwdNotFound,
+  localizedScanCwdNotDirectory,
+  localizeUnreadableError,
+  formatUpdateIocSummary,
+  hookExpectedJsonObjectError,
   cliHelpText,
   hookHelpText,
   cliInvalidAgentError,
   cliUnknownOptionsError,
   cliMissingTargetError,
+  cliMissingParseCommandError,
+  cliUnknownCommandError,
   cliInvalidScopeError,
   cliLangError,
   githubWebUrlRef,
   githubRefFromString,
+  isTopLevelTargetShortcut,
   parseTarget,
   formatTargetLabel,
   refKey,
