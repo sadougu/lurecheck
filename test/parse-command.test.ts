@@ -180,6 +180,30 @@ const CASES: [string, string[]][] = [
   ["yarn --package=evil-mcp dlx some-bin", ["npm:evil-mcp"]],
   ["yarn -p evil-mcp dlx some-bin", ["npm:evil-mcp"]],
   ["npm -y exec cool-cli", ["npm:cool-cli"]],
+  ["npm exec --package=demo-lure-pkg -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=demo-lure-pkg x -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=pkg-a --package pkg-b exec -- prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["npm --package=pkg-a exec --package=pkg-b -- prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["npm -p exec -- demo-lure-pkg", ["npm:demo-lure-pkg"]],
+  ["npm -p=demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm -pdemo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package=demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm -p demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package=pkg-a --package pkg-b dlx prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["yarn --package=demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["yarn --package demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["yarn -p demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun --package=demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun --package demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun -p demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --prefix /tmp --package demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  [
+    "npm --package=demo-lure-pkg exec -- skills add someone/agent-skills",
+    ["npm:demo-lure-pkg", "gh:someone/agent-skills"],
+  ],
   ["npx skills add someone/agent-skills", ["gh:someone/agent-skills"]],
   ["npx skills add -y someone/agent-skills", ["gh:someone/agent-skills"]],
   ["npx skills add --skill my-skill owner/repo", ["gh:owner/repo"]],
@@ -326,6 +350,20 @@ const CASES: [string, string[]][] = [
     'bash +o errexit -O extglob -c -- "git clone https://github.com/test-lure/blocked-repo"',
     ["gh:test-lure/blocked-repo"],
   ],
+  ["sh -c -e 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -l 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c +e 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -o errexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -co errexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -O extglob 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -cO extglob 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -oerrexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -coerrexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c - 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c -- 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c -- '-e; git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c - '-e; git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -- -c 'git clone https://github.com/test-lure/blocked-repo'", []],
   ['eval "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
   ['eval -- "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
   ['bash <<< "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
@@ -869,6 +907,14 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["pipx install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["pipx install --python 3.12 tool-a tool-b==2", ["pypi:tool-a", "pypi:tool-b"]],
   ["pipx install --preinstall dep-x tool-a", ["pypi:dep-x", "pypi:tool-a"]],
+  ["pipx install --preinstall=demo-lure-pkg -e .", ["pypi:demo-lure-pkg"]],
+  ["pipx install --preinstall=demo-lure-pkg pytest", ["pypi:demo-lure-pkg"]],
+  [
+    "pipx install --preinstall=dep-a==1.0 --preinstall=dep-b[extra] tool-a",
+    ["pypi:dep-a", "pypi:dep-b", "pypi:tool-a"],
+  ],
+  ["pipx install --preinstall= -e .", []],
+  ["pipx install --preinstall= tool-a", ["pypi:tool-a"]],
   ["claude mcp add fetch -- uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["claude mcp add fetch uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ['claude mcp add-json fetch \'{"command":"uvx","args":["mcp-server-fetch"]}\'', ["pypi:mcp-server-fetch"]],
@@ -1015,5 +1061,22 @@ describe("extractTargets (env -S and --split-string)", () => {
     const nested = 'env -S "env -S \\"env -S \'env -S npx\\\\_-y\\\\_example-lure-pkg\'\\""';
     expect(fmt(nested)).toEqual([]);
     expect(extractTargetsDetailed(nested).depthExceeded).toBe(true);
+  });
+});
+
+describe("extractTargets (padded commands)", () => {
+  it("reads commands padded with unknown flags in linear time", () => {
+    for (const pad of ["--x y ", "--x degit ", "--x skills "]) {
+      const start = performance.now();
+      const { targets, uncheckedTargets } = extractTargetsDetailed(`npx ${pad.repeat(100_000)}example-lure-pkg`, {
+        limit: 5,
+      });
+      expect(performance.now() - start, pad).toBeLessThan(3000);
+      expect(
+        [...targets, ...uncheckedTargets].some((t) => t.kind === "npm" && t.name === "example-lure-pkg"),
+        pad,
+      ).toBe(true);
+    }
+    expect(fmt("npx --x degit --x degit someone/template")).toEqual(["npm:degit", "gh:someone/template"]);
   });
 });

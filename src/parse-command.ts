@@ -250,9 +250,6 @@ const RUNNER_VALUE_FLAGS = new Set([
   "--env-file",
 ]);
 
-/** Flags that take a value before a package manager's `dlx`, `exec` or `x`. */
-const PM_RUNNER_LOOKUP_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "-p", "--package"]);
-
 const RUNNER_BOOLEAN_FLAGS = new Set([
   "-y",
   "--yes",
@@ -360,12 +357,16 @@ const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
 
 interface PackageManagerDescriptor {
   runnerSubcommands: ReadonlySet<string>;
+  runnerPreValueFlags: ReadonlySet<string>;
+  allowPreShortPackageFlag: boolean;
   installSubcommands: ReadonlySet<string>;
   createSubcommands: ReadonlySet<string>;
   createValueFlags: ReadonlySet<string>;
 }
 
 const PM_INSTALL_SUBS = words("install i add a isntall global");
+const RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+const RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 const NPM_CREATE_VALUE_FLAGS = new Set([
   ...RUNNER_VALUE_FLAGS,
   ...words(
@@ -381,24 +382,33 @@ const NPM_CREATE_VALUE_FLAGS = new Set([
 const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   npm: {
     runnerSubcommands: words("exec x"),
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    allowPreShortPackageFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS,
   },
   pnpm: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   yarn: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   bun: {
     runnerSubcommands: words("x"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -1220,6 +1230,9 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i]!, out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1232,30 +1245,33 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
-/** Extracts `-p` / `--package` values from flags preceding a runner subcommand (e.g. `pnpm -p pkg dlx bin`). */
-function extractPackageFlags(args: string[]): string[] {
+/** Explicit `--package` / `-p` flags placed before a package-manager runner subcommand (`exec`, `x`, `dlx`). */
+function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, allowShortValue: boolean): string[] {
   const explicit: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === "-p" || a === "--package") {
+    if (a === "--") break;
+    if (a === "--package" || (allowShortValue && a === "-p")) {
       if (args[i + 1]) explicit.push(args[++i]!);
     } else if (a.startsWith("--package=")) {
-      explicit.push(a.slice(10));
+      const val = a.slice(10);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p=")) {
-      explicit.push(a.slice(3));
+      const val = a.slice(3);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
-    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a === "<<<" || valueFlags.has(a)) {
       i++;
     }
   }
   return explicit;
 }
 
-/** npx/bunx/pnpm dlx: returns candidate [package, ...rest args] entries plus explicit `-p`/`--package` specs. */
-function runnerPackage(args: string[]): { candidates: { pkg: string; rest: string[] }[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate packages with their position, plus explicit `-p`/`--package` specs. */
+function runnerPackage(args: string[]): { candidates: { pkg: string; index: number }[]; explicit: string[] } {
   const explicit: string[] = [];
-  const candidates: { pkg: string; rest: string[] }[] = [];
+  const candidates: { pkg: string; index: number }[] = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -1275,12 +1291,12 @@ function runnerPackage(args: string[]): { candidates: { pkg: string; rest: strin
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
       prevUnknownFlag = false;
@@ -1691,46 +1707,72 @@ function analyzeSegment(
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb)) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === "<<<") {
-        if (args[i + 1]) {
-          if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          if (nextDepth < 3) {
-            const script = isPs ? args.slice(next).join(" ") : args[next]!;
-            analyzeScript(script, out, opts, state, nextDepth + 1);
-          } else {
-            state.depthExceeded = true;
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
           }
+          return;
         }
-        // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
-        // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        // At the depth limit that check is the only one left for PowerShell.
-        if (psValueFlag || (isPs && nextDepth >= 3)) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
+          // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
+          // At the depth limit that check is the only one left for PowerShell.
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex]!, out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
@@ -1845,20 +1887,28 @@ function analyzeSegment(
   }
 
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  // Before the subcommand `-p` names a package (`pnpm -p evil dlx bin`); elsewhere it may stand alone (`npm i -g -p evil`).
   const runnerSub = pm
-    ? findFirstPositional(args, PM_RUNNER_LOOKUP_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
+    ? findFirstPositional(args, pm.runnerPreValueFlags, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS)
     : null;
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const preExplicit = runnerSub ? extractPackageFlags(args.slice(0, runnerSub.index)) : [];
+    const preExplicit =
+      pm && runnerSub
+        ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag)
+        : [];
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    // Reading a tool's arguments once is enough, and keeps a command padded with thousands of flags from holding the hook
+    // until it times out: the first occurrence already sees everything after the later ones.
+    const tools = new Set<string>();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
