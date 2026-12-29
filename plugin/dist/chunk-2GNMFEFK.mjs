@@ -1283,6 +1283,7 @@ function scanBacktick(command, start, inDoubleQuote) {
 }
 var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
 var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+var CASE_CMD_PREFIX = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
 function heredocEnd(command, from, delimiter, stripTabs) {
   for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
     const eol = command.indexOf("\n", at + 1);
@@ -1298,6 +1299,60 @@ function scanDollarParen(command, start, depth) {
   let copied = start + 2;
   let lineStart = start + 2;
   const heredocs = [];
+  const caseStack = [];
+  let cmdPos = true;
+  let inWord = false;
+  let wordPlain = true;
+  let word = "";
+  const topCaseAtDepth = () => {
+    const top = caseStack[caseStack.length - 1];
+    return top && top.parenDepth === parenDepth ? top : void 0;
+  };
+  const finishWord = () => {
+    if (!inWord) return;
+    const w = wordPlain ? word : "";
+    inWord = false;
+    wordPlain = true;
+    word = "";
+    const top = topCaseAtDepth();
+    if (top) {
+      if (top.state === "word") {
+        top.state = "in";
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "in") {
+        if (w === "in") {
+          top.state = "pattern";
+          top.patternStart = true;
+        } else {
+          caseStack.pop();
+        }
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "pattern") {
+        if (top.patternStart && w === "esac") {
+          caseStack.pop();
+          cmdPos = false;
+        } else {
+          top.patternStart = false;
+        }
+        return;
+      }
+    }
+    if (cmdPos) {
+      if (w === "case") {
+        caseStack.push({ parenDepth, state: "word", patternStart: false });
+        cmdPos = false;
+      } else if (w === "esac" && top?.state === "body") {
+        caseStack.pop();
+        cmdPos = false;
+      } else {
+        cmdPos = CASE_CMD_PREFIX.has(w);
+      }
+    }
+  };
   for (let j = start + 2; j < command.length; j++) {
     const ch = command[j];
     if (innerQuote === "'") {
@@ -1305,12 +1360,29 @@ function scanDollarParen(command, start, depth) {
       continue;
     }
     if (ch === "\\") {
+      if (!innerQuote) {
+        const next = command[j + 1];
+        if (next === "\n") {
+          j++;
+          continue;
+        }
+        if (next === "\r" && command[j + 2] === "\n") {
+          j += 2;
+          continue;
+        }
+        inWord = true;
+        wordPlain = false;
+      }
       j++;
       continue;
     }
     if (ch === "`") {
       const sub = scanBacktick(command, j, innerQuote !== null);
       if (!sub) return null;
+      if (!innerQuote) {
+        inWord = true;
+        wordPlain = false;
+      }
       j = sub.end;
       continue;
     }
@@ -1326,11 +1398,26 @@ function scanDollarParen(command, start, depth) {
     }
     if (ch === "'" || ch === '"') {
       innerQuote = ch;
-    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]))) {
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+      const sub = scanDollarParen(command, j, depth + 1);
+      if (!sub) return null;
+      commands += command.slice(copied, j + 2) + sub.commands;
+      copied = sub.end;
+      const lastNl = command.lastIndexOf("\n", sub.end);
+      if (lastNl >= lineStart) lineStart = lastNl + 1;
+      j = sub.end;
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "#" && !inWord) {
       const eol = command.indexOf("\n", j);
       if (eol === -1) return null;
       j = eol - 1;
+    } else if (ch === " " || ch === "	" || ch === "\r") {
+      finishWord();
     } else if (ch === "<" && command[j + 1] === "<") {
+      finishWord();
       if (command[j + 2] === "<") {
         j += 2;
         continue;
@@ -1339,7 +1426,14 @@ function scanDollarParen(command, start, depth) {
       const m = HEREDOC.exec(command);
       if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
       j += m ? m[0].length - 1 : 1;
+    } else if (ch === "<" || ch === ">") {
+      finishWord();
+      const next = command[j + 1];
+      if (ch === ">" && (next === "&" || next === "|") || ch === "<" && next === "&") {
+        j++;
+      }
     } else if (ch === "\n") {
+      finishWord();
       const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
       const bodyStart = j;
       for (const { delimiter, stripTabs } of heredocs.splice(0)) {
@@ -1354,10 +1448,57 @@ function scanDollarParen(command, start, depth) {
         copied = j;
       }
       lineStart = j + 1;
+      const top = topCaseAtDepth();
+      if (!top || top.state === "body") cmdPos = true;
+    } else if (ch === ";") {
+      finishWord();
+      const top = topCaseAtDepth();
+      const next = command[j + 1];
+      if (top?.state === "body" && (next === ";" || next === "&")) {
+        if (next === ";" && command[j + 2] === "&") j += 2;
+        else j++;
+        top.state = "pattern";
+        top.patternStart = true;
+        cmdPos = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === "|" || ch === "&") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.patternStart = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        cmdPos = true;
+      }
     } else if (ch === "(") {
-      parenDepth++;
-    } else if (ch === ")" && --parenDepth === 0) {
-      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern" && top.patternStart) {
+        top.patternStart = false;
+      } else {
+        parenDepth++;
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === ")") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.state = "body";
+        cmdPos = true;
+      } else if (--parenDepth === 0) {
+        return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      } else {
+        cmdPos = false;
+      }
+    } else {
+      inWord = true;
+      if (wordPlain) {
+        if (word.length < 6) word += ch;
+        else wordPlain = false;
+      }
     }
   }
   return null;

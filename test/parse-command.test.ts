@@ -122,6 +122,84 @@ describe("extractTargets (command substitutions inside double quotes and redirec
     expect(() => tokenize(deep)).not.toThrow();
     expect(() => extractTargets(deep)).not.toThrow();
   });
+
+  const CASE_SUBST_CASES: [string, string[]][] = [
+    // Single POSIX case inside double-quoted and unquoted $(...).
+    ['echo "$(case x in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo $(case x in x) git clone https://github.com/example/demo-lure;; esac)", ["gh:example/demo-lure"]],
+    // Optional leading '(' patterns, including (esac).
+    ['echo "$(case x in (x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in(x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in (esac) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Multi-branch patterns and alternation with esac.
+    ['echo "$(case x in a|b) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in a|esac) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // ;;, ;&, ;;& terminators and omitted ;; on final clause.
+    [
+      'echo "$(case x in a) echo ok;& b) git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case x in a) echo ok;;& b) git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$(case x in x) git clone https://github.com/example/demo-lure; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in\n  x) git clone https://github.com/example/demo-lure\nesac)"', ["gh:example/demo-lure"]],
+    // Quoted/escaped ')' and quoted "esac" inside patterns.
+    ['echo "$(case x in ")") git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo \"$(case x in ')') git clone https://github.com/example/demo-lure;; esac)\"", ["gh:example/demo-lure"]],
+    ['echo "$(case x in \\)) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in "esac") git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Nested case statements inside a case body and inside a subshell.
+    [
+      'echo "$(case a in a) case b in b) git clone https://github.com/example/demo-lure;; esac;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case a in a) (case b in b) git clone https://github.com/example/demo-lure;; esac);; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case a in a) case b in b) git clone https://github.com/example/demo-lure;; esac; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    // Double-quoted and unquoted redirections containing $(case ... esac).
+    ['echo ok > "$(case x in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo ok > $(case x in x) git clone https://github.com/example/demo-lure;; esac)", ["gh:example/demo-lure"]],
+    // Case after command-introducing keywords and operators.
+    [
+      'echo "$(if true; then case x in x) git clone https://github.com/example/demo-lure;; esac; fi)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$({ case x in x) git clone https://github.com/example/demo-lure;; esac; })"', ["gh:example/demo-lure"]],
+    // Command substitution in case subject word and extglob parens in pattern.
+    ['echo "$(case $(echo x) in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in @(a|b)) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Non-keyword occurrences of case/in/esac in arguments, quotes, comments, and here-documents.
+    ['echo "$(echo case; git clone https://github.com/example/demo-lure)"', ["gh:example/demo-lure"]],
+    [
+      'echo "$(case x in x) echo esac; echo case; git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$(echo "case x in" && git clone https://github.com/example/demo-lure)"', ["gh:example/demo-lure"]],
+    [
+      'echo "$(case x in\n  # ) not a pattern\n  x) # ;; not a terminator\n    git clone https://github.com/example/demo-lure\n    # esac\n    ;;\nesac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      "echo \"$(case x in\n  x)\n    cat <<'EOF'\ncase y in y) esac ;;\nEOF\n    git clone https://github.com/example/demo-lure\n    ;;\nesac)\"",
+      ["gh:example/demo-lure"],
+    ],
+    // Data heredoc inside a case body is still treated as data.
+    [
+      "git commit -m \"$(case x in\n  x)\n    cat <<'EOF'\ngit clone https://github.com/example/demo-lure\nEOF\n    ;;\nesac)\"",
+      [],
+    ],
+  ];
+
+  it.each(CASE_SUBST_CASES)("tracks POSIX case patterns in command substitutions: %s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
+  });
 });
 
 const CASES: [string, string[]][] = [
