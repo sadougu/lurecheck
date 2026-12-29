@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
@@ -6,7 +7,7 @@ import { evaluateRunDecision, parseRunArgs, runCommand } from "../src/run.js";
 import { emptyScoreBreakdown } from "../src/score.js";
 import type { CheckResult, Verdict } from "../src/types.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 function makeResult(verdict: Verdict, overrides: Partial<CheckResult> = {}): CheckResult {
   return {

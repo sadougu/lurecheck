@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   detectShell,
@@ -16,7 +17,7 @@ import {
   WRAPPED_COMMANDS,
 } from "../src/shell.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 function makeStream() {
   let buf = "";

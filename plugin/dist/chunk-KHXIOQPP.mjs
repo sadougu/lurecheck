@@ -1022,6 +1022,9 @@ function parseTarget(input) {
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
+function formatTargetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
@@ -1766,22 +1769,8 @@ function extractUvRun(args, out, opts) {
   }
 }
 function extractPipInstall(args, out, opts) {
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (afterDoubleDash) {
-      pypiTarget(a, out, opts);
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
+    pypiTarget(a, out, opts);
   }
 }
 function extractPipx(subcmd, args, out, opts) {
@@ -1855,13 +1844,13 @@ function stripWrappers(tokens) {
   }
   return tokens.slice(i);
 }
-function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   const out = [];
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (afterDoubleDash) {
-      out.push(a);
+      out.push({ value: a, index: i });
       continue;
     }
     if (a === "--") {
@@ -1872,21 +1861,16 @@ function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
       i++;
       continue;
     }
-    if (!a.startsWith("-")) out.push(a);
+    if (!a.startsWith("-")) out.push({ value: a, index: i });
   }
   return out;
 }
+function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
+  return scanPositionals(args, valueFlags).map((p) => p.value);
+}
 function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") return args[i + 1] ? { value: args[i + 1], index: i + 1 } : null;
-    if (a === "<<<" || valueFlags.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) return { value: a, index: i };
-  }
-  return null;
+  const first = scanPositionals(args, valueFlags)[0];
+  return first?.value ? first : null;
 }
 function mayFetch(verb, args) {
   if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
@@ -2338,13 +2322,6 @@ var GitHubClient = class _GitHubClient {
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
-  }
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget) {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
   }
   async activeToken() {
     if (this.state.tokenInvalid) return null;
@@ -4727,6 +4704,7 @@ export {
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,
+  formatTargetLabel,
   refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,

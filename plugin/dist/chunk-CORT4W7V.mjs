@@ -3,11 +3,11 @@ import {
   isAllowlisted,
   parseAllowlist,
   parsePositiveMs
-} from "./chunk-AQY2N2HZ.mjs";
+} from "./chunk-CPN7CWYW.mjs";
 import {
   detectLang,
   formatResult
-} from "./chunk-TQCBWOKF.mjs";
+} from "./chunk-6ELAEG63.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -20,7 +20,7 @@ import {
   parseLang,
   runHelpText,
   sanitizeInlineText
-} from "./chunk-OOASKUQE.mjs";
+} from "./chunk-KHXIOQPP.mjs";
 
 // src/run.ts
 import { spawn as nodeSpawn } from "child_process";
