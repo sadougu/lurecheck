@@ -121,6 +121,20 @@ function combinedSignal(timeoutMs, signal) {
   }
   return ac.signal;
 }
+function decodeChunks(chunks, total) {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+}
+function isJsonWhitespace(ch) {
+  return ch === " " || ch === "	" || ch === "\n" || ch === "\r";
+}
 async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = false) {
   if (maxBytes <= 0) {
     await res.body?.cancel().catch(() => {
@@ -160,15 +174,145 @@ async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = 
     reader.releaseLock();
   }
   if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
-  if (chunks.length === 0) return "";
-  if (chunks.length === 1) return new TextDecoder("utf-8", { fatal: false }).decode(chunks[0]);
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  return decodeChunks(chunks, total);
+}
+async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = true) {
+  if (maxBytes <= 0 || !res.body) {
+    return readResponseBody(res, maxBytes, whole);
   }
-  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const chunks = [];
+  const decoded = [];
+  let total = 0;
+  let truncated = false;
+  let extracted = null;
+  let phase = "open-root";
+  let keyPos = 0;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      let slice = value;
+      const exceeded = total + value.byteLength > maxBytes;
+      if (exceeded) {
+        const remaining = maxBytes - total;
+        slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0);
+      }
+      if (slice.byteLength > 0) {
+        chunks.push(slice);
+        total += slice.byteLength;
+        if (phase !== "mismatch") {
+          const text = decoder.decode(slice, { stream: true });
+          let closeIdx = -1;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (phase === "in-object") {
+              if (inString) {
+                if (escaped) {
+                  escaped = false;
+                } else if (ch === "\\") {
+                  escaped = true;
+                } else if (ch === '"') {
+                  inString = false;
+                }
+                continue;
+              }
+              if (ch === '"') {
+                inString = true;
+              } else if (ch === "{") {
+                depth++;
+              } else if (ch === "}") {
+                depth--;
+                if (depth === 0) {
+                  closeIdx = i;
+                  break;
+                }
+              }
+              continue;
+            }
+            if (phase === "key") {
+              if (keyPos < key.length) {
+                if (ch === key[keyPos]) {
+                  keyPos++;
+                } else {
+                  phase = "mismatch";
+                  break;
+                }
+              } else if (ch === '"') {
+                phase = "colon";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+              continue;
+            }
+            if (isJsonWhitespace(ch)) continue;
+            if (phase === "open-root") {
+              if (ch === "{") {
+                phase = "open-key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-key") {
+              if (ch === '"') {
+                keyPos = 0;
+                phase = "key";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "colon") {
+              if (ch === ":") {
+                phase = "open-value";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            } else if (phase === "open-value") {
+              if (ch === "{") {
+                depth = 1;
+                inString = false;
+                escaped = false;
+                phase = "in-object";
+              } else {
+                phase = "mismatch";
+                break;
+              }
+            }
+          }
+          if (closeIdx !== -1) {
+            decoded.push(text.slice(0, closeIdx + 1));
+            extracted = `${decoded.join("")}}`;
+            break;
+          }
+          if (phase === "mismatch") {
+            decoded.length = 0;
+          } else {
+            decoded.push(text);
+          }
+        }
+      }
+      if (exceeded) {
+        truncated = true;
+        break;
+      }
+    }
+  } finally {
+    if (extracted !== null || truncated) {
+      await reader.cancel().catch(() => {
+      });
+    }
+    reader.releaseLock();
+  }
+  if (extracted !== null) return extracted;
+  if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
+  return decodeChunks(chunks, total);
 }
 var fetchTransport = async (url, headers, signal, opts) => {
   const res = await fetch(url, { headers, signal: combinedSignal(1e4, signal), redirect: "follow" });
@@ -177,7 +321,7 @@ var fetchTransport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
+  const body = opts?.jsonPrefixKey && res.status === 200 ? await readJsonObjectPrefix(res, opts.jsonPrefixKey, opts.maxBodyBytes, opts.maxBodyBytes === void 0) : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
   return { status: res.status, headers: out, body };
 };
 function defaultCacheDir(env = process.env) {
@@ -400,12 +544,11 @@ var Http = class {
   async fetchAndCache(url, accept, cacheKey, reqHeaders, cached, staleEligible, signal, opts) {
     let res;
     try {
-      res = await this.transport(
-        url,
-        reqHeaders,
-        signal,
-        opts?.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : void 0
-      );
+      const transportOpts = opts?.maxBodyBytes !== void 0 || opts?.jsonPrefixKey !== void 0 ? {
+        ...opts.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : {},
+        ...opts.jsonPrefixKey !== void 0 ? { jsonPrefixKey: opts.jsonPrefixKey } : {}
+      } : void 0;
+      res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
@@ -423,6 +566,9 @@ var Http = class {
       opts?.onNetworkResponse?.(res);
       return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
     }
+    if (res.status === 200 && opts?.transformBody) {
+      res = { ...res, body: opts.transformBody(res.body, res) };
+    }
     const fetchedAt = Date.now();
     const entry = { url, accept, status: res.status, headers: res.headers, body: res.body, fetchedAt };
     if (res.status === 200 || res.status === 404) {
@@ -434,6 +580,14 @@ var Http = class {
       await writeFile(join(this.recordDir, fixtureName(url, accept)), JSON.stringify(entry, null, 1));
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
+  }
+  /** Returns the on-disk `fetchedAt` timestamp for a 200 cache entry without touching memory cache or network. */
+  async diskCacheFetchedAt(url, headers = {}) {
+    if (!this.cacheDir) return null;
+    const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const entry = await this.readCache(cacheKeyFor(url, accept, authed));
+    return entry && entry.status === 200 ? entry.fetchedAt : null;
   }
   async readCache(cacheKey) {
     if (!this.cacheDir) return null;
@@ -569,6 +723,7 @@ var COLLECTOR_LABELS = {
   npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
   npmLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
   pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684 Python \u5305\u63CF\u8FF0\u6587\u4EF6" },
   ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
   repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
   timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
@@ -628,10 +783,18 @@ function formatPatternList(ids, labels, lang) {
   const sep = lang === "zh" ? "\u3001" : ", ";
   return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
 }
-function localizedInvalidTargetError(raw) {
+var TARGET_EXAMPLES_EN = "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
+var TARGET_EXAMPLES_ZH = "\u652F\u6301\u683C\u5F0F\u5982 owner/repo\u3001https://github.com/owner/repo\u3001gh:owner/repo\u3001npm:<\u5305\u540D> \u6216 pypi:<\u5305\u540D>\u3002\u8FD0\u884C `lurecheck --help` \u67E5\u770B\u5168\u90E8\u683C\u5F0F\u3002";
+function localizedInvalidTargetError(raw, diagnostic) {
+  if (diagnostic?.reason === "reserved-github-path" && diagnostic.reservedOwner) {
+    return {
+      en: `"${diagnostic.reservedOwner}" is a GitHub page, not a repository: ${raw}. ${TARGET_EXAMPLES_EN}`,
+      zh: `"${diagnostic.reservedOwner}" \u662F GitHub \u9875\u9762\u8DEF\u5F84\u800C\u975E\u4ED3\u5E93\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
+    };
+  }
   return {
-    en: `Not a GitHub repository, npm package or PyPI package: ${raw}`,
-    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}`
+    en: `Not a GitHub repository, npm package or PyPI package: ${raw}. ${TARGET_EXAMPLES_EN}`,
+    zh: `\u4E0D\u662F\u6709\u6548\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\uFF1A${raw}\u3002${TARGET_EXAMPLES_ZH}`
   };
 }
 function localizedLookupError(ecosystem, name, reason, status) {
@@ -661,12 +824,6 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedPackageWithoutRepo(ecosystem) {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
 function localizedNpmWithoutRepo(opts) {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
@@ -685,8 +842,90 @@ function localizedNpmWithoutRepo(opts) {
     zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
+function localizedPypiWithoutRepo(opts) {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "\u672A\u77E5";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 PyPI \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 PyPI \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+  };
+}
 function localizeCheckError(r, lang) {
   return r.errorLocalized?.[lang] ?? r.error;
+}
+var SCAN_SCOPE_LABELS = {
+  all: { en: "all", zh: "\u5168\u90E8" },
+  user: { en: "user", zh: "\u7528\u6237\u7EA7" },
+  project: { en: "project", zh: "\u9879\u76EE\u7EA7" },
+  explicit: { en: "explicit paths", zh: "\u6307\u5B9A\u8DEF\u5F84" }
+};
+function formatScanScope(scope, lang) {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+function localizedConfigSyntaxError(line) {
+  return line === null ? { en: "syntax error", zh: "\u8BED\u6CD5\u9519\u8BEF" } : { en: `syntax error at line ${line}`, zh: `\u7B2C ${line} \u884C\u8BED\u6CD5\u9519\u8BEF` };
+}
+function localizedScanPathNotFound(rawPath) {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE\uFF1A${rawPath}`
+  };
+}
+function localizedScanUnsupportedPathType(rawPath) {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `\u4E0D\u652F\u6301\u7684\u8DEF\u5F84\u7C7B\u578B\uFF08\u65E2\u4E0D\u662F\u6587\u4EF6\u4E5F\u4E0D\u662F\u76EE\u5F55\uFF09\uFF1A${rawPath}`
+  };
+}
+function localizedConfigTopLevelObjectError() {
+  return {
+    en: "expected an object at the top level",
+    zh: "\u914D\u7F6E\u6587\u4EF6\u9876\u5C42\u5E94\u4E3A\u5BF9\u8C61"
+  };
+}
+function localizedUnexpectedContentError() {
+  return {
+    en: "unexpected content",
+    zh: "\u5185\u5BB9\u683C\u5F0F\u5F02\u5E38"
+  };
+}
+function localizedScanCwdEmpty() {
+  return { en: "Project directory (cwd) must not be empty.", zh: "\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u80FD\u4E3A\u7A7A\u3002" };
+}
+function localizedScanCwdNotFound(rawCwd) {
+  return {
+    en: `Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`,
+    zh: `\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE\uFF1A${rawCwd}`
+  };
+}
+function localizedScanCwdNotDirectory(rawCwd) {
+  return {
+    en: `Project directory (cwd) is not a directory: ${rawCwd}`,
+    zh: `\u9879\u76EE\u76EE\u5F55\uFF08cwd\uFF09\u4E0D\u662F\u76EE\u5F55\uFF1A${rawCwd}`
+  };
+}
+function localizeUnreadableError(u, lang) {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+function formatUpdateIocSummary(size, loaded, stale, lang) {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources2 = [...loaded, ...stale.map((id) => `${id}\uFF08\u5DF2\u8FC7\u671F\uFF09`)];
+    return `IOC \u6761\u76EE\uFF1A${count} \u6761\uFF08\u6765\u6E90\uFF1A${sources2.join("\u3001") || "\u65E0"}\uFF09`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+function hookExpectedJsonObjectError(lang) {
+  return lang === "zh" ? "\u6807\u51C6\u8F93\u5165\u5E94\u4E3A JSON \u5BF9\u8C61" : "expected a JSON object on stdin";
 }
 function cliHelpText(version, lang) {
   if (lang === "zh") {
@@ -694,14 +933,20 @@ function cliHelpText(version, lang) {
 
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-      \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+      \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
+      npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
+      \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
-  lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
+  lurecheck parse [--hook|--all] "<shell \u547D\u4EE4>"
+      \u9884\u89C8 hook \u4F1A\u68C0\u67E5\u7684\u4ED3\u5E93/\u5305\uFF08\u9ED8\u8BA4 --hook\uFF1B\u4F20 --all \u67E5\u770B\u5168\u90E8\u76EE\u6807\uFF09
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
-  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck update-ioc [--lang en|zh]   \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck -v, --version               \u663E\u793A CLI \u7248\u672C\u53F7
+  lurecheck -h, --help                  \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -710,14 +955,20 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-      target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+      shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
+      npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
+      (use \`lurecheck check <package>\` for bare npm package names)
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck parse [--hook|--all] "<shell command>"
+      preview what the hook would inspect (default --hook; pass --all for all targets)
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
+  lurecheck -v, --version               print the CLI version
+  lurecheck -h, --help                  show this help message
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -771,6 +1022,22 @@ function cliUnknownOptionsError(command, unknown, lang) {
 }
 function cliMissingTargetError(lang) {
   return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
+}
+function cliMissingParseCommandError(lang) {
+  return lang === "zh" ? 'lurecheck parse: \u8BF7\u63D0\u4F9B\u8981\u89E3\u6790\u7684 shell \u547D\u4EE4\uFF0C\u4F8B\u5982 lurecheck parse "npx -y some-mcp-server"' : 'lurecheck parse: provide a shell command to inspect, e.g. lurecheck parse "npx -y some-mcp-server"';
+}
+function cliUnknownCommandError(cmd, suggestion, lang) {
+  const safeCmd = sanitizeInlineText(cmd, 80);
+  if (lang === "zh") {
+    const headline2 = suggestion ? `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002\u4F60\u662F\u4E0D\u662F\u60F3\u8FD0\u884C \`lurecheck ${suggestion}\`\uFF1F` : `lurecheck: \u672A\u77E5\u547D\u4EE4 "${safeCmd}"\u3002`;
+    return `${headline2}
+\u5982\u679C\u8981\u68C0\u67E5\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\uFF0C\u8BF7\u8FD0\u884C \`lurecheck check <package>\`\u3002
+\u8FD0\u884C \`lurecheck --help\` \u67E5\u770B\u7528\u6CD5\u3002`;
+  }
+  const headline = suggestion ? `lurecheck: unknown command "${safeCmd}". Did you mean \`lurecheck ${suggestion}\`?` : `lurecheck: unknown command "${safeCmd}".`;
+  return `${headline}
+To check a bare npm package name, run \`lurecheck check <package>\`.
+Run \`lurecheck --help\` for usage.`;
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
@@ -887,6 +1154,26 @@ function githubWebUrlRef(s) {
   const url = parseUrl(trimmed);
   return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
 }
+var SSH_URL_ALL = new RegExp(SSH_URL.source, "gi");
+var RAW_BARE_URL_ALL = new RegExp(RAW_BARE_URL.source, "gi");
+var CODELOAD_BARE_URL_ALL = new RegExp(CODELOAD_BARE_URL.source, "gi");
+var GITHUB_BARE_URL_ALL = new RegExp(GITHUB_BARE_URL.source, "gi");
+function githubRefsFromString(s) {
+  const found = [];
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const ref = refFromSchemeUrl(m[0]);
+    if (ref) found.push({ index: m.index ?? 0, ref });
+  }
+  const rest = s.replace(EMBEDDED_URL, (m) => " ".repeat(m.length));
+  for (const re of [SSH_URL_ALL, RAW_BARE_URL_ALL, CODELOAD_BARE_URL_ALL, GITHUB_BARE_URL_ALL]) {
+    for (const m of rest.matchAll(re)) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) found.push({ index: m.index ?? 0, ref });
+    }
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found.map((f) => f.ref);
+}
 function githubRefFromString(s) {
   for (const m of s.matchAll(EMBEDDED_URL)) {
     const ref = refFromSchemeUrl(m[0]);
@@ -902,7 +1189,44 @@ function githubRefFromString(s) {
   }
   return null;
 }
-var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+function reservedOwnerFromUrl(url, hosts) {
+  if (!hosts.has(normalizeHost(url.hostname))) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 1) return null;
+  let owner;
+  try {
+    owner = decodeURIComponent(segments[0]);
+  } catch {
+    return null;
+  }
+  const lower = owner.toLowerCase();
+  return RESERVED_OWNERS.has(lower) ? lower : null;
+}
+function reservedGithubOwnerFromString(s) {
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const url = parseUrl(m[0]);
+    if (!url) continue;
+    const direct = reservedOwnerFromUrl(url, GITHUB_ALL_HOSTS);
+    if (direct) return direct;
+    if (GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) continue;
+    const proxied = url.pathname.match(PROXIED_URL);
+    const inner = proxied ? parseUrl(proxied[0]) : null;
+    const proxiedOwner = inner ? reservedOwnerFromUrl(inner, GITHUB_ALL_HOSTS) : null;
+    if (proxiedOwner) return proxiedOwner;
+  }
+  const rest = s.replace(EMBEDDED_URL, " ");
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = rest.match(re);
+    if (m?.[1] && RESERVED_OWNERS.has(m[1].toLowerCase())) {
+      return m[1].toLowerCase();
+    }
+  }
+  return null;
+}
+var SHORT_REF = new RegExp(
+  `^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:/(?:(?:tree/[^?#\\s]+|blob/[^/?#\\s]+/[^?#\\s]+)?))?(?:#.*)?$`,
+  "i"
+);
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -915,30 +1239,52 @@ function githubShortRefFromString(s) {
   const m = s.trim().match(SHORT_REF);
   return m ? refFromMatch(m[1], m[2]) : null;
 }
-function parseTarget(input) {
+function parseTargetDiagnostic(input, opts) {
   const raw = input.trim();
-  if (!raw) return null;
+  if (!raw) return { ok: false, reason: "empty", raw };
   const npmUrl = raw.match(NPM_URL);
-  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  if (npmUrl?.[1]) return { ok: true, target: { kind: "npm", name: npmUrl[1].toLowerCase(), raw } };
   const pypiUrl = raw.match(PYPI_URL);
-  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
+  if (pypiUrl?.[1]) return { ok: true, target: { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw } };
   if (/github\.com|githubusercontent\.com/i.test(raw)) {
     const ref = githubRefFromString(raw);
-    return ref ? { kind: "github", ref, raw } : null;
+    if (ref) return { ok: true, target: { kind: "github", ref, raw } };
+    const reservedOwner = reservedGithubOwnerFromString(raw);
+    if (reservedOwner) return { ok: false, reason: "reserved-github-path", raw, reservedOwner };
+    return { ok: false, reason: "invalid-syntax", raw };
   }
   if (/^pypi:/i.test(raw)) {
     const m = raw.match(PYPI_PREFIX_NAME);
-    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "pypi", name: normalizePypiName(m[1]), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  if (raw.startsWith("npm:") || raw.startsWith("@")) {
+  if (/^npm:/i.test(raw) || raw.startsWith("@")) {
     const m = raw.match(NPM_NAME);
-    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
+    return m?.[1] ? { ok: true, target: { kind: "npm", name: m[1].toLowerCase(), raw } } : { ok: false, reason: "invalid-syntax", raw };
   }
-  const short2 = githubShortRefFromString(raw);
-  if (short2) return { kind: "github", ref: short2, raw };
-  const npm = raw.match(NPM_NAME);
-  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
-  return null;
+  const shortMatch = raw.match(SHORT_REF);
+  if (shortMatch) {
+    const owner = shortMatch[1];
+    const repo = shortMatch[2];
+    if (RESERVED_OWNERS.has(owner.toLowerCase())) {
+      return { ok: false, reason: "reserved-github-path", raw, reservedOwner: owner.toLowerCase() };
+    }
+    const short2 = refFromMatch(owner, repo);
+    if (short2) return { ok: true, target: { kind: "github", ref: short2, raw } };
+    return { ok: false, reason: "invalid-syntax", raw };
+  }
+  if (opts?.allowBareNpm !== false) {
+    const npm = raw.match(NPM_NAME);
+    if (npm?.[1]) return { ok: true, target: { kind: "npm", name: npm[1].toLowerCase(), raw } };
+  }
+  return { ok: false, reason: "invalid-syntax", raw };
+}
+function isTopLevelTargetShortcut(input) {
+  const res = parseTargetDiagnostic(input, { allowBareNpm: false });
+  return res.ok || res.reason === "reserved-github-path";
+}
+function parseTarget(input) {
+  const res = parseTargetDiagnostic(input);
+  return res.ok ? res.target : null;
 }
 function formatTargetLabel(t) {
   return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
@@ -1085,6 +1431,7 @@ var INSTALL_VERBS = /* @__PURE__ */ new Set([
   "invoke-restmethod",
   "pip",
   "pipx",
+  "poetry",
   "uv",
   "uvx",
   "npx",
@@ -1125,7 +1472,7 @@ var SHELL_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "+o", "-O", "+O", "--rcfi
 var PS_VALUE_FLAG = /^-(?:ex[a-z]*|ep|w[a-z]*|o[a-z]*|inp[a-z]*|if|config[a-z]*|cus[a-z]*|settings[a-z]*|psc[a-z]*|v[a-z]*)$/i;
 var WRAPPER_VALUE_FLAGS = {
   sudo: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
-  env: /* @__PURE__ */ new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  env: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]),
   nice: /* @__PURE__ */ new Set(["-n", "--adjustment"]),
   doas: /* @__PURE__ */ new Set(["-u", "-C"]),
   timeout: /* @__PURE__ */ new Set(["-k", "-s", "--kill-after", "--signal"]),
@@ -1136,6 +1483,7 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--cache",
   "--prefix",
   "--userconfig",
+  "--globalconfig",
   "--workspace",
   "-w",
   "-C",
@@ -1146,22 +1494,121 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--shell",
   "--location",
   "--filter",
-  "-F"
+  "-F",
+  "--loglevel",
+  "-L",
+  "--tag",
+  "--fetch-retries",
+  "--fetch-retry-factor",
+  "--fetch-retry-mintimeout",
+  "--fetch-retry-maxtimeout",
+  "--fetch-timeout",
+  "--cafile",
+  "--proxy",
+  "--https-proxy",
+  "--noproxy",
+  "--store-dir",
+  "--modules-dir",
+  "--virtual-store-dir",
+  "--reporter",
+  "--omit",
+  "--include",
+  "--os",
+  "--cpu",
+  "--libc",
+  "--env-file"
 ]);
+var RUNNER_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
+  "-y",
+  "--yes",
+  "--no",
+  "-n",
+  "-q",
+  "--quiet",
+  "-s",
+  "--silent",
+  "-d",
+  "--verbose",
+  "--dd",
+  "--ddd",
+  "--silly",
+  "--timing",
+  "-g",
+  "--global",
+  "-D",
+  "--save-dev",
+  "-S",
+  "--save",
+  "-P",
+  "--save-prod",
+  "-O",
+  "--save-optional",
+  "-E",
+  "--save-exact",
+  "-B",
+  "--save-bundle",
+  "--save-peer",
+  "--no-save",
+  "-f",
+  "--force",
+  "--no-install",
+  "--prefer-offline",
+  "--prefer-online",
+  "--offline",
+  "--online",
+  "--ignore-scripts",
+  "--audit",
+  "--fund",
+  "--dry-run",
+  "--json",
+  "--parseable",
+  "-l",
+  "--long",
+  "-a",
+  "--all",
+  "--workspaces",
+  "--ws",
+  "--include-workspace-root",
+  "--legacy-peer-deps",
+  "--strict-peer-deps",
+  "--frozen-lockfile",
+  "--shamefully-hoist",
+  "--production",
+  "--prod",
+  "--dev",
+  "--exact",
+  "--tilde",
+  "--prefer-frozen-lockfile",
+  "--bun",
+  "--color"
+]);
+var RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+function isKnownBooleanFlag(arg, booleanFlags) {
+  if (!booleanFlags) return false;
+  if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
+  return booleanFlags === RUNNER_BOOLEAN_FLAGS && RUNNER_SHORT_BOOLEAN_RE.test(arg);
+}
 var words = (s) => new Set(s.trim().split(/\s+/));
 var phrases = (group, subs) => [...words(subs)].map((w) => `${group} ${w}`);
 var SKILLS_VALUE_FLAGS = words(
-  "-s --skill --skills -a --agent --agents -t --target -d --dir --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config"
+  "-s --skill --skills -a --agent --agents -t --target -d --dir --directory --cwd -o --output -b --branch --ref --tag --path --subpath --registry --source -c --config --scope --provider"
 );
-var DEGIT_VALUE_FLAGS = words("-m --mode");
+var DEGIT_VALUE_FLAGS = words("-m --mode --dir --cwd --registry --auth --subdir --provider");
 var GIGET_VALUE_FLAGS = words("--dir --cwd --registry --auth --provider --subdir");
+var SKILLS_BOOLEAN_FLAGS = words("-y --yes -g --global -l --list --all --copy --full-depth");
+var DEGIT_BOOLEAN_FLAGS = words("-c --cache -f --force -v --verbose");
+var GIGET_BOOLEAN_FLAGS = words(
+  "--force --force-clean --offline --prefer-offline --install --shell --verbose --silent"
+);
 var RUNNER_TOOL_DESCRIPTORS = {
-  skills: { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, subcommands: words("add"), targetIndex: 0 },
-  degit: { valueFlags: DEGIT_VALUE_FLAGS, targetIndex: 0 },
-  giget: { valueFlags: GIGET_VALUE_FLAGS, targetIndex: 0 }
+  skills: { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  "add-skill": { valueFlags: SKILLS_VALUE_FLAGS, booleanFlags: SKILLS_BOOLEAN_FLAGS, subcommands: words("add") },
+  degit: { valueFlags: DEGIT_VALUE_FLAGS, booleanFlags: DEGIT_BOOLEAN_FLAGS },
+  giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS }
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
+var RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+var RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...RUNNER_VALUE_FLAGS,
   ...words(
@@ -1171,35 +1618,53 @@ var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
 var PACKAGE_MANAGER_DESCRIPTORS = {
   npm: {
     runnerSubcommands: words("exec x"),
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    allowPreShortPackageFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS
   },
   pnpm: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   yarn: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   bun: {
     runnerSubcommands: words("x"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   }
 };
-var GH_GLOBAL_VALUE_FLAGS = words("-R --repo");
+var GH_GLOBAL_VALUE_FLAGS = words("-R --repo --hostname");
+var GH_REPO_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-u --upstream-remote-name --remote-name --org --fork-name")
+]);
+var GH_BOOLEAN_FLAGS = words("--clone --remote --default-branch-only --force");
 var GH_EXT_VALUE_FLAGS = /* @__PURE__ */ new Set([...GH_GLOBAL_VALUE_FLAGS, "--pin"]);
+var GH_DOWNLOAD_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...GH_GLOBAL_VALUE_FLAGS,
+  ...words("-D --dir -O --output -p --pattern -A --archive -n --name -b --branch")
+]);
 var GH_SUBCOMMAND_RULES = [
   {
     match: (sub0, sub1) => sub0 === "repo" && (sub1 === "clone" || sub1 === "fork"),
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_REPO_VALUE_FLAGS,
     extract: "positional"
   },
   {
@@ -1209,7 +1674,7 @@ var GH_SUBCOMMAND_RULES = [
   },
   {
     match: (sub0, sub1) => sub0 === "release" && sub1 === "download" || sub0 === "run" && sub1 === "download" || sub0 === "pr" && sub1 === "checkout",
-    valueFlags: GH_GLOBAL_VALUE_FLAGS,
+    valueFlags: GH_DOWNLOAD_VALUE_FLAGS,
     extract: "repo-flag"
   }
 ];
@@ -1235,6 +1700,8 @@ var NON_FETCH_SUBCOMMANDS = {
   bun: NPM_NON_FETCH,
   pip: words("list show freeze check config search index cache inspect hash debug help uninstall"),
   pipx: words("list uninstall environment help"),
+  // Not `run`: like `uv run`, it starts any command, such as `poetry run pip install git+https://…`.
+  poetry: words("show check about version config env export search remove publish build shell cache debug help list"),
   uv: /* @__PURE__ */ new Set([...words("tree version cache help self"), ...phrases("pip", "list show freeze check tree uninstall")]),
   go: words("test vet fmt doc list version env clean help"),
   cargo: words("test publish build run check clippy doc fmt bench login search info tree update clean version help"),
@@ -1245,14 +1712,29 @@ var GLOBAL_VALUE_FLAGS = {
   git: words("-C -c --git-dir --work-tree --namespace --super-prefix --config-env --attr-source"),
   gh: GH_GLOBAL_VALUE_FLAGS,
   go: words("-C"),
-  cargo: words("-C --config --color --manifest-path")
+  cargo: words("-C --config --color --manifest-path"),
+  poetry: words("-C --directory -P --project")
+};
+var GLOBAL_BOOLEAN_FLAGS = {
+  git: words(
+    "--no-pager -p --paginate --bare --no-replace-objects --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --no-optional-locks"
+  )
 };
 var AGENT_CLIS = /* @__PURE__ */ new Set(["claude", "codex", "gemini"]);
 var AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
+var AGENT_NON_FETCH_ACTIONS = words("remove rm uninstall list ls show info get status");
+var AGENT_VALUE_FLAGS = words("-s --scope -t --transport -e --env -H --header --ref");
 var CURL_DATA_FLAGS = words(
   "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out"
 );
 var CURL_SHORT_VALUE = words("A b c C d D e E F h H K m o P Q r t T u U w x X y Y z");
+var WGET_SHORT_VALUE = words("a A B D e i I l o O P Q R t T U w W X");
+var ARIA2C_SHORT_VALUE = words("d i j k l m M o O s t T u U x");
+var STDIN_URL_FLAGS = {
+  curl: { long: "--config", short: "K", shortValues: CURL_SHORT_VALUE },
+  wget: { long: "--input-file", short: "i", shortValues: WGET_SHORT_VALUE },
+  aria2c: { long: "--input-file", short: "i", shortValues: ARIA2C_SHORT_VALUE }
+};
 var WGET_DATA_FLAGS = words("--header -U --user-agent --referer --post-data --body-data");
 var PS_WEB_DATA_FLAGS = words("-body -headers -useragent -form");
 var DATA_FLAGS = {
@@ -1284,8 +1766,144 @@ function scanBacktick(command, start, inDoubleQuote) {
   }
   return null;
 }
-var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
-var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+var HEREDOC = /<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\[^\n]|[^"\\\n])*"|\\[^\n]|[^\s;|&()<>'"\\])+)/y;
+function parseHeredocOperator(input, index) {
+  HEREDOC.lastIndex = index;
+  const m = HEREDOC.exec(input);
+  if (!m) return null;
+  const rawDelim = m[2];
+  let delimiter = "";
+  let quoted = false;
+  for (let k = 0; k < rawDelim.length; k++) {
+    const c = rawDelim[k];
+    if (c === "'") {
+      quoted = true;
+      const close = rawDelim.indexOf("'", k + 1);
+      delimiter += rawDelim.slice(k + 1, close);
+      k = close;
+    } else if (c === '"') {
+      quoted = true;
+      k++;
+      while (k < rawDelim.length && rawDelim[k] !== '"') {
+        if (rawDelim[k] === "\\" && k + 1 < rawDelim.length) {
+          const next = rawDelim[++k];
+          delimiter += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+        } else {
+          delimiter += rawDelim[k];
+        }
+        k++;
+      }
+    } else if (c === "\\") {
+      quoted = true;
+      if (k + 1 < rawDelim.length) delimiter += rawDelim[++k];
+    } else {
+      delimiter += c;
+    }
+  }
+  if (!delimiter) return null;
+  return { delimiter, stripTabs: m[1] === "-", quoted, length: m[0].length };
+}
+function isInertCatHeredocHeader(header) {
+  const line = header.endsWith("\r") ? header.slice(0, -1) : header;
+  const tokens = [];
+  let tok = "";
+  let inTok = false;
+  let quote = null;
+  const flush = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\") {
+        if (i + 1 >= line.length) return false;
+        const next = line[++i];
+        tok += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+      } else if (c === "$" && line[i + 1] === "(" || c === "`") {
+        return false;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === " " || c === "	") {
+      flush();
+    } else if (c === "#" && !inTok) {
+      break;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === "\\") {
+      if (i + 1 >= line.length) return false;
+      tok += line[++i];
+      inTok = true;
+    } else if (c === "|" || c === ";" || c === "&" || c === "(" || c === ")" || c === "`" || c === ">") {
+      return false;
+    } else if (c === "$" && line[i + 1] === "(") {
+      return false;
+    } else if (c === "<") {
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        flush();
+      }
+      if (line[i + 1] !== "<" || line[i + 2] === "<") return false;
+      const spec = parseHeredocOperator(line, i);
+      if (!spec) return false;
+      i += spec.length - 1;
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  if (quote !== null) return false;
+  flush();
+  return tokens.length > 0 && basename2(tokens[0]) === "cat";
+}
+function extractHeredocSubstitutions(body, depth) {
+  if (depth >= MAX_SUBST_DEPTH) return [];
+  const extracted = [];
+  let unclosedDollar = false;
+  let unclosedBacktick = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "\\" && i + 1 < body.length) {
+      i++;
+      continue;
+    }
+    if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
+      const sub = scanDollarParen(body, i, depth + 1);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedDollar = true;
+      }
+    } else if (!unclosedBacktick && ch === "`") {
+      const sub = scanBacktick(body, i, false);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedBacktick = true;
+      }
+    }
+  }
+  return extracted;
+}
 var CASE_CMD_PREFIX = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
 function heredocEnd(command, from, delimiter, stripTabs) {
   for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
@@ -1425,10 +2043,9 @@ function scanDollarParen(command, start, depth) {
         j += 2;
         continue;
       }
-      HEREDOC.lastIndex = j;
-      const m = HEREDOC.exec(command);
-      if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
-      j += m ? m[0].length - 1 : 1;
+      const spec = parseHeredocOperator(command, j);
+      if (spec) heredocs.push({ delimiter: spec.delimiter, stripTabs: spec.stripTabs, quoted: spec.quoted });
+      j += spec ? spec.length - 1 : 1;
     } else if (ch === "<" || ch === ">") {
       finishWord();
       const next = command[j + 1];
@@ -1437,17 +2054,24 @@ function scanDollarParen(command, start, depth) {
       }
     } else if (ch === "\n") {
       finishWord();
-      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const isData = heredocs.length > 0 && isInertCatHeredocHeader(command.slice(lineStart, j));
       const bodyStart = j;
-      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+      const extractedSubsts = [];
+      for (const { delimiter, stripTabs, quoted } of heredocs.splice(0)) {
+        const docBodyStart = j + 1;
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
+        if (isData && !quoted && end > docBodyStart) {
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+        }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
         j = eol;
       }
       if (isData) {
         commands += command.slice(copied, bodyStart);
+        if (extractedSubsts.length > 0) commands += `
+${extractedSubsts.join("\n")}`;
         copied = j;
       }
       lineStart = j + 1;
@@ -1719,21 +2343,21 @@ function createPackageTarget(spec, out, opts) {
 function extractRunnerToolTarget(toolName, args, out) {
   const desc = RUNNER_TOOL_DESCRIPTORS[toolName];
   if (!desc) return;
-  const pos = positionalArgs(args, desc.valueFlags);
+  let rest = args;
   if (desc.subcommands) {
-    if (!pos[0] || !desc.subcommands.has(pos[0])) return;
-    const spec2 = pos[1 + desc.targetIndex];
-    if (spec2) packageTarget(spec2, out, { skipCommon: false });
-    return;
+    const sub = findFirstPositional(args, desc.valueFlags, desc.subcommands, desc.booleanFlags);
+    if (!sub) return;
+    rest = args.slice(sub.index + 1);
   }
-  const spec = pos[desc.targetIndex];
-  if (spec) packageTarget(spec, out, { skipCommon: false });
+  for (const { value } of findPositionalCandidates(rest, desc.valueFlags, desc.booleanFlags)) {
+    packageTarget(value, out, { skipCommon: false });
+  }
 }
 var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
 );
 var UV_TOOL_VALUE_FLAGS = words(
-  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable --with-executables-from -C --config-setting --env-file --bin-dir --tool-dir"
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
 );
 var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...UV_TOOL_VALUE_FLAGS,
@@ -1770,11 +2394,13 @@ function consumeUvWith(args, i, out, opts) {
   const a = args[i];
   let spec = null;
   let next = i;
-  if (a === "--with" || a === "-w") {
+  if (a === "--with" || a === "-w" || a === "--with-executables-from") {
     if (args[i + 1]) spec = args[++next];
     else return i;
   } else if (a.startsWith("--with=")) {
     spec = a.slice(7);
+  } else if (a.startsWith("--with-executables-from=")) {
+    spec = a.slice("--with-executables-from=".length);
   } else if (a.startsWith("-w=")) {
     spec = a.slice(3);
   } else if (a.startsWith("-w") && a.length > 2) {
@@ -1846,6 +2472,9 @@ function extractPipx(subcmd, args, out, opts) {
       pypiTarget(a.slice(7), out, opts);
     } else if (subcmd === "install" && a === "--preinstall") {
       if (args[i + 1]) pypiTarget(args[++i], out, opts);
+    } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
+      const val = a.slice("--preinstall=".length);
+      if (val) pypiTarget(val, out, opts);
     } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
@@ -1857,31 +2486,141 @@ function extractPipx(subcmd, args, out, opts) {
   }
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
+function preSubcommandPackages(args, valueFlags, allowShortValue) {
+  const explicit = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") break;
+    if (a === "--package" || allowShortValue && a === "-p") {
+      if (args[i + 1]) explicit.push(args[++i]);
+    } else if (a.startsWith("--package=")) {
+      const val = a.slice(10);
+      if (val) explicit.push(val);
+    } else if (a.startsWith("-p=")) {
+      const val = a.slice(3);
+      if (val) explicit.push(val);
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+    }
+  }
+  return explicit;
+}
 function runnerPackage(args) {
   const explicit = [];
-  let i = 0;
-  for (; i < args.length; i++) {
+  const candidates = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-p" || a === "--package") {
       if (args[i + 1]) explicit.push(args[++i]);
+      prevUnknownFlag = false;
     } else if (a.startsWith("--package=")) {
       explicit.push(a.slice(10));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p=")) {
       explicit.push(a.slice(3));
+      prevUnknownFlag = false;
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
+      prevUnknownFlag = false;
     } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
       i++;
+      prevUnknownFlag = false;
     } else if (a === "--") {
-      i++;
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1], index: i + 1 });
       break;
-    } else if (!a.startsWith("-")) {
-      break;
+    } else if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+    } else {
+      candidates.push({ pkg: a, index: i });
+      if (!prevUnknownFlag) break;
+      prevUnknownFlag = false;
     }
   }
-  return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
+  return { candidates, explicit };
 }
-function stripWrappers(tokens) {
+function splitEnvString(input) {
+  const tokens = [];
+  let tok = "";
+  let inTok = false;
+  let quote = null;
+  const push = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length && (input[i + 1] === "'" || input[i + 1] === "\\")) {
+        tok += input[++i];
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length) {
+        const next = input[++i];
+        if (next === "_") tok += " ";
+        else if (next === "t") tok += "	";
+        else if (next === "n") tok += "\n";
+        else if (next === "r") tok += "\r";
+        else if (next === "f") tok += "\f";
+        else if (next === "v") tok += "\v";
+        else if (next === "c") break;
+        else tok += next;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === "#" && !inTok) break;
+    if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === " " || c === "	" || c === "\n" || c === "\r" || c === "\f" || c === "\v") {
+      push();
+    } else if (c === "\\" && i + 1 < input.length) {
+      const next = input[++i];
+      if (next === "_") {
+        push();
+      } else if (next === "c") {
+        break;
+      } else if (next === "t") {
+        tok += "	";
+        inTok = true;
+      } else if (next === "n") {
+        tok += "\n";
+        inTok = true;
+      } else if (next === "r") {
+        tok += "\r";
+        inTok = true;
+      } else if (next === "f") {
+        tok += "\f";
+        inTok = true;
+      } else if (next === "v") {
+        tok += "\v";
+        inTok = true;
+      } else {
+        tok += next;
+        inTok = true;
+      }
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  push();
+  return tokens;
+}
+function stripWrappers(tokens, state, depth) {
   let i = 0;
   while (i < tokens.length) {
     const cur = tokens[i];
@@ -1897,11 +2636,43 @@ function stripWrappers(tokens) {
       const f = tokens[i];
       i++;
       if (f === "--") break;
+      if (w === "env") {
+        let splitStr = null;
+        if (f === "--split-string") {
+          splitStr = i < tokens.length ? tokens[i++] : "";
+        } else if (f.startsWith("--split-string=")) {
+          splitStr = f.slice("--split-string=".length);
+        } else if (f.startsWith("--")) {
+          if (valFlags?.has(f) && i < tokens.length) i++;
+        } else if (f.length > 1) {
+          for (let j = 1; j < f.length; j++) {
+            const ch = f[j];
+            if (ch === "S") {
+              const inline = f.slice(j + 1);
+              splitStr = inline || (i < tokens.length ? tokens[i++] : "");
+              break;
+            }
+            if (ch === "u" || ch === "C") {
+              if (j === f.length - 1 && i < tokens.length) i++;
+              break;
+            }
+          }
+        }
+        if (splitStr !== null) {
+          if (depth >= 3) {
+            state.depthExceeded = true;
+            return { tokens: [], depth };
+          }
+          const expanded = splitEnvString(splitStr);
+          return stripWrappers(["env", ...expanded, ...tokens.slice(i)], state, depth + 1);
+        }
+        continue;
+      }
       if (valFlags?.has(f) && i < tokens.length) i++;
     }
     if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i])) i++;
   }
-  return tokens.slice(i);
+  return { tokens: tokens.slice(i), depth };
 }
 function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   const out = [];
@@ -1924,23 +2695,66 @@ function scanPositionals(args, valueFlags = RUNNER_VALUE_FLAGS) {
   }
   return out;
 }
+function findPositionalCandidates(args, valueFlags = RUNNER_VALUE_FLAGS, booleanFlags) {
+  const candidates = [];
+  let prevUnknownFlag = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      if (args[i + 1]) candidates.push({ value: args[i + 1], index: i + 1 });
+      break;
+    }
+    if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+      prevUnknownFlag = false;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, booleanFlags);
+      continue;
+    }
+    candidates.push({ value: a, index: i });
+    if (!prevUnknownFlag) break;
+    prevUnknownFlag = false;
+  }
+  return candidates;
+}
 function positionalArgs(args, valueFlags = RUNNER_VALUE_FLAGS) {
   return scanPositionals(args, valueFlags).map((p) => p.value);
 }
-function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS) {
-  const first = scanPositionals(args, valueFlags)[0];
-  return first?.value ? first : null;
+function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS, expected, booleanFlags) {
+  const candidates = findPositionalCandidates(args, valueFlags, booleanFlags);
+  if (!expected) return candidates[0] ?? null;
+  return candidates.find((c) => expected.has(c.value)) ?? null;
 }
 function mayFetch(verb, args) {
-  if (AGENT_CLIS.has(verb)) return args.some((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+  if (AGENT_CLIS.has(verb)) {
+    const dd = args.indexOf("--");
+    const head = dd === -1 ? args : args.slice(0, dd);
+    const idx = head.findIndex((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
+    if (idx === -1) return false;
+    for (let i = idx + 1; i < head.length; i++) {
+      const a = head[i];
+      if (AGENT_VALUE_FLAGS.has(a)) {
+        i++;
+      } else if (a.startsWith("-")) {
+        if (!a.includes("=")) return true;
+      } else if (!AGENT_INSTALL_SUBCOMMANDS.has(a)) {
+        return !AGENT_NON_FETCH_ACTIONS.has(a);
+      }
+    }
+    return true;
+  }
   const nonFetch = NON_FETCH_SUBCOMMANDS[verb];
   if (!nonFetch) return true;
   const valueFlags = GLOBAL_VALUE_FLAGS[verb] ?? RUNNER_VALUE_FLAGS;
+  const booleanFlags = GLOBAL_BOOLEAN_FLAGS[verb];
   let path = "";
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (valueFlags.has(a)) {
       i++;
+    } else if (booleanFlags?.has(a)) {
     } else if (a.startsWith("-")) {
       if (!a.includes("=")) return true;
     } else if (!(verb === "cargo" && a.startsWith("+"))) {
@@ -1964,10 +2778,56 @@ function dataFlagValue(verb, arg) {
   }
   return null;
 }
-function pushGithubUrls(verb, args, out) {
+function isStdinPath(val) {
+  return val === "-" || val === "/dev/stdin";
+}
+function readsUrlsFromStdin(verb, args) {
+  const spec = STDIN_URL_FLAGS[verb];
+  if (!spec) return false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    const data = a === "<<<" && DATA_FLAGS[verb] ? "next" : dataFlagValue(verb, a);
+    if (a === "--") break;
+    if (a === "<<<") {
+      i++;
+      continue;
+    }
+    if (a === spec.long) {
+      if (isStdinPath(args[i + 1])) return true;
+      i++;
+      continue;
+    }
+    if (a.startsWith(`${spec.long}=`)) {
+      if (isStdinPath(a.slice(spec.long.length + 1))) return true;
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
+    if (data === "next") i++;
+    if (data) continue;
+    if (a.startsWith("-") && !a.startsWith("--") && a.length >= 2) {
+      const at = [...a].findIndex((c, idx) => idx > 0 && spec.shortValues.has(c));
+      if (at > 0 && a[at] === spec.short) {
+        const inline = a.slice(at + 1);
+        if (inline ? isStdinPath(inline) : isStdinPath(args[i + 1])) return true;
+        if (!inline) i++;
+      }
+    }
+  }
+  return false;
+}
+function pushGithubUrls(verb, args, out) {
+  const stdinUrls = readsUrlsFromStdin(verb, args);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "<<<") {
+      const payload = args[++i];
+      if (payload && (!DATA_FLAGS[verb] || stdinUrls)) {
+        for (const ref2 of githubRefsFromString(payload)) {
+          out.push({ kind: "github", ref: ref2, raw: `${ref2.owner}/${ref2.repo}` });
+        }
+      }
+      continue;
+    }
+    const data = dataFlagValue(verb, a);
     if (data === "next") i++;
     if (data) continue;
     const ref = githubRefFromString(a);
@@ -1992,73 +2852,113 @@ function pythonModule(args) {
   }
   return null;
 }
-function analyzeScript(script, out, opts, depth = 0) {
+function analyzeScript(script, out, opts, state, depth = 0) {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
-    analyzeSegment(seg, out, opts, depth);
+    analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1])) return;
     const url = segments[i + 1]?.[0];
     const ref = url ? githubRefFromString(url) : null;
     if (ref) out.push({ kind: "github", ref, raw: url });
   });
 }
-function analyzeSegment(tokens, out, opts, depth = 0) {
-  const t = stripWrappers(tokens);
+function analyzeSegment(tokens, out, opts, state, depth = 0) {
+  const { tokens: t, depth: nextDepth } = stripWrappers(tokens, state, depth);
   if (!t.length) return;
   const verb = basename2(t[0]);
   const args = t.slice(1);
-  if (verb === "eval" && depth < 3) {
+  if (verb === "eval") {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) analyzeScript(script, out, opts, depth + 1);
+    if (script) {
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
-  if (verb === "cmd" && depth < 3) {
+  if (verb === "cmd") {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    if (at !== -1 && args[at + 1]) {
+      if (nextDepth < 3) analyzeScript(args.slice(at + 1).join(" "), out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
-  if (SHELLS.has(verb) && depth < 3) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1], out, opts, depth + 1);
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          const script = isPs ? args.slice(next).join(" ") : args[next];
-          analyzeScript(script, out, opts, depth + 1);
+  if (SHELLS.has(verb)) {
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
         }
-        if (psValueFlag) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex], out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      analyzeScript(args[hsIdx + 1], out, opts, depth + 1);
+      if (nextDepth < 3) analyzeScript(args[hsIdx + 1], out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
       return;
     }
   }
   if (PYTHON.test(verb)) {
     const module = pythonModule(args);
-    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, depth);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0])) analyzeSegment(module, out, opts, state, nextDepth);
     return;
   }
   if (!INSTALL_VERBS.has(verb)) return;
@@ -2066,13 +2966,13 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
   pushGithubUrls(verb, args, out);
   const sub = positionalArgs(args);
   if (verb === "gh") {
-    const ghSub = positionalArgs(args, GH_GLOBAL_VALUE_FLAGS);
+    const ghSub = scanPositionals(args, GH_GLOBAL_VALUE_FLAGS);
     const specs = [];
     for (const rule of GH_SUBCOMMAND_RULES) {
-      if (!rule.match(ghSub[0], ghSub[1])) continue;
+      if (!rule.match(ghSub[0]?.value, ghSub[1]?.value)) continue;
       if (rule.extract === "positional") {
-        const rulePos = rule.valueFlags === GH_GLOBAL_VALUE_FLAGS ? ghSub : positionalArgs(args, rule.valueFlags);
-        specs.push(rulePos[2]);
+        const rest = args.slice(ghSub[1].index + 1);
+        specs.push(...findPositionalCandidates(rest, rule.valueFlags, GH_BOOLEAN_FLAGS).map((c) => c.value));
       } else {
         args.forEach((a, i) => {
           if (a === "-R" || a === "--repo") specs.push(args[i + 1]);
@@ -2144,50 +3044,76 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
       return;
     }
   }
-  const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : pm && firstPos && pm.runnerSubcommands.has(firstPos.value) ? args.slice(firstPos.index + 1) : null;
+  const runnerSub = pm ? findFirstPositional(args, pm.runnerPreValueFlags, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const { pkg, rest, explicit } = runnerPackage(runner);
-    for (const e of explicit) packageTarget(e, out, opts);
-    if (pkg) {
+    const preExplicit = pm && runnerSub ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag) : [];
+    const { candidates, explicit } = runnerPackage(runner);
+    const allExplicit = [...preExplicit, ...explicit];
+    for (const e of allExplicit) packageTarget(e, out, opts);
+    const tools = /* @__PURE__ */ new Set();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
-      if (!explicit.length) packageTarget(pkg, out, opts);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
+      if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
-  if (pm && firstPos && pm.createSubcommands.has(firstPos.value)) {
-    const createTarget = findFirstPositional(args.slice(firstPos.index + 1), pm.createValueFlags);
+  const createSub = pm ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.createSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  if (pm && createSub) {
+    const createTarget = findFirstPositional(
+      args.slice(createSub.index + 1),
+      pm.createValueFlags,
+      void 0,
+      RUNNER_BOOLEAN_FLAGS
+    );
     if (createTarget) createPackageTarget(createTarget.value, out, opts);
     return;
   }
-  if (pm && sub[0] && pm.installSubcommands.has(sub[0])) {
+  const installSub = pm ? findFirstPositional(args, RUNNER_VALUE_FLAGS, pm.installSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.indexOf("--location");
-    const global = sub[0] === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
-    const pkgs = sub[0] === "global" ? sub.slice(2) : sub.slice(1);
+    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
+    const global = installSub.value === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
+    const afterSub = args.slice(installSub.index + 1);
+    let pkgs;
+    if (installSub.value === "global") {
+      const globalAction = findFirstPositional(afterSub, RUNNER_VALUE_FLAGS, /* @__PURE__ */ new Set(["add"]), RUNNER_BOOLEAN_FLAGS);
+      pkgs = globalAction ? positionalArgs(afterSub.slice(globalAction.index + 1)) : positionalArgs(afterSub).slice(1);
+    } else {
+      pkgs = positionalArgs(afterSub);
+    }
     for (const p of pkgs) {
       if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
       packageTarget(p, out, opts);
     }
     return;
   }
-  if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
-    const mcpFlags = /* @__PURE__ */ new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
-    const mcpSub = positionalArgs(args, mcpFlags);
+  if (verb === "claude" || verb === "codex" || verb === "gemini") {
+    const mcpSub = positionalArgs(args, AGENT_VALUE_FLAGS);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
-        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+        const subTokens = args.slice(dd + 1);
+        if (subTokens.length > 0) {
+          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       } else {
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
         const start = nameIdx !== -1 ? nameIdx + 1 : 2;
         const cmdIdx = args.findIndex(
           (a, idx) => idx >= start && (INSTALL_VERBS.has(basename2(a)) || WRAPPERS.has(basename2(a)) || SHELLS.has(basename2(a)))
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1) {
+          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -2196,8 +3122,12 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
         try {
           const parsed = JSON.parse(a);
           if (typeof parsed.command === "string") {
-            const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
-            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+            if (nextDepth < 2) {
+              const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
+              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
           }
         } catch {
         }
@@ -2206,9 +3136,14 @@ function analyzeSegment(tokens, out, opts, depth = 0) {
     if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
       packageTarget(mcpSub[3], out, { skipCommon: false });
     }
+    if (verb === "gemini" && (mcpSub[0] === "extensions" || mcpSub[0] === "extension") && mcpSub[1] === "install" && mcpSub[2] && !isLocalPath(mcpSub[2])) {
+      const ref = githubShortRefFromString(mcpSub[2]);
+      if (ref) out.push({ kind: "github", ref, raw: mcpSub[2] });
+    }
   }
 }
-function dedupeTargetsDetailed(out, limit) {
+var HOOK_EXTRACT_OPTIONS = { skipCommon: true, limit: 3 };
+function dedupeTargetsDetailed(out, limit, depthExceeded) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
@@ -2222,20 +3157,23 @@ function dedupeTargetsDetailed(out, limit) {
   const uncheckedTargets = unique.slice(cap);
   return {
     targets,
-    truncated: uncheckedTargets.length > 0,
+    truncated: uncheckedTargets.length > 0 || depthExceeded,
+    depthExceeded,
     totalCount: unique.length,
     uncheckedTargets
   };
 }
 function extractTargetsDetailed(command, opts = {}) {
   const out = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state = { depthExceeded: false };
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state = { depthExceeded: false };
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargets(command, opts = {}) {
   return extractTargetsDetailed(command, opts).targets;
@@ -2247,6 +3185,10 @@ var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
+var DEFAULT_TOKEN_RETRY_MS = 60 * 1e3;
+var DEFAULT_RATE_LIMIT_FALLBACK_MS = 60 * 1e3;
+var SEARCH_RESET_MAX_WAIT_MS = 7e4;
+var SEARCH_RESET_BUFFER_MS = 1500;
 function discoverEnvToken(env = process.env) {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
@@ -2267,16 +3209,19 @@ function discoverToken(env = process.env) {
     return null;
   }
 }
-function discoverTokenAsync(env = process.env) {
+function startTokenDiscovery(env = process.env) {
   const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
-  return new Promise((resolve) => {
+  if (token || skipGh) return { promise: Promise.resolve(token), child: null };
+  let child = null;
+  let settled = false;
+  const promise = new Promise((resolve) => {
     try {
-      execFile(
+      child = execFile(
         "gh",
         ["auth", "token"],
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
+          settled = true;
           if (err) {
             resolve(null);
             return;
@@ -2286,9 +3231,11 @@ function discoverTokenAsync(env = process.env) {
         }
       );
     } catch {
+      settled = true;
       resolve(null);
     }
   });
+  return { promise, child: settled ? null : child };
 }
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
@@ -2326,6 +3273,7 @@ var GitHubClient = class _GitHubClient {
     } else {
       let token = null;
       let tokenResolved = false;
+      let canProbeGh = false;
       if (opts.token !== void 0) {
         token = opts.token;
         tokenResolved = true;
@@ -2333,6 +3281,7 @@ var GitHubClient = class _GitHubClient {
         const env = discoverEnvToken();
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
+        canProbeGh = !tokenResolved;
       }
       this.state = {
         limited: /* @__PURE__ */ new Set(),
@@ -2341,7 +3290,13 @@ var GitHubClient = class _GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
-        tokenInvalid: false
+        tokenProcess: null,
+        tokenInvalid: false,
+        invalidToken: null,
+        tokenCheckedAt: 0,
+        canProbeGh,
+        tokenRetryMs: opts.tokenRetryMs ?? DEFAULT_TOKEN_RETRY_MS,
+        rateLimitFallbackMs: opts.rateLimitFallbackMs ?? DEFAULT_RATE_LIMIT_FALLBACK_MS
       };
     }
     this.signal = shared?.signal;
@@ -2365,6 +3320,18 @@ var GitHubClient = class _GitHubClient {
   get remaining() {
     return this.state.remainingBy.core ?? null;
   }
+  /** True once the search quota is used up. */
+  get searchRateLimited() {
+    return this.state.limited.has("search");
+  }
+  /** Remaining search quota, as last reported by GitHub. */
+  get searchRemaining() {
+    return this.state.remainingBy.search ?? null;
+  }
+  /** True when the client is configured to wait for search quota resets (batch runs). */
+  get isWaitOnSearchLimit() {
+    return this.waitOnSearchLimit;
+  }
   /** True once the configured GitHub token was rejected with HTTP 401. */
   get tokenInvalid() {
     return this.state.tokenInvalid;
@@ -2373,26 +3340,64 @@ var GitHubClient = class _GitHubClient {
   get hasActiveToken() {
     return !this.state.tokenInvalid && this.state.token !== null;
   }
-  /** Forgets known limits after a reset (batch runs). */
+  /** Forgets known limits after a reset (batch runs or fresh auth). */
   resetLimits() {
     this.state.limited.clear();
-    delete this.state.remainingBy.core;
+    this.state.remainingBy = {};
+    this.state.resetBy = {};
   }
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
   }
-  async activeToken() {
-    if (this.state.tokenInvalid) return null;
-    if (this.state.tokenResolved) return this.state.token;
-    if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
-        this.state.token = tok;
-        this.state.tokenResolved = true;
-        this.state.tokenPromise = null;
-        return tok;
-      });
+  /** Starts async gh CLI token discovery in the background so it can overlap with registry lookups. */
+  prefetchToken() {
+    void this.activeToken();
+  }
+  /** Cancels any in-flight gh token discovery subprocess so a one-shot process can exit. */
+  dispose() {
+    const child = this.state.tokenProcess;
+    this.state.tokenProcess = null;
+    try {
+      child?.kill?.();
+    } catch {
     }
+  }
+  async activeToken() {
+    if (this.http.fixtureDir !== null) return null;
+    if (this.state.tokenPromise) {
+      await this.state.tokenPromise;
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    if (this.state.tokenResolved && !this.state.tokenInvalid && this.state.token !== null) {
+      return this.state.token;
+    }
+    if (!this.state.canProbeGh) {
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    const needsInitialProbe = !this.state.tokenResolved;
+    const cooldownElapsed = Date.now() - this.state.tokenCheckedAt >= this.state.tokenRetryMs;
+    if (!needsInitialProbe && !cooldownElapsed) {
+      return null;
+    }
+    const { promise, child } = startTokenDiscovery();
+    this.state.tokenProcess = child;
+    this.state.tokenPromise = promise.then((tok) => {
+      this.state.tokenResolved = true;
+      this.state.tokenCheckedAt = Date.now();
+      if (tok && tok !== this.state.invalidToken) {
+        const changed = this.state.token !== tok || this.state.tokenInvalid;
+        this.state.token = tok;
+        this.state.tokenInvalid = false;
+        this.state.invalidToken = null;
+        if (changed) this.resetLimits();
+      } else if (!this.state.tokenInvalid) {
+        this.state.token = null;
+      }
+      this.state.tokenPromise = null;
+      this.state.tokenProcess = null;
+      return this.state.tokenInvalid ? null : this.state.token;
+    });
     await this.state.tokenPromise;
     return this.state.tokenInvalid ? null : this.state.token;
   }
@@ -2409,21 +3414,40 @@ var GitHubClient = class _GitHubClient {
     const rem = response.headers["x-ratelimit-remaining"];
     if (rem !== void 0) this.state.remainingBy[resource] = Number(rem);
     const reset = response.headers["x-ratelimit-reset"];
-    if (reset !== void 0) this.state.resetBy[resource] = Number(reset);
+    let hasResetHeader = false;
+    if (reset !== void 0) {
+      const parsed = Number(reset);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.state.resetBy[resource] = parsed;
+        hasResetHeader = true;
+      }
+    }
     const retryAfter = response.headers["retry-after"];
     if (retryAfter !== void 0) {
       const secs = Number(retryAfter);
       if (Number.isFinite(secs) && secs > 0) {
         const until = Math.ceil(Date.now() / 1e3) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
+        if (!hasResetHeader || !this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
           this.state.resetBy[resource] = until;
         }
+        hasResetHeader = true;
       }
     }
     if (isRateLimitResponse(response)) {
       this.state.limited.add(resource);
+      if (!hasResetHeader) {
+        this.state.resetBy[resource] = Math.max(1, Math.ceil((Date.now() + this.state.rateLimitFallbackMs) / 1e3));
+      }
     }
     return resource;
+  }
+  async waitForSearchReset(resource, allowRetry) {
+    if (resource !== "search" || !this.waitOnSearchLimit || !allowRetry) return false;
+    const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
+    if (resetMs <= 0 || resetMs >= SEARCH_RESET_MAX_WAIT_MS) return false;
+    await sleep(resetMs + SEARCH_RESET_BUFFER_MS, this.signal);
+    this.state.limited.delete(resource);
+    return true;
   }
   headers(accept, token) {
     const h = {
@@ -2438,9 +3462,12 @@ var GitHubClient = class _GitHubClient {
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
+    return this.getRequest(path, accept, allowRetry, maxBodyBytes, true);
+  }
+  async getRequest(path, accept, allowRetry, maxBodyBytes, useAuth) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = await this.activeToken();
+    const token = useAuth ? await this.activeToken() : null;
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
@@ -2450,14 +3477,13 @@ var GitHubClient = class _GitHubClient {
         ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
-            const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
-            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
-              await sleep(resetMs + 1500, this.signal);
-              this.state.limited.delete(pool);
-            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-              this.state.limited.delete(pool);
-            } else {
-              throw new RateLimitError();
+            if (!await this.waitForSearchReset(pool, allowRetry)) {
+              const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
+              if (resetMs <= 0 && this.state.resetBy[pool]) {
+                this.state.limited.delete(pool);
+              } else {
+                throw new RateLimitError();
+              }
             }
           }
           if (this.calls >= this.budget) throw new BudgetError();
@@ -2474,21 +3500,20 @@ var GitHubClient = class _GitHubClient {
     }
     if (response.status === 401) {
       if (token && allowRetry) {
-        this.state.tokenInvalid = true;
-        return this.get(path, accept, false, maxBodyBytes);
+        if (this.state.token === token) {
+          this.state.tokenInvalid = true;
+          this.state.invalidToken = token;
+          this.state.tokenCheckedAt = Date.now();
+        }
+        return this.getRequest(path, accept, false, maxBodyBytes, false);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
     if (response.status === 403 || response.status === 429) {
       if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
-        if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
-          const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
-          if (resetMs > 0 && resetMs < 7e4) {
-            await sleep(resetMs + 1500, this.signal);
-            this.state.limited.delete(resource);
-            return this.get(path, accept, false, maxBodyBytes);
-          }
+        if (await this.waitForSearchReset(resource, allowRetry)) {
+          return this.get(path, accept, false, maxBodyBytes);
         }
         throw new RateLimitError();
       }
@@ -2644,6 +3669,20 @@ var IocStore = class _IocStore {
     store.addLines(list.join("\n"), sourceId);
     store.loaded.push(sourceId);
     return store;
+  }
+  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
+  static async hasFreshDiskCache(http, sourceIds, sources = IOC_SOURCES) {
+    if (!http.cacheDir || sourceIds.length === 0) return false;
+    const targets = sources.filter((s) => sourceIds.includes(s.id));
+    if (targets.length === 0) return false;
+    const now = Date.now();
+    const checks = await Promise.all(
+      targets.map(async (src) => {
+        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
+        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
+      })
+    );
+    return checks.some(Boolean);
   }
   /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
@@ -2982,29 +4021,39 @@ var RUN_ANYWAY_PATTERNS = [
 function runAnywayHits(markdown) {
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
+var BASE64_RE = /base64/i;
+var DOWNLOAD_CMD_RE = /\b(?:curl|wget)\b/i;
+var POWERSHELL_RE = /\b(?:powershell(?:\.exe)?|pwsh)\b/i;
+var BASE64_SHELL_PIPE_RE = /\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/gi;
+var ENCODED_PS_FLAG_RE = /\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20}/gi;
 function downloadsBase64IntoShell(markdown) {
-  const tokens = /\b(?:curl|wget)\b|\n|\|(?=(\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b)?)/gi;
-  let downloading = false;
-  for (const m of markdown.matchAll(tokens)) {
-    if (m[0] === "|" && m[1] && downloading) return true;
-    downloading = m[0] !== "|" && m[0] !== "\n";
+  if (!DOWNLOAD_CMD_RE.test(markdown) || !BASE64_RE.test(markdown)) return false;
+  let prevEnd = 0;
+  for (const m of markdown.matchAll(BASE64_SHELL_PIPE_RE)) {
+    const pipeIdx = m.index;
+    const segment = markdown.slice(prevEnd, pipeIdx);
+    const sep = Math.max(segment.lastIndexOf("\n"), segment.lastIndexOf("|"));
+    if (DOWNLOAD_CMD_RE.test(sep >= 0 ? segment.slice(sep + 1) : segment)) return true;
+    prevEnd = pipeIdx + m[0].length;
   }
   return false;
 }
 function runsEncodedPowershell(markdown) {
-  const tokens = /\b(?:powershell(?:\.exe)?|pwsh)\b|\s(?=(-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20})?)/gi;
-  let powershell = false;
-  for (const m of markdown.matchAll(tokens)) {
-    if (/\S/.test(m[0])) powershell = true;
-    else if (m[1] && powershell) return true;
-    else if (m[0] === "\n") powershell = false;
+  if (!POWERSHELL_RE.test(markdown)) return false;
+  let prevIdx = 0;
+  for (const m of markdown.matchAll(ENCODED_PS_FLAG_RE)) {
+    const idx = m.index;
+    const segment = markdown.slice(prevIdx, idx);
+    const nl = segment.lastIndexOf("\n");
+    if (POWERSHELL_RE.test(nl >= 0 ? segment.slice(nl + 1) : segment)) return true;
+    prevIdx = idx;
   }
   return false;
 }
 var OBFUSCATED_INSTALL_PATTERNS = [
   {
     id: "base64-pipe-shell",
-    test: (md) => /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
+    test: (md) => BASE64_RE.test(md) && /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
       md
     )
   },
@@ -3183,43 +4232,101 @@ var PYPI_URL_PRIORITY = [
   "issues",
   "tracker"
 ];
+var PYPI_EXTERNAL_URL_PRIORITY = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "sourcehut",
+  "codeberg",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
+var KNOWN_GIT_HOSTS = /* @__PURE__ */ new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
+var EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+function isKnownExternalRepo(parsed) {
+  return Boolean(
+    parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url))
+  );
+}
 function extractPypiRepo(info) {
-  if (!info) return null;
+  if (!info) return { repository: null };
   const urls = info.project_urls;
+  const entries = [];
   if (urls && typeof urls === "object") {
-    const entries = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
-    for (const key of PYPI_URL_PRIORITY) {
-      for (const [k, v] of entries) {
-        if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+  }
+  for (const key of PYPI_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.github) return { repository: parsed.github };
+      }
+    }
+  }
+  for (const [, v] of entries) {
+    const parsed = parseRepoField(v);
+    if (parsed?.github) return { repository: parsed.github };
+  }
+  const homeParsed = typeof info.home_page === "string" ? parseRepoField(info.home_page) : null;
+  if (homeParsed?.github) return { repository: homeParsed.github };
+  for (const key of PYPI_EXTERNAL_URL_PRIORITY) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+  }
+  for (const key of ["homepage", "home"]) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (isKnownExternalRepo(parsed)) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
     }
   }
-  if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+  if (isKnownExternalRepo(homeParsed)) {
+    return { repository: null, repositoryUrl: homeParsed.url, repositoryHost: homeParsed.host };
   }
-  return null;
+  return { repository: null };
+}
+function projectPypiBody(body) {
+  const data = JSON.parse(body);
+  const info = data?.info;
+  if (!info || typeof info !== "object") {
+    return "{}";
+  }
+  const projected = {};
+  if ("version" in info) projected.version = info.version;
+  if ("home_page" in info) projected.home_page = info.home_page;
+  if ("project_urls" in info) projected.project_urls = info.project_urls;
+  return JSON.stringify({ info: projected });
 }
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
-  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
+  const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
+    jsonPrefixKey: "info",
+    transformBody: projectPypiBody
+  });
   if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null
   };
 }
@@ -3241,20 +4348,72 @@ function treeArchives(ctx) {
 function hasManifest(ctx) {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
+var CHECKSUM_OR_SIG_ASSET = /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i;
+function isBotUploader(uploader) {
+  return uploader !== null && /\[bot\]$/.test(uploader);
+}
+function isCiBuiltRelease(rel) {
+  if (rel.draft || rel.assets.length === 0) return false;
+  let hasChecksum = false;
+  let hasPayload = false;
+  for (const a of rel.assets) {
+    if (!isBotUploader(a.uploader)) return false;
+    if (CHECKSUM_OR_SIG_ASSET.test(a.name)) hasChecksum = true;
+    else hasPayload = true;
+  }
+  return hasChecksum && hasPayload;
+}
 function ciBuiltReleases(ctx) {
   if (ctx._ciBuiltReleases === void 0) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
   return ctx._ciBuiltReleases;
 }
 function computeCiBuiltReleases(ctx) {
-  const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
-  const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some(
-    (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
-      a.name
-    )
+  const published = (ctx.data.releases ?? []).filter((r) => !r.draft && r.assets.length > 0);
+  if (published.length === 0) return { ci: false, checksums: false };
+  const ci = published.every(
+    (r) => r.assets.every((a) => isBotUploader(a.uploader)) && r.assets.some((a) => !CHECKSUM_OR_SIG_ASSET.test(a.name))
   );
+  const checksums = ci && published.every((r) => isCiBuiltRelease(r));
   return { ci, checksums };
+}
+function isVerifiedCiReleaseLink(ctx, link) {
+  if (link.location !== "repo-release") return false;
+  let u;
+  try {
+    u = new URL(link.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+  const segments = u.pathname.split("/");
+  if (segments.length < 7 || segments[3]?.toLowerCase() !== "releases") return false;
+  const fourth = segments[4]?.toLowerCase();
+  let rel;
+  let assetName;
+  try {
+    if (fourth === "download") {
+      const rawTagParts = segments.slice(5, -1);
+      const rawAsset = segments[segments.length - 1] ?? "";
+      if (rawTagParts.length === 0 || !rawAsset) return false;
+      const tag = rawTagParts.map((part) => decodeURIComponent(part)).join("/");
+      assetName = decodeURIComponent(rawAsset);
+      if (!tag || !assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && r.tagName === tag);
+    } else if (fourth === "latest" && segments[5]?.toLowerCase() === "download" && segments.length === 7) {
+      const rawAsset = segments[6] ?? "";
+      if (!rawAsset) return false;
+      assetName = decodeURIComponent(rawAsset);
+      if (!assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && !r.prerelease);
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!rel || !isCiBuiltRelease(rel)) return false;
+  return rel.assets.some((a) => a.name === assetName && isBotUploader(a.uploader));
 }
 function ownerCommits(ctx) {
   const owner = ctx.meta.owner.toLowerCase();
@@ -3297,12 +4456,11 @@ function cachedRunAnywayHits(ctx) {
 }
 function suspiciousArchiveLinks(ctx) {
   if (ctx._suspiciousArchiveLinks !== void 0) return ctx._suspiciousArchiveLinks;
-  const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
-    if (l.location === "repo-release" && ci && checksums) return false;
+    if (l.location === "repo-release" && isVerifiedCiReleaseLink(ctx, l)) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url))
       return false;
@@ -3837,32 +4995,230 @@ var npmRepositoryMismatch = (ctx) => {
   );
 };
 var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
-var pypiRepositoryMismatch = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+var MAX_PYPI_LINK_FILES = 3;
+var PYPI_MANIFEST_PRIORITY = {
+  "pyproject.toml": 0,
+  "setup.cfg": 1,
+  "setup.py": 2
+};
+function readmeOrPathsNamePypi(pypi, meta, readme, tree) {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
   const isPackageDir = (dir) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
   const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
-  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
-    if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    if (PYPI_PROJECT_FILES.has(file)) {
+      return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
+    }
     if (file !== "__init__.py") return false;
     if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+function pypiLinkFiles(data) {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || !meta || readme === void 0 || !tree) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir) => {
+    const words2 = new Set(wordsOf(dir));
+    const shared = [...words2].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== void 0 && words2.has(lastWord) ? 1 : 0);
+  };
+  const rootFiles = [];
+  const byDir = /* @__PURE__ */ new Map();
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1).toLowerCase();
+    const priority = PYPI_MANIFEST_PRIORITY[file];
+    if (priority === void 0) continue;
+    if (parts.length === 1) {
+      rootFiles.push({ path, priority });
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    const existing = byDir.get(dir);
+    if (!existing || priority < existing.priority) {
+      byDir.set(dir, { path, score, priority });
+    }
+  }
+  rootFiles.sort((a, b) => a.priority - b.priority);
+  const [primaryRoot, ...extraRoots] = rootFiles.map((f) => f.path);
+  const nested = [...byDir.values()].sort(
+    (a, b) => b.score - a.score || a.priority - b.priority || a.path.length - b.path.length
+  );
+  const files = [...primaryRoot ? [primaryRoot] : [], ...nested.map((f) => f.path), ...extraRoots];
+  return files.slice(0, MAX_PYPI_LINK_FILES);
+}
+var MAX_SETUP_CALLS = 20;
+var PYPROJECT_NAME_SECTIONS = /* @__PURE__ */ new Set(["project", "tool.poetry", "tool.flit.metadata"]);
+function parsePyprojectNames(text) {
+  const names = [];
+  let section = "";
+  let inMultilineString = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (inMultilineString) {
+      if (line.includes(inMultilineString)) inMultilineString = null;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const triple = line.match(/("""|''')/);
+    if (triple?.[1]) {
+      const delim = triple[1];
+      const first = line.indexOf(delim);
+      const second = line.indexOf(delim, first + 3);
+      if (second === -1) inMultilineString = delim;
+      continue;
+    }
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
+      continue;
+    }
+    if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
+    const keyPattern = section === "tool.flit.metadata" ? /^(?:dist-name|module)\s*=\s*(.+)$/ : /^name\s*=\s*(.+)$/;
+    const kv = line.match(keyPattern);
+    if (!kv?.[1]) continue;
+    const val = kv[1].match(/^"([^"\\]+)"(?:\s*#.*)?$/)?.[1] ?? kv[1].match(/^'([^']+)'(?:\s*#.*)?$/)?.[1];
+    if (val) names.push(val.trim());
+  }
+  return names;
+}
+function parseSetupCfgNames(text) {
+  const names = [];
+  let inMetadata = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (/^\s/.test(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = line.match(/^\[([^\]]+)\](?:\s*[#;].*)?$/);
+    if (header?.[1]) {
+      inMetadata = header[1].trim().toLowerCase() === "metadata";
+      continue;
+    }
+    if (!inMetadata) continue;
+    const kv = line.match(/^name\s*[:=]\s*(.+)$/);
+    if (!kv?.[1]) continue;
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
+    const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
+    if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
+      names.push(unquoted);
+    }
+  }
+  return names;
+}
+function extractSetupCallTopLevel(text, openParenIdx) {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  let out = "";
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = i;
+      i += quoteLen;
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === ch.repeat(3) : text[i] === ch) {
+          i += quoteLen;
+          break;
+        }
+        i++;
+      }
+      if (depth === 1) out += text.slice(start, i);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 1) out += " ";
+      i++;
+      continue;
+    }
+    if (depth === 1) out += ch;
+    i++;
+  }
+  return out;
+}
+function parseSetupPyNames(text) {
+  const names = [];
+  const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
+  for (const match of text.matchAll(callRe)) {
+    if (++calls > MAX_SETUP_CALLS) break;
+    const idx = match.index ?? 0;
+    const lineStart = text.lastIndexOf("\n", idx) + 1;
+    if (text.slice(lineStart, idx).includes("#")) continue;
+    const openParenIdx = idx + match[0].length - 1;
+    const topLevel = extractSetupCallTopLevel(text, openParenIdx);
+    const nameMatch = topLevel.match(
+      /(?:^|[,;\s])name\s*=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:,|$)))/
+    );
+    if (!nameMatch) continue;
+    const literal = nameMatch[1] ?? nameMatch[2];
+    if (literal) {
+      names.push(literal.trim());
+      continue;
+    }
+    const ident = nameMatch[3];
+    if (ident) {
+      const assignRe = new RegExp(`^${escapeRegExp(ident)}\\s*=\\s*(?:"([^"\\\\]+)"|'([^'\\\\]+)')`, "m");
+      const assigned = text.match(assignRe);
+      const val = assigned?.[1] ?? assigned?.[2];
+      if (val) names.push(val.trim());
+    }
+  }
+  return names;
+}
+function fileVouchesForPypi(pypi, file) {
+  const pkgNorm = normalizePypiName(pypi.name);
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  let declared;
+  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
+  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
+  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
+  else return false;
+  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+}
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
@@ -4169,6 +5525,21 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 
 // src/collect.ts
 var MAX_README_BYTES = 512 * 1024;
+var SPECULATIVE_SEARCH_MIN_REMAINING = 5;
+function sameNameSearchPath(repoName) {
+  const q = encodeURIComponent(`${repoName} in:name fork:false`);
+  return `/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`;
+}
+function startSpeculativeSearch(gh, repoName) {
+  return gh.json(sameNameSearchPath(repoName)).then(
+    (value) => ({ ok: true, value }),
+    (error) => ({ ok: false, error })
+  );
+}
+var IMPERSONATION_MAX_STARS = 5e4;
+function skipsImpersonation(meta) {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
 function parseMeta(j) {
   return {
     fullName: j.full_name,
@@ -4221,7 +5592,9 @@ function parseCommits(list) {
 }
 function parseReleases(list) {
   return list.map((r) => ({
+    tagName: typeof r.tag_name === "string" ? r.tag_name : "",
     draft: Boolean(r.draft),
+    prerelease: Boolean(r.prerelease),
     assets: (r.assets ?? []).map((a) => ({
       name: a.name,
       uploader: a.uploader?.login ?? null
@@ -4246,8 +5619,8 @@ async function nullIfBlocked(probe) {
     throw err;
   }
 }
-async function findImpersonation(gh, meta, commits) {
-  if (meta.fork || meta.stars >= 5e4) return null;
+async function findImpersonation(gh, meta, commits, speculativeSearch) {
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
   const foreign = commits?.find(
@@ -4271,8 +5644,14 @@ async function findImpersonation(gh, meta, commits) {
     }
   }
   if (meta.stars < 2e3 && meta.name.length >= 4) {
-    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
-    const s = await gh.json(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    let s;
+    if (speculativeSearch) {
+      const result = await speculativeSearch;
+      if (!result.ok) throw result.error;
+      s = result.value;
+    } else {
+      s = await gh.json(sameNameSearchPath(meta.name));
+    }
     const hit = (s?.items ?? []).find(
       (i) => String(i.name).toLowerCase() === meta.name.toLowerCase() && String(i.full_name).toLowerCase() !== self && (i.stargazers_count ?? 0) >= Math.max(200, meta.stars * 20)
     );
@@ -4307,6 +5686,7 @@ async function collectRepo(ref, deps) {
   const data = {
     ref,
     ...deps.npm ? { npm: deps.npm } : {},
+    ...deps.pypi ? { pypi: deps.pypi } : {},
     missing: [],
     rateLimited: false,
     notFound: false
@@ -4388,6 +5768,7 @@ async function collectRepo(ref, deps) {
   const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
   const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
   const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
+  const canSpeculateSearch = !meta.fork && meta.stars < 2e3 && meta.name.length >= 4 && gh.hasActiveToken && !gh.isWaitOnSearchLimit && !gh.searchRateLimited && (gh.searchRemaining === null || gh.searchRemaining >= SPECULATIVE_SEARCH_MIN_REMAINING) && !gh.signal?.aborted;
   const runTask = async (name, fn) => {
     try {
       await fn();
@@ -4395,31 +5776,73 @@ async function collectRepo(ref, deps) {
       note(name, err);
     }
   };
+  const readmeTask = runTask("readme", async () => {
+    const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+    data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+  });
+  const treeTask = runTask("tree", async () => {
+    const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+    const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
+    data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+  });
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+  const readLinkFiles = async (name, pick, assign) => {
+    await Promise.all([readmeTask, treeTask]);
+    const paths = pick(data);
+    if (paths.length === 0) return;
+    if (gh.signal?.aborted) {
+      note(name, gh.signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    await runTask(name, async () => {
+      const reads = await Promise.allSettled(
+        paths.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        })
+      );
+      assign(
+        reads.flatMap(
+          (read, i) => read.status === "fulfilled" && read.value ? [{ path: paths[i], text: read.value }] : []
+        )
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push(name);
+    });
+  };
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
     }),
-    runTask("readme", async () => {
-      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
-      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
-    }),
-    runTask("commits", async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
-      data.commits = list ? parseCommits(list) : [];
-    }).then(() => {
-      if (gh.signal?.aborted) {
-        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
-        return;
-      }
-      return runTask("impersonation", async () => {
-        data.impersonation = await findImpersonation(gh, meta, data.commits);
+    readmeTask,
+    (() => {
+      const commitsTask = runTask("commits", async () => {
+        const list = await gh.json(`${base}/commits?per_page=${commitsPerPage}`);
+        data.commits = list ? parseCommits(list) : [];
       });
-    }),
-    runTask("tree", async () => {
-      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
-      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
-    }),
+      const speculativeSearch = canSpeculateSearch ? startSpeculativeSearch(gh, meta.name) : void 0;
+      return commitsTask.then(() => {
+        if (gh.signal?.aborted) {
+          note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        return runTask("impersonation", async () => {
+          data.impersonation = await findImpersonation(gh, meta, data.commits, speculativeSearch);
+        });
+      });
+    })(),
+    treeTask,
+    ...deps.npm && !deps.npm.hasProvenance ? [
+      readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
+        data.npmLinkFiles = files;
+      })
+    ] : [],
+    ...deps.pypi ? [
+      readLinkFiles("pypiLinkFiles", pypiLinkFiles, (files) => {
+        data.pypiLinkFiles = files;
+      })
+    ] : [],
     runTask("releases", async () => {
       const list = await gh.json(`${base}/releases?per_page=5`);
       data.releases = list ? parseReleases(list) : [];
@@ -4444,23 +5867,6 @@ async function collectRepo(ref, deps) {
     ] : []
   ];
   await Promise.all(parallelTasks);
-  const linkFiles = npmLinkFiles(data);
-  if (linkFiles.length > 0) {
-    await runTask("npmLinkFiles", async () => {
-      const reads = await Promise.allSettled(
-        linkFiles.map(async (path) => {
-          const encoded = path.split("/").map(encodeURIComponent).join("/");
-          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-        })
-      );
-      data.npmLinkFiles = reads.flatMap(
-        (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
-      );
-      const failed = reads.find((read) => read.status === "rejected");
-      if (failed) throw failed.reason;
-      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
-    });
-  }
   return finalize();
 }
 
@@ -4528,8 +5934,7 @@ async function resolveRegistryTarget(opts) {
     };
   }
   if (!info.repository) {
-    const details = withoutRepo?.(info);
-    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
     return {
       ok: false,
       result: {
@@ -4538,7 +5943,7 @@ async function resolveRegistryTarget(opts) {
         ...packageMeta,
         verdict: "incomplete",
         ...staleIso ? { stale: true } : {},
-        ...details?.extra,
+        ...extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -4576,6 +5981,8 @@ var Checker = class {
   iocPromise;
   iocLoadedAt = 0;
   iocNeedsRetry = false;
+  iocRetrySources = [];
+  iocDiskCheckPromise = null;
   fixedIoc;
   iocDisabled;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -4588,35 +5995,62 @@ var Checker = class {
     this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
+  startIocLoad() {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+      this.iocNeedsRetry = store.needsRetry;
+      if (this.iocNeedsRetry) {
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = [...store.failed, ...store.stale];
+      }
+      return store;
+    }).catch(() => {
+      this.iocNeedsRetry = true;
+      this.iocLoadedAt = Date.now();
+      this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+      return null;
+    });
+    this.iocPromise = p;
+    return p;
+  }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
-        this.iocNeedsRetry = store.needsRetry;
-        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-        return store;
-      }).catch(() => {
-        this.iocNeedsRetry = true;
-        this.iocLoadedAt = Date.now();
-        return null;
-      });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds).then((refreshed) => {
+          if (refreshed && this.iocPromise === currentPromise) {
+            return this.startIocLoad();
+          }
+          return this.iocPromise;
+        }).finally(() => {
+          this.iocDiskCheckPromise = null;
+        });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose() {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
   async check(input, opts = {}) {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : { ok: true, target: input };
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -4628,8 +6062,8 @@ var Checker = class {
       apiCalls: 0,
       checkedAt
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -4639,6 +6073,7 @@ var Checker = class {
         errorLocalized: errLoc
       };
     }
+    const target = parsed.target;
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(void 0, opts.signal);
     let npmInfo;
@@ -4646,6 +6081,7 @@ var Checker = class {
     let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupNpm,
         ecosystem: "npm",
@@ -4674,6 +6110,7 @@ var Checker = class {
       ref = resolved.ref;
       registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupPypi,
         ecosystem: "PyPI",
@@ -4682,7 +6119,15 @@ var Checker = class {
         http: gh.http,
         name: target.name,
         base,
-        signal: opts.signal
+        signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...info.repositoryHost ? { repositoryHost: info.repositoryHost } : {},
+            ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},
+            latestVersion: info.latest
+          }
+        })
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -4697,9 +6142,9 @@ var Checker = class {
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
-      npm: npmInfo
+      npm: npmInfo,
+      pypi: pypiInfo
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;
@@ -4737,23 +6182,40 @@ export {
   __toESM,
   defaultCacheDir,
   Http,
+  levenshtein,
   mapLimited,
   sanitizeInlineText,
   parseLang,
   formatCollectorName,
   localizeCheckError,
+  formatScanScope,
+  localizedConfigSyntaxError,
+  localizedScanPathNotFound,
+  localizedScanUnsupportedPathType,
+  localizedConfigTopLevelObjectError,
+  localizedUnexpectedContentError,
+  localizedScanCwdEmpty,
+  localizedScanCwdNotFound,
+  localizedScanCwdNotDirectory,
+  localizeUnreadableError,
+  formatUpdateIocSummary,
+  hookExpectedJsonObjectError,
   cliHelpText,
   hookHelpText,
   cliInvalidAgentError,
   cliUnknownOptionsError,
   cliMissingTargetError,
+  cliMissingParseCommandError,
+  cliUnknownCommandError,
   cliInvalidScopeError,
   cliLangError,
   githubWebUrlRef,
   githubRefFromString,
+  isTopLevelTargetShortcut,
   parseTarget,
   formatTargetLabel,
   refKey,
+  HOOK_EXTRACT_OPTIONS,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   extractTargets,
