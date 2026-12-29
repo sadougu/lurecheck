@@ -203,6 +203,10 @@ export function parseTarget(input: string): Target | null {
   return null;
 }
 
+export function formatTargetLabel(t: Target): string {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
+
 export function refKey(ref: RepoRef): string {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
