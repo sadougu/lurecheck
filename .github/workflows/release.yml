@@ -46,9 +46,25 @@ jobs:
           fi
 
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+      - name: Verify committed plugin/dist is up to date
+        run: |
+          STATUS="$(git status --porcelain plugin/dist)"
+          if [ -n "$STATUS" ] || ! git diff --exit-code -- plugin/dist; then
+            echo "Error: plugin/dist is out of date with the build output." >&2
+            echo "Run 'npm run build' and commit the updated plugin/dist files." >&2
+            git status --short plugin/dist >&2
+            exit 1
+          fi
+
+      - name: Smoke test bundled CLI
+        run: |
+          node dist/cli.mjs --version
+          node plugin/dist/cli.mjs --version
 
       - name: Pack tarball
         id: pack

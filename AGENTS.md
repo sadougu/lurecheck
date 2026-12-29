@@ -10,7 +10,7 @@ To preserve compatibility with Node.js 20.0–20.10, avoid `import.meta.dirname`
 
 `plugin/dist` is intentionally committed to git because Claude Code marketplace installs execute `${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs` directly without running `npm install`.
 
-Whenever source files change, run `npm run build` and commit the regenerated `plugin/dist` artifacts. CI verifies that `npm run build` introduces no uncommitted drift in `plugin/dist` and smoke-tests both `dist/cli.mjs` and `plugin/dist/cli.mjs`.
+Whenever source files change, run `npm run build` and commit the regenerated `plugin/dist` artifacts. Both CI and release workflows verify that `npm run build` introduces no uncommitted drift in `plugin/dist` and smoke-test both `dist/cli.mjs` and `plugin/dist/cli.mjs`.
 
 ## Local CI Verification
 
@@ -35,6 +35,6 @@ node plugin/dist/cli.mjs --version
 
 ## Formatting and Linting
 
-[Biome](https://biomejs.dev) formats and lints the code; `biome.json` holds the settings. `npm run format` formats files and sorts imports. `npm run lint` checks formatting, import order and lint rules, and treats warnings as errors; CI runs the same command.
+[Biome](https://biomejs.dev) formats and lints the code; `biome.json` holds the settings. `npm run format` formats files and sorts imports. `npm run lint` checks formatting, import order and lint rules, and treats warnings as errors; both CI and release workflows run the same command.
 
 `.git-blame-ignore-revs` lists commits that only reformat code. GitHub skips them in blame views; for local use, run `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
