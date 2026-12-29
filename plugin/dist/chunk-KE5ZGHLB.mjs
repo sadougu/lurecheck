@@ -1592,7 +1592,7 @@ var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
 );
 var UV_TOOL_VALUE_FLAGS = words(
-  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable --with-executables-from -C --config-setting --env-file --bin-dir --tool-dir"
+  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
 );
 var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...UV_TOOL_VALUE_FLAGS,
@@ -1629,11 +1629,13 @@ function consumeUvWith(args, i, out, opts) {
   const a = args[i];
   let spec = null;
   let next = i;
-  if (a === "--with" || a === "-w") {
+  if (a === "--with" || a === "-w" || a === "--with-executables-from") {
     if (args[i + 1]) spec = args[++next];
     else return i;
   } else if (a.startsWith("--with=")) {
     spec = a.slice(7);
+  } else if (a.startsWith("--with-executables-from=")) {
+    spec = a.slice("--with-executables-from=".length);
   } else if (a.startsWith("-w=")) {
     spec = a.slice(3);
   } else if (a.startsWith("-w") && a.length > 2) {

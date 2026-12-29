@@ -787,7 +787,7 @@ const UV_TOOL_VALUE_FLAGS = words(
   "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links " +
     "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
     "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
-    "--with-executables-from -C --config-setting --env-file --bin-dir --tool-dir",
+    "-C --config-setting --env-file --bin-dir --tool-dir",
 );
 
 const UV_RUN_VALUE_FLAGS = new Set([
@@ -843,11 +843,13 @@ function consumeUvWith(args: string[], i: number, out: Target[], opts: { skipCom
   const a = args[i]!;
   let spec: string | null = null;
   let next = i;
-  if (a === "--with" || a === "-w") {
+  if (a === "--with" || a === "-w" || a === "--with-executables-from") {
     if (args[i + 1]) spec = args[++next]!;
     else return i;
   } else if (a.startsWith("--with=")) {
     spec = a.slice(7);
+  } else if (a.startsWith("--with-executables-from=")) {
+    spec = a.slice("--with-executables-from=".length);
   } else if (a.startsWith("-w=")) {
     spec = a.slice(3);
   } else if (a.startsWith("-w") && a.length > 2) {
