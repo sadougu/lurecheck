@@ -728,6 +728,15 @@ function extractHeredocSubstitutions(body: string, depth: number): string[] {
   return extracted;
 }
 
+/** Reserved words that introduce a command in command position (so `case` after them still opens a `case` block). */
+const CASE_CMD_PREFIX = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
+
+interface CaseFrame {
+  parenDepth: number;
+  state: "word" | "in" | "pattern" | "body";
+  patternStart: boolean;
+}
+
 /** Index of the line break before a here-document's closing delimiter line, or -1. `from` is the line break before its body. */
 function heredocEnd(command: string, from: number, delimiter: string, stripTabs: boolean): number {
   for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
@@ -739,10 +748,10 @@ function heredocEnd(command: string, from: number, delimiter: string, stripTabs:
 }
 
 /**
- * Scans the `$(...)` substitution opened at `start`, following quotes, escapes, comments, here-documents and nested
- * substitutions; null when it is never closed. Here-document text is left out of `commands` only for a simple `cat`
- * command (such as `git commit -m "$(cat <<'EOF' ...)"`); unquoted `cat` bodies are still scanned for `$(...)` and
- * backtick substitutions, and all other commands/pipes fail closed so their bodies remain in `commands`.
+ * Scans the `$(...)` substitution opened at `start`, following quotes, escapes, comments, here-documents, POSIX `case`
+ * patterns and nested substitutions; null when it is never closed. Here-document text is left out of `commands` only for
+ * a simple `cat` command (such as `git commit -m "$(cat <<'EOF' ...)"`); unquoted `cat` bodies are still scanned for
+ * `$(...)` and backtick substitutions, and all other commands/pipes fail closed so their bodies remain in `commands`.
  */
 function scanDollarParen(command: string, start: number, depth: number): Substitution | null {
   let parenDepth = 1;
@@ -751,6 +760,65 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
   let copied = start + 2;
   let lineStart = start + 2;
   const heredocs: { delimiter: string; stripTabs: boolean; quoted: boolean }[] = [];
+  const caseStack: CaseFrame[] = [];
+  let cmdPos = true;
+  let inWord = false;
+  let wordPlain = true;
+  let word = "";
+
+  const topCaseAtDepth = (): CaseFrame | undefined => {
+    const top = caseStack[caseStack.length - 1];
+    return top && top.parenDepth === parenDepth ? top : undefined;
+  };
+
+  const finishWord = () => {
+    if (!inWord) return;
+    const w = wordPlain ? word : "";
+    inWord = false;
+    wordPlain = true;
+    word = "";
+
+    const top = topCaseAtDepth();
+    if (top) {
+      if (top.state === "word") {
+        top.state = "in";
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "in") {
+        if (w === "in") {
+          top.state = "pattern";
+          top.patternStart = true;
+        } else {
+          caseStack.pop();
+        }
+        cmdPos = false;
+        return;
+      }
+      if (top.state === "pattern") {
+        if (top.patternStart && w === "esac") {
+          caseStack.pop();
+          cmdPos = false;
+        } else {
+          top.patternStart = false;
+        }
+        return;
+      }
+    }
+
+    if (cmdPos) {
+      if (w === "case") {
+        caseStack.push({ parenDepth, state: "word", patternStart: false });
+        cmdPos = false;
+      } else if (w === "esac" && top?.state === "body") {
+        caseStack.pop();
+        cmdPos = false;
+      } else {
+        cmdPos = CASE_CMD_PREFIX.has(w);
+      }
+    }
+  };
+
   for (let j = start + 2; j < command.length; j++) {
     const ch = command[j]!;
     if (innerQuote === "'") {
@@ -758,12 +826,29 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       continue;
     }
     if (ch === "\\") {
+      if (!innerQuote) {
+        const next = command[j + 1];
+        if (next === "\n") {
+          j++;
+          continue;
+        }
+        if (next === "\r" && command[j + 2] === "\n") {
+          j += 2;
+          continue;
+        }
+        inWord = true;
+        wordPlain = false;
+      }
       j++;
       continue;
     }
     if (ch === "`") {
       const sub = scanBacktick(command, j, innerQuote !== null);
       if (!sub) return null;
+      if (!innerQuote) {
+        inWord = true;
+        wordPlain = false;
+      }
       j = sub.end;
       continue;
     }
@@ -779,11 +864,27 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
     }
     if (ch === "'" || ch === '"') {
       innerQuote = ch;
-    } else if (ch === "#" && (j === start + 2 || /[\s;|&()]/.test(command[j - 1]!))) {
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
+      const sub = scanDollarParen(command, j, depth + 1);
+      if (!sub) return null;
+      commands += command.slice(copied, j + 2) + sub.commands;
+      copied = sub.end;
+      // Look inside the substitution only: searching back from its end would read the whole command again each time.
+      const lastNl = sub.raw.lastIndexOf("\n");
+      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
+      j = sub.end;
+      inWord = true;
+      wordPlain = false;
+    } else if (ch === "#" && !inWord) {
       const eol = command.indexOf("\n", j);
       if (eol === -1) return null;
       j = eol - 1;
+    } else if (ch === " " || ch === "\t" || ch === "\r") {
+      finishWord();
     } else if (ch === "<" && command[j + 1] === "<") {
+      finishWord();
       if (command[j + 2] === "<") {
         j += 2;
         continue;
@@ -791,7 +892,14 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       const spec = parseHeredocOperator(command, j);
       if (spec) heredocs.push({ delimiter: spec.delimiter, stripTabs: spec.stripTabs, quoted: spec.quoted });
       j += spec ? spec.length - 1 : 1;
+    } else if (ch === "<" || ch === ">") {
+      finishWord();
+      const next = command[j + 1];
+      if ((ch === ">" && (next === "&" || next === "|")) || (ch === "<" && next === "&")) {
+        j++;
+      }
     } else if (ch === "\n") {
+      finishWord();
       const isData = heredocs.length > 0 && isInertCatHeredocHeader(command.slice(lineStart, j));
       const bodyStart = j;
       const extractedSubsts: string[] = [];
@@ -812,10 +920,57 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
         copied = j;
       }
       lineStart = j + 1;
+      const top = topCaseAtDepth();
+      if (!top || top.state === "body") cmdPos = true;
+    } else if (ch === ";") {
+      finishWord();
+      const top = topCaseAtDepth();
+      const next = command[j + 1];
+      if (top?.state === "body" && (next === ";" || next === "&")) {
+        if (next === ";" && command[j + 2] === "&") j += 2;
+        else j++;
+        top.state = "pattern";
+        top.patternStart = true;
+        cmdPos = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === "|" || ch === "&") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.patternStart = false;
+      } else {
+        if (top && (top.state === "word" || top.state === "in")) caseStack.pop();
+        cmdPos = true;
+      }
     } else if (ch === "(") {
-      parenDepth++;
-    } else if (ch === ")" && --parenDepth === 0) {
-      return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern" && top.patternStart) {
+        top.patternStart = false;
+      } else {
+        parenDepth++;
+        if (top?.state !== "pattern") cmdPos = true;
+      }
+    } else if (ch === ")") {
+      finishWord();
+      const top = topCaseAtDepth();
+      if (top?.state === "pattern") {
+        top.state = "body";
+        cmdPos = true;
+      } else if (--parenDepth === 0) {
+        return { commands: commands + command.slice(copied, j), raw: command.slice(start + 2, j), end: j };
+      } else {
+        cmdPos = false;
+      }
+    } else {
+      inWord = true;
+      if (wordPlain) {
+        if (word.length < 6) word += ch;
+        else wordPlain = false;
+      }
     }
   }
   return null;
