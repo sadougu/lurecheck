@@ -1094,7 +1094,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-YFQI7VP5.mjs");
+      const { runMcpServer } = await import("./mcp-NVIA6WJC.mjs");
       await runMcpServer();
       return -1;
     }
