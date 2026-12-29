@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
+[English](../../README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
 </div>
 
@@ -302,7 +302,7 @@ lurecheck 没有自己的服务器，也不收集任何数据。它从你的电�
 
 GitHub 一直在清理这些仓库，所以两次用到的 200 个恶意仓库并不相同。首次评测唯一的误报是 `jellyfin-media-player`，它链接的是自己的每日构建；之后规则为此做了调整，所以严格来说只有首次评测完全没有受到调整的影响。这些数字只适用于 FakeGit 这类诱饵，不代表对所有恶意软件的效果。
 
-所有评测的汇总都在 [`eval/summary/`](eval/summary)。
+所有评测的汇总都在 [`eval/summary/`](../../eval/summary)。
 
 <details>
 <summary>自己运行评测（需要 GitHub token，大约半小时）</summary>
@@ -336,8 +336,8 @@ npm run typecheck
 npm run build     # 打包 dist/，并复制到 plugin/dist/
 ```
 
-请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
+请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](../../AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)

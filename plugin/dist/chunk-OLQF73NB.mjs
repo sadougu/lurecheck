@@ -940,6 +940,9 @@ function parseTarget(input) {
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
+function formatTargetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
@@ -2237,13 +2240,6 @@ var GitHubClient = class _GitHubClient {
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
-  }
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget) {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
   }
   async activeToken() {
     if (this.state.tokenInvalid) return null;
@@ -3621,7 +3617,8 @@ function npmLinkFiles(data) {
   const files = [...root ? [root] : [], ...nested.map((f) => f.path)];
   if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
   const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
-  return own ? [own] : files.slice(0, 2);
+  if (!own) return files.slice(0, 2);
+  return root ? [own, root] : [own];
 }
 var NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
 var NPM_NAME2 = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
@@ -4320,6 +4317,7 @@ async function collectRepo(ref, deps) {
       );
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
     });
   }
   return finalize();
@@ -4622,6 +4620,7 @@ export {
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,
+  formatTargetLabel,
   refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,

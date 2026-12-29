@@ -3,7 +3,7 @@ import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
-import { githubWebUrlRef, parseTarget, refKey } from "./target.js";
+import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
@@ -75,10 +75,6 @@ function inspectTarget(r: CheckResult): string {
   return sanitizeInlineText(r.repo ?? r.target);
 }
 
-function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
-
 function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
   const joined = targets.join(" ");
   return plugin
@@ -92,7 +88,7 @@ function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
 
 function truncationLine(checkedCount: number, uncheckedTargets: Target[], lang: Lang): string {
   const total = checkedCount + uncheckedTargets.length;
-  const shown = uncheckedTargets.slice(0, 5).map(formatTargetId);
+  const shown = uncheckedTargets.slice(0, 5).map(formatTargetLabel);
   const extra = uncheckedTargets.length - shown.length;
   const list =
     extra > 0
@@ -112,7 +108,7 @@ function truncationReasonText(
   opts: { plugin?: boolean } = {},
 ): string {
   const line = truncationLine(checkedCount, uncheckedTargets, lang);
-  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetId), lang, opts.plugin);
+  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin);
   return `[lurecheck]\n${line}\n${tail}`;
 }
 
