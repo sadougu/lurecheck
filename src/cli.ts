@@ -9,7 +9,7 @@ import {
   cliUnknownOptionsError,
   parseLang,
 } from "./i18n.js";
-import { extractTargets } from "./parse-command.js";
+import { extractTargets, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, formatInspectReport, formatResult, formatScanReport } from "./report.js";
 import {
   inspectLocalConfigs,
@@ -257,12 +257,42 @@ async function cmdScan(flags: Flags, command: "scan" | "inspect" = "scan"): Prom
 }
 
 function cmdParse(args: string[]): number {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
-    return 0;
+  let mode: "hook" | "all" = "hook";
+  let sawDoubleDash = false;
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i]!;
+    if (a === "--") {
+      sawDoubleDash = true;
+      i++;
+      break;
+    }
+    if (a === "--all") {
+      mode = "all";
+      i++;
+    } else if (a === "--hook") {
+      mode = "hook";
+      i++;
+    } else if (i === 0 && args.length === 1 && (a === "--help" || a === "-h")) {
+      console.log(cliHelpText(VERSION, detectLang(null)));
+      return 0;
+    } else {
+      break;
+    }
   }
-  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
-  const targets = extractTargets(cmdArgs.join(" "));
+  let cmdArgs = args.slice(i);
+  // Also allow trailing `--all` / `--hook` after a single quoted command string (e.g. `lurecheck parse "npm i x" --all`).
+  if (
+    !sawDoubleDash &&
+    cmdArgs.length >= 2 &&
+    /\s/.test(cmdArgs[0]!) &&
+    cmdArgs.slice(1).every((a) => a === "--all" || a === "--hook")
+  ) {
+    for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
+    cmdArgs = [cmdArgs[0]!];
+  }
+  const targets =
+    mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
   return 0;
 }

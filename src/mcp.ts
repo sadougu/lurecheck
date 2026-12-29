@@ -352,10 +352,20 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
     },
     async ({ command, lang }) => {
       const activeLang = resolveLang(lang);
-      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
+      const { targets, truncated, depthExceeded, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
         limit: MAX_COMMAND_TARGETS,
       });
+      const depthWarning =
+        activeLang === "zh"
+          ? "警告：命令的 shell 嵌套层数超出了检查深度限制，部分嵌套子命令未能检查。"
+          : "WARNING: Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
       if (targets.length === 0) {
+        if (truncated) {
+          return {
+            content: [{ type: "text", text: depthWarning }],
+            structuredContent: { results: [], truncated: true, totalTargets: totalCount, uncheckedTargets: [] },
+          };
+        }
         const emptyText =
           activeLang === "zh"
             ? "未在该命令中发现 GitHub 仓库、npm 包或 PyPI 包。"
@@ -368,12 +378,15 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       const textParts = results.map((r) => formatResult(r, activeLang, false));
       const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetLabel(t)));
-      if (truncated) {
+      if (uncheckedIds.length > 0) {
         const warning =
           activeLang === "zh"
             ? `警告：命令包含 ${totalCount} 个独立目标，仅检查了前 ${targets.length} 个。未检查的目标（${uncheckedIds.length} 个）：${uncheckedIds.join("、")}。运行前请使用 check_repo 检查剩余目标。`
             : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
         textParts.push(warning);
+      }
+      if (depthExceeded) {
+        textParts.push(depthWarning);
       }
       return {
         content: [{ type: "text", text: textParts.join("\n\n") }],

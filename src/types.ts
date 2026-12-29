@@ -295,7 +295,9 @@ export interface ReleaseAsset {
 }
 
 export interface ReleaseInfo {
+  tagName?: string;
   draft: boolean;
+  prerelease?: boolean;
   assets: ReleaseAsset[];
 }
 
