@@ -129,7 +129,7 @@ Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Code
 
 Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
 
-Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo.
+Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo. Lo que haya encontrado antes de agotarse el tiempo sigue contando.
 
 ### Comandos que revisa
 
