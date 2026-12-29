@@ -24,6 +24,8 @@ export interface TransportOptions {
    * with this key closes (e.g. `"info"` for `{"info":{...}}`), then cancel the stream early.
    */
   jsonPrefixKey?: string;
+  /** With `jsonPrefixKey`: read up to this many bytes more, and return the whole body if it ends within them. */
+  jsonPrefixExtraBytes?: number;
 }
 
 export type Transport = (
@@ -166,6 +168,9 @@ export async function readResponseBody(
   }
   if (!res.body) {
     const text = await res.text();
+    if (whole && Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`Response body exceeds ${maxBytes} bytes`);
+    }
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   }
   const reader = res.body.getReader();
@@ -210,6 +215,7 @@ export async function readJsonObjectPrefix(
   key: string,
   maxBytes = DEFAULT_MAX_BODY_BYTES,
   whole = true,
+  extraBytes = 0,
 ): Promise<string> {
   if (maxBytes <= 0 || !res.body) {
     return readResponseBody(res, maxBytes, whole);
@@ -349,6 +355,16 @@ export async function readJsonObjectPrefix(
         break;
       }
     }
+    // A short body is worth having whole; a long one is not worth the wait.
+    for (let extra = 0; extracted !== null && extra < extraBytes && total < maxBytes; ) {
+      const next = await reader.read().catch(() => null);
+      if (!next) break;
+      const { done, value } = next;
+      if (done) return decodeChunks(chunks, total);
+      chunks.push(value);
+      total += value.byteLength;
+      extra += value.byteLength;
+    }
   } finally {
     if (extracted !== null || truncated) {
       await reader.cancel().catch(() => {});
@@ -370,7 +386,13 @@ export const fetchTransport: Transport = async (url, headers, signal, opts) => {
   }
   const body =
     opts?.jsonPrefixKey && res.status === 200
-      ? await readJsonObjectPrefix(res, opts.jsonPrefixKey, opts.maxBodyBytes, opts.maxBodyBytes === undefined)
+      ? await readJsonObjectPrefix(
+          res,
+          opts.jsonPrefixKey,
+          opts.maxBodyBytes,
+          opts.maxBodyBytes === undefined,
+          opts.jsonPrefixExtraBytes,
+        )
       : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
   return { status: res.status, headers: out, body };
 };
@@ -385,8 +407,9 @@ function keyFor(url: string, accept: string): string {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
 }
 
-function cacheKeyFor(url: string, accept: string, authed: boolean): string {
-  return authed ? `${keyFor(url, accept)}_a` : keyFor(url, accept);
+function cacheKeyFor(url: string, accept: string, authed: boolean, variant?: string): string {
+  const key = keyFor(url, variant ? `${accept} ${variant}` : accept);
+  return authed ? `${key}_a` : key;
 }
 
 /** File name for a recorded fixture: readable prefix + hash. */
@@ -505,6 +528,10 @@ export interface HttpGetOptions {
    * property with this key closes (e.g. `"info"`), then cancels the stream early.
    */
   jsonPrefixKey?: string;
+  /** With `jsonPrefixKey`: read up to this many bytes more, and return the whole body if it ends within them. */
+  jsonPrefixExtraBytes?: number;
+  /** Keeps a projection of a URL apart from the cached full response of the same URL. */
+  cacheVariant?: string;
   /** Optional projection hook applied to 200 responses before caching in memory and on disk. */
   transformBody?: (body: string, res: HttpResponse) => string;
 }
@@ -579,7 +606,7 @@ export class Http {
       }
     }
 
-    const cacheKey = cacheKeyFor(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed, opts?.cacheVariant);
     // LURECHECK_CACHE_TTL_MS lets an evaluation re-score cached responses without touching the network.
     // Respect explicit ttlMs === 0 (forced revalidation, e.g. update-ioc).
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
@@ -737,6 +764,7 @@ export class Http {
           ? {
               ...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
               ...(opts.jsonPrefixKey !== undefined ? { jsonPrefixKey: opts.jsonPrefixKey } : {}),
+              ...(opts.jsonPrefixExtraBytes !== undefined ? { jsonPrefixExtraBytes: opts.jsonPrefixExtraBytes } : {}),
             }
           : undefined;
       res = await this.transport(url, reqHeaders, signal, transportOpts);

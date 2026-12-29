@@ -616,13 +616,16 @@ describe("GitHubClient lazy async token discovery", () => {
     const ghAuthHeaders: Array<string | undefined> = [];
     const seenBeforeRegistryResolve: Array<{ url: string; ghCalls: number }> = [];
     const releaseRegistry: Array<() => void> = [];
+    let released = false;
 
     const transport: Transport = async (url, headers): Promise<HttpResponse> => {
       if (url.startsWith("https://registry.npmjs.org/") || url.startsWith("https://pypi.org/")) {
         seenBeforeRegistryResolve.push({ url, ghCalls: childProcessMock.execFile.mock.calls.length });
-        await new Promise<void>((resolve) => {
-          releaseRegistry.push(resolve);
-        });
+        if (!released) {
+          await new Promise<void>((resolve) => {
+            releaseRegistry.push(resolve);
+          });
+        }
         if (url.startsWith("https://registry.npmjs.org/")) {
           return {
             status: 200,
@@ -678,6 +681,7 @@ describe("GitHubClient lazy async token discovery", () => {
 
     // Finish gh before registry responses resolve so GitHub calls use the prefetched token immediately.
     finishGh(null, "gho_prefetched\n", "");
+    released = true;
     for (const release of releaseRegistry) release();
 
     const [npmRes, pypiRes] = await Promise.all([pNpm, pPypi]);
@@ -2929,7 +2933,47 @@ describe("PyPI streaming prefix extraction and trimmed caching", () => {
     }
   });
 
-  it("caches only trimmed three-field PyPI metadata in memory and on disk while preserving ETag 304 revalidation", async () => {
+  it("reads the dates of a short PyPI release history and gives up on a long one", async () => {
+    const info = { version: "1.0.0", project_urls: { Source: "https://github.com/acme/tool" } };
+    const file = { upload_time_iso_8601: "2026-11-17T10:00:00Z" };
+    const lookup = async (rest: Record<string, unknown>, failAfter = Number.POSITIVE_INFINITY) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ info, ...rest }));
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= bytes.length) return controller.close();
+          if (sent >= failAfter) return controller.error(new Error("connection reset"));
+          controller.enqueue(bytes.slice(sent, sent + 16_384));
+          sent += 16_384;
+        },
+      });
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream, { status: 200 }));
+      try {
+        return { result: await lookupPypi(new Http({ cacheDir: null }), "tool"), sent };
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    };
+    const repository = { owner: "acme", repo: "tool" };
+
+    const short = await lookup({ releases: { "1.0.0": [file] }, urls: [file] });
+    expect(short.result).toEqual({
+      name: "tool",
+      repository,
+      latest: "1.0.0",
+      createdAt: "2026-11-17T10:00:00Z",
+      publishedAt: "2026-11-17T10:00:00Z",
+    });
+
+    const long = await lookup({ releases: { "1.0.0": [{ ...file, comment_text: "x".repeat(4_000_000) }] } });
+    expect(long.result).toEqual({ name: "tool", repository, latest: "1.0.0" });
+    expect(long.sent).toBeLessThan(400_000);
+
+    const cut = await lookup({ releases: { "1.0.0": [{ ...file, comment_text: "x".repeat(200_000) }] } }, 50_000);
+    expect(cut.result).toEqual({ name: "tool", repository, latest: "1.0.0" });
+  });
+
+  it("caches only trimmed PyPI metadata in memory and on disk while preserving ETag 304 revalidation", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-cache-"));
     try {
       const seenIfNoneMatch: Array<string | undefined> = [];
@@ -2971,7 +3015,7 @@ describe("PyPI streaming prefix extraction and trimmed caching", () => {
         latest: "2.10.0",
       });
 
-      // Inspect the disk cache entry: must be compact (< 2 KB), trimmed to 3 fields, and keep etag.
+      // Inspect the disk cache entry: must be compact (< 2 KB), trimmed to 3 fields and the dates, and keep etag.
       const files = readdirSync(join(dir, "http"));
       expect(files).toHaveLength(1);
       const cachePath = join(dir, "http", files[0]!);
@@ -2992,6 +3036,7 @@ describe("PyPI streaming prefix extraction and trimmed caching", () => {
             Homepage: "https://docs.pydantic.dev/",
           },
         },
+        times: {},
       });
 
       // Expire the cache entry on disk and use a fresh Http instance to verify If-None-Match + 304.

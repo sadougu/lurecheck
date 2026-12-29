@@ -236,7 +236,7 @@ lurecheck scan · project
 | 类别 | 加分的规则 |
 |---|---|
 | **压缩包和链接** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（如 `Software_v1.8.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、短链接）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
-| **包和 agent 的自我描述** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（包声称属于某个仓库，那个仓库却从没提到它；对 npm 包，也包括仓库里的包用的是另一个名字）、`AGENT_ARTIFACT_AS_BINARY`（自称 skill 或 MCP server，却没有清单文件，要靠压缩包安装） |
+| **包和 agent 的自我描述** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（包声称属于某个仓库，那个仓库却从没提到它；对 npm 包，也包括仓库里的包用的是另一个名字）、`AGENT_ARTIFACT_AS_BINARY`（自称 skill 或 MCP server，却没有清单文件，要靠压缩包安装）、`NEWLY_PUBLISHED_PACKAGE`（包或它的最新版本发布不到 48 小时） |
 | **历史和身份** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
 | **热度和话术** | `STAR_BURST_THEN_FLAT`、`STARS_WITHOUT_ENGAGEMENT`、`FAKE_METRIC_BADGES`、`BYPASS_WARNINGS_COACHING`、`PIRACY_BAIT`、`ISSUES_DISABLED` |
 
@@ -244,7 +244,7 @@ lurecheck scan · project
 |---|---|
 | `VERIFIED_ORGANIZATION` | 由已验证域名的 GitHub 组织发布 |
 | `OFFICIAL_MCP_REGISTRY` | 登记在官方 MCP Registry；厂商自己的域名比 `io.github.*` 更有分量 |
-| `NPM_PROVENANCE` | npm 包带有来源证明（只检查有没有，不验证签名） |
+| `NPM_PROVENANCE` | npm 包带有来源证明，且证明里的仓库就是它声称的仓库（不验证签名） |
 | `CI_BUILT_RELEASES` | 发布文件由 CI 上传；带校验和或签名时减分更多 |
 | `ESTABLISHED_OWNER` | 账号注册满三年，且有 100 个以上关注者 |
 | `ORGANIC_ENGAGEMENT` | 有人 fork、关注和提 issue |
@@ -256,8 +256,8 @@ lurecheck scan · project
 ## 命令参考
 
 ```text
-lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
 lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
@@ -266,7 +266,7 @@ lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 
 **目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。
 
-`--no-ioc` 会关闭已知恶意名单。输出接到管道，或加上 `--json` 时，结果是 JSON。
+`--no-ioc` 会关闭已知恶意名单。输出接到管道，或加上 `--json` 时，结果是 JSON。`--min-package-age-hours <小时>` 用来调整 npm、PyPI 包发布多久以内算新包，设为 `0` 则关闭这个信号。
 
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
@@ -274,6 +274,7 @@ lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 | `LURECHECK_ALLOW` | | 即使是 `high`，hook 也放行的目标，用逗号分隔 |
 | `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 时，hook 对 `high` 目标改为询问 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | hook 检查的时间上限（毫秒） |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | 发布不到这个小时数的包或版本算新包，等同于 `--min-package-age-hours`；设为 `0` 关闭 |
 | `LURECHECK_IOC_FILE` | | 你自己的黑名单，每行一个 `owner/repo` 或链接 |
 | `LURECHECK_NO_IOC` | | 设为 `1` 关闭已知恶意名单，等同于 `--no-ioc` |
 | `LURECHECK_NO_GH` | | 设为 `1` 时不向 `gh` 命令行索取 token |

@@ -27,11 +27,15 @@ import type {
 } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
+export const DEFAULT_MIN_PACKAGE_AGE_HOURS = 48;
+
 export interface RuleContext {
   data: RepoData;
   meta: RepoMeta;
   readme: ReadmeStats | null;
   now: Date;
+  /** Minimum package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
+  minPackageAgeHours?: number;
   /** Lower-cased canonical owner plus any GitHub-confirmed redirect alias owner (from data.ref). */
   selfOwners?: string[];
   /** Lazy per-context caches for derived helpers (internal). */
@@ -1365,6 +1369,110 @@ const generatedUsername: Rule = ({ meta }) => {
   );
 };
 
+function packageAgeHours(ts: string | null | undefined, now: Date): number | null {
+  if (typeof ts !== "string" || !ts.trim()) return null;
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) return null;
+  const hours = (now.getTime() - ms) / 3_600_000;
+  if (hours < 0) return null;
+  return hours;
+}
+
+function formatAgeDuration(hours: number, lang: "en" | "zh"): string {
+  if (hours < 1) {
+    const mins = Math.max(0, Math.round(hours * 60));
+    return lang === "zh" ? `${mins} 分钟` : `${mins} minute${mins === 1 ? "" : "s"}`;
+  }
+  const rounded = Math.round(hours);
+  return lang === "zh" ? `${rounded} 小时` : `${rounded} hour${rounded === 1 ? "" : "s"}`;
+}
+
+/**
+ * Evaluates npm/PyPI package creation and latest-release age against `minPackageAgeHours`.
+ * Shared between `RULES` and repo-less early-return paths in `Checker.check`.
+ */
+export function newlyPublishedPackageEvidence(
+  data: Pick<RepoData, "npm" | "pypi">,
+  now: Date,
+  minPackageAgeHours = DEFAULT_MIN_PACKAGE_AGE_HOURS,
+): Evidence | null {
+  const threshold =
+    typeof minPackageAgeHours === "number" && Number.isFinite(minPackageAgeHours)
+      ? minPackageAgeHours
+      : DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  if (threshold <= 0) return null;
+
+  const pkg = data.npm
+    ? { ecosystem: "npm" as const, ...data.npm }
+    : data.pypi
+      ? { ecosystem: "PyPI" as const, ...data.pypi }
+      : null;
+  if (!pkg) return null;
+
+  const pkgDisplay = sanitizeInlineText(pkg.name, 120);
+  const verDisplay = pkg.latest ? sanitizeInlineText(pkg.latest, 80) : "";
+  const thresholdEn = `${threshold} hour${threshold === 1 ? "" : "s"}`;
+
+  const createdAgeHours = packageAgeHours(pkg.createdAt, now);
+  if (createdAgeHours !== null && createdAgeHours < threshold) {
+    return ev(
+      "NEWLY_PUBLISHED_PACKAGE",
+      "signal",
+      30,
+      {
+        en: `${pkg.ecosystem} package is less than ${thresholdEn} old`,
+        zh: `${pkg.ecosystem} 包首次发布不到 ${threshold} 小时`,
+      },
+      {
+        en: `${pkgDisplay} was first published ${formatAgeDuration(createdAgeHours, "en")} ago (minimum age threshold: ${threshold}h).`,
+        zh: `${pkgDisplay} 首次发布于 ${formatAgeDuration(createdAgeHours, "zh")} 前（最低包龄阈值：${threshold} 小时）。`,
+      },
+      {
+        ecosystem: pkg.ecosystem.toLowerCase(),
+        package: pkg.name,
+        ...(pkg.latest ? { version: pkg.latest } : {}),
+        kind: "package-created",
+        createdAt: pkg.createdAt,
+        ...(pkg.publishedAt ? { publishedAt: pkg.publishedAt } : {}),
+        ageHours: Math.round(createdAgeHours * 10) / 10,
+        minPackageAgeHours: threshold,
+      },
+    );
+  }
+
+  const publishedAgeHours = packageAgeHours(pkg.publishedAt, now);
+  if (publishedAgeHours !== null && publishedAgeHours < threshold) {
+    const versionSuffix = verDisplay ? `@${verDisplay}` : "";
+    return ev(
+      "NEWLY_PUBLISHED_PACKAGE",
+      "signal",
+      15,
+      {
+        en: `Latest ${pkg.ecosystem} release is less than ${thresholdEn} old`,
+        zh: `最新 ${pkg.ecosystem} 版本发布不到 ${threshold} 小时`,
+      },
+      {
+        en: `${pkgDisplay}${versionSuffix} was published ${formatAgeDuration(publishedAgeHours, "en")} ago (minimum age threshold: ${threshold}h).`,
+        zh: `${pkgDisplay}${versionSuffix} 发布于 ${formatAgeDuration(publishedAgeHours, "zh")} 前（最低包龄阈值：${threshold} 小时）。`,
+      },
+      {
+        ecosystem: pkg.ecosystem.toLowerCase(),
+        package: pkg.name,
+        ...(pkg.latest ? { version: pkg.latest } : {}),
+        kind: "latest-release",
+        ...(pkg.createdAt ? { createdAt: pkg.createdAt } : {}),
+        publishedAt: pkg.publishedAt,
+        ageHours: Math.round(publishedAgeHours * 10) / 10,
+        minPackageAgeHours: threshold,
+      },
+    );
+  }
+
+  return null;
+}
+
+const newlyPublishedPackage: Rule = (ctx) => newlyPublishedPackageEvidence(ctx.data, ctx.now, ctx.minPackageAgeHours);
+
 // ---------------------------------------------------------------- trust
 
 const verifiedOrg: Rule = ({ data }) => {
@@ -1491,6 +1599,7 @@ export const RULES: Rule[] = [
   newOwner,
   throwawayOwner,
   generatedUsername,
+  newlyPublishedPackage,
   verifiedOrg,
   mcpRegistry,
   ciReleases,
@@ -1499,7 +1608,13 @@ export const RULES: Rule[] = [
   npmProvenance,
 ];
 
-export function runRules(data: RepoData, now = new Date()): Evidence[] {
+export interface RunRulesOptions {
+  /** Minimum npm/PyPI package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
+  minPackageAgeHours?: number;
+}
+
+export function runRules(data: RepoData, now = new Date(), opts: RunRulesOptions = {}): Evidence[] {
+  const minPackageAgeHours = opts.minPackageAgeHours ?? DEFAULT_MIN_PACKAGE_AGE_HOURS;
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: undefined as never, readme: null, now })!] : [];
   const canonicalRef: RepoRef = { owner: data.meta.owner, repo: data.meta.name };
   const sameAsCanonical =
@@ -1512,6 +1627,7 @@ export function runRules(data: RepoData, now = new Date()): Evidence[] {
     meta: data.meta,
     readme: data.readme !== undefined ? readmeStats(data.readme, canonicalRef, aliases) : null,
     now,
+    minPackageAgeHours,
     selfOwners,
   };
   const out: Evidence[] = [];

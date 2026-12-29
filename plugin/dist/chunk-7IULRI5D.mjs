@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-NR2CGDS6.mjs";
+} from "./chunk-HTURDLQ3.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -15,6 +15,7 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMinPackageAgeError,
   cliMissingParseCommandError,
   cliMissingTargetError,
   cliUnknownCommandError,
@@ -39,11 +40,12 @@ import {
   localizedUnexpectedContentError,
   mapLimited,
   parseLang,
+  parseMinPackageAgeHours,
   parseTarget,
   refKey,
   runLocalMarkdownRules,
   sanitizeInlineText
-} from "./chunk-7YO6AGBE.mjs";
+} from "./chunk-NMO4VTJI.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1002,12 +1004,27 @@ function applyLangValue(f, raw) {
     f.langError = { kind: "unsupported", value: raw };
   }
 }
+function applyMinPackageAgeValue(f, raw) {
+  if (raw === null || !raw.trim()) {
+    f.minPackageAgeHoursError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseMinPackageAgeHours(raw);
+  if (parsed !== null) {
+    f.minPackageAgeHours = parsed;
+    f.minPackageAgeHoursError = null;
+  } else {
+    f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+  }
+}
 function parseFlags(args) {
   const f = {
     json: false,
     lang: null,
     langError: null,
     noIoc: false,
+    minPackageAgeHours: null,
+    minPackageAgeHoursError: null,
     scope: null,
     help: false,
     unknown: [],
@@ -1036,6 +1053,16 @@ function parseFlags(args) {
       }
     } else if (a.startsWith("--lang=")) {
       applyLangValue(f, a.slice(7));
+    } else if (a === "--min-package-age-hours") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") && !/^-\d/.test(next)) {
+        applyMinPackageAgeValue(f, null);
+      } else {
+        i++;
+        applyMinPackageAgeValue(f, next);
+      }
+    } else if (a.startsWith("--min-package-age-hours=")) {
+      applyMinPackageAgeValue(f, a.slice("--min-package-age-hours=".length));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -1058,6 +1085,16 @@ function validateCommandFlags(command, flags, allowScope) {
     console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return { ok: false, exitCode: 1 };
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        command,
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang
+      )
+    );
+    return { ok: false, exitCode: 1 };
+  }
   const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
@@ -1073,7 +1110,11 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
+  });
   let results;
   try {
     results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
@@ -1104,7 +1145,11 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
+  });
   let report;
   try {
     report = await scanLocalConfigs(checker, {
@@ -1236,11 +1281,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-QIVYE2IW.mjs");
+      const { runHook } = await import("./hook-XF5XDOJN.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-6TP7B2G6.mjs");
+      const { runMcpServer } = await import("./mcp-NSX4BLHM.mjs");
       await runMcpServer();
       return -1;
     }

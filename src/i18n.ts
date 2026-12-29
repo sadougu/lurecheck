@@ -289,12 +289,12 @@ export function cliHelpText(version: string, lang: Lang): string {
     return `lurecheck ${version} —— 检查 GitHub 仓库、skill 或 MCP server 是否名副其实
 
 用法
-  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
       显式目标快捷方式：owner/repo、GitHub URL、github:owner/repo、gh:owner/repo、
       npmjs.com / pypi.org URL、npm:<包名>、pypi:<包名> 或 @scope/package
       （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
-  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse [--hook|--all] "<shell 命令>"
       预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
@@ -311,12 +311,12 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
   return `lurecheck ${version} — is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
@@ -417,6 +417,18 @@ export function cliInvalidScopeError(value: string, lang: Lang): string {
   return lang === "zh"
     ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
     : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+/** `value` is null when `--min-package-age-hours` came without one. */
+export function cliMinPackageAgeError(command: string, value: string | null, lang: Lang): string {
+  if (value === null) {
+    return lang === "zh"
+      ? `lurecheck ${command}: --min-package-age-hours 需要指定非负小时数（默认 48，0 表示禁用）。`
+      : `lurecheck ${command}: --min-package-age-hours requires a non-negative number of hours (default 48, 0 disables).`;
+  }
+  return lang === "zh"
+    ? `lurecheck ${command}: --min-package-age-hours 的值 "${value}" 无效（应为非负小时数，0 表示禁用）。`
+    : `lurecheck ${command}: invalid --min-package-age-hours "${value}" (expected a non-negative number of hours, 0 disables).`;
 }
 
 /** `value` is null when `--lang` came without one. */

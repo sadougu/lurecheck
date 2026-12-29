@@ -1,9 +1,10 @@
-import { Checker, checkerOptionsFromEnv } from "./check.js";
+import { Checker, checkerOptionsFromEnv, parseMinPackageAgeHours } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMinPackageAgeError,
   cliMissingParseCommandError,
   cliMissingTargetError,
   cliUnknownCommandError,
@@ -11,6 +12,7 @@ import {
   formatUpdateIocSummary,
   parseLang,
 } from "./i18n.js";
+
 import { extractTargets, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
@@ -24,12 +26,15 @@ import { levenshtein, mapLimited } from "./util.js";
 const VERSION = "0.1.8";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
+type MinPackageAgeError = { kind: "missing" } | { kind: "invalid"; value: string };
 
 interface Flags {
   json: boolean;
   lang: Lang | null;
   langError: LangError | null;
   noIoc: boolean;
+  minPackageAgeHours: number | null;
+  minPackageAgeHoursError: MinPackageAgeError | null;
   scope: string | null;
   help: boolean;
   unknown: string[];
@@ -53,12 +58,28 @@ function applyLangValue(f: Flags, raw: string | null): void {
   }
 }
 
+function applyMinPackageAgeValue(f: Flags, raw: string | null): void {
+  if (raw === null || !raw.trim()) {
+    f.minPackageAgeHoursError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseMinPackageAgeHours(raw);
+  if (parsed !== null) {
+    f.minPackageAgeHours = parsed;
+    f.minPackageAgeHoursError = null;
+  } else {
+    f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+  }
+}
+
 function parseFlags(args: string[]): Flags {
   const f: Flags = {
     json: false,
     lang: null,
     langError: null,
     noIoc: false,
+    minPackageAgeHours: null,
+    minPackageAgeHoursError: null,
     scope: null,
     help: false,
     unknown: [],
@@ -87,6 +108,16 @@ function parseFlags(args: string[]): Flags {
       }
     } else if (a.startsWith("--lang=")) {
       applyLangValue(f, a.slice(7));
+    } else if (a === "--min-package-age-hours") {
+      const next = args[i + 1];
+      if (!next || (next.startsWith("-") && !/^-\d/.test(next))) {
+        applyMinPackageAgeValue(f, null);
+      } else {
+        i++;
+        applyMinPackageAgeValue(f, next);
+      }
+    } else if (a.startsWith("--min-package-age-hours=")) {
+      applyMinPackageAgeValue(f, a.slice("--min-package-age-hours=".length));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -112,6 +143,16 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
     console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return { ok: false, exitCode: 1 };
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        command,
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang,
+      ),
+    );
+    return { ok: false, exitCode: 1 };
+  }
   const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
@@ -128,7 +169,11 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
   let results: CheckResult[];
   try {
     results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
@@ -161,7 +206,11 @@ async function cmdScan(flags: Flags): Promise<number> {
     scope = flags.scope as ScanScope;
   }
 
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
   let report: ScanReport;
   try {
     report = await scanLocalConfigs(checker, {

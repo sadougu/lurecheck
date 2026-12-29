@@ -9,28 +9,41 @@ import {
   localizedPackageNotFound,
   localizedPypiWithoutRepo,
 } from "./i18n.js";
-import { runRules } from "./rules.js";
-import { decide, emptyScoreBreakdown } from "./score.js";
+
+import { DEFAULT_MIN_PACKAGE_AGE_HOURS, newlyPublishedPackageEvidence, runRules } from "./rules.js";
+import { decide, deriveScoreBreakdown, emptyScoreBreakdown } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
-
 import { parseTargetDiagnostic } from "./target.js";
-import type { CheckResult, Localized, RepoData, RepoRef, Target } from "./types.js";
+import type { CheckResult, Evidence, Localized, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
   ioc?: IocStore | null;
   skipRegistry?: boolean;
+  /** Minimum npm/PyPI package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
+  minPackageAgeHours?: number;
   now?: () => Date;
+}
+
+/** Parses a non-negative finite hour count (e.g. from `--min-package-age-hours` or `LURECHECK_MIN_PACKAGE_AGE_HOURS`). */
+export function parseMinPackageAgeHours(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 /** Options shared by every entry point: fixture recording/replay for tests and demos. */
 export function checkerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): CheckerOptions {
   const record = env.LURECHECK_RECORD_DIR || null;
+  const minPackageAgeHours = parseMinPackageAgeHours(env.LURECHECK_MIN_PACKAGE_AGE_HOURS);
   return {
     ...(record ? { recordDir: record, cacheDir: null } : {}),
     ...(env.LURECHECK_FIXTURE_DIR ? { fixtureDir: env.LURECHECK_FIXTURE_DIR, token: null } : {}),
     ...(env.LURECHECK_NO_IOC === "1" ? { ioc: null } : {}),
+    ...(minPackageAgeHours !== null ? { minPackageAgeHours } : {}),
   };
 }
 
@@ -74,8 +87,9 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   base: CheckResultBase;
   signal?: AbortSignal;
   withoutRepo: (info: T) => WithoutRepoDetails;
+  ageEvidence: (info: T) => Evidence | null;
 }): Promise<RegistryLookupOutcome<T>> {
-  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence } = opts;
   const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
   let staleFetchedAt: number | null = null;
   let info: T | null;
@@ -128,10 +142,17 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   }
   if (!info.repository) {
     const { errorLocalized: errLoc, extra } = withoutRepo(info);
+    const ageEv = ageEvidence(info);
+    const evidence = ageEv ? [ageEv] : [];
+    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] });
+    const score = Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
     return {
       ok: false,
       result: {
         ...base,
+        evidence,
+        score,
+        scoreBreakdown,
         repo: null,
         ...packageMeta,
         verdict: "incomplete",
@@ -255,10 +276,17 @@ export class Checker {
     return this.opts.now ? this.opts.now() : new Date();
   }
 
+  private minPackageAgeHours(): number {
+    const v = this.opts.minPackageAgeHours;
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  }
+
   async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
     const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : ({ ok: true, target: input } as const);
     const raw = typeof input === "string" ? input : input.raw;
-    const checkedAt = this.now().toISOString();
+    const checkNow = this.now();
+    const checkedAt = checkNow.toISOString();
+    const minPackageAgeHours = this.minPackageAgeHours();
     const base = {
       target: raw,
       evidence: [],
@@ -290,7 +318,8 @@ export class Checker {
     if (target.kind === "npm") {
       gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
-        lookup: lookupNpm,
+        lookup: (http, name, signal, onStale) =>
+          lookupNpm(http, name, signal, onStale, { includeTimestamps: minPackageAgeHours > 0 }),
         ecosystem: "npm",
         collector: "npm",
         packageField: "npmPackage",
@@ -311,6 +340,7 @@ export class Checker {
             hasProvenance: info.hasProvenance,
           },
         }),
+        ageEvidence: (info) => newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours),
       });
       if (!resolved.ok) return resolved.result;
       npmInfo = resolved.info;
@@ -335,6 +365,7 @@ export class Checker {
             latestVersion: info.latest,
           },
         }),
+        ageEvidence: (info) => newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours),
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -349,7 +380,7 @@ export class Checker {
       ioc: iocPromise,
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
-      now: this.now(),
+      now: checkNow,
       npm: npmInfo,
       pypi: pypiInfo,
     });
@@ -360,7 +391,7 @@ export class Checker {
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 
-    const evidence = runRules(data, this.now());
+    const evidence = runRules(data, checkNow, { minPackageAgeHours });
     const d = decide(data, evidence);
     const primaryFailureReason =
       d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : undefined;

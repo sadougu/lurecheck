@@ -137,6 +137,81 @@ interface NpmVersionMeta {
   bugs?: string | { url?: string };
 }
 
+interface NpmPackument {
+  repository?: string | { url?: string };
+  homepage?: string;
+  bugs?: string | { url?: string };
+  "dist-tags"?: { latest?: string };
+  versions?: Record<string, NpmVersionMeta>;
+  time?: Record<string, unknown>;
+}
+
+/** Only new packages matter for their age, and those have small metadata; reading stops here for the rest. */
+const MAX_NPM_PACKUMENT_TIMESTAMP_BYTES = 2 * 1024 * 1024;
+const MAX_PYPI_HISTORY_BYTES = 256 * 1024;
+
+export interface LookupNpmOptions {
+  /** Also read when the package and its latest version were published, which takes one more request. */
+  includeTimestamps?: boolean;
+}
+
+interface PackageTimestamps {
+  createdAt?: string;
+  publishedAt?: string;
+}
+
+function parseValidTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+function extractNpmTimestamps(time: Record<string, unknown> | undefined, latest: string | null): PackageTimestamps {
+  if (!time || typeof time !== "object") return {};
+  const createdAt = parseValidTimestamp(time.created);
+  const publishedAt = latest ? parseValidTimestamp(time[latest]) : null;
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+  };
+}
+
+/** Keeps the two dates of an npm packument, so megabytes of metadata are neither cached nor downloaded again. */
+function projectNpmTimes(body: string): string {
+  try {
+    const pack = JSON.parse(body) as NpmPackument;
+    const latest = pack["dist-tags"]?.latest;
+    return JSON.stringify({
+      time: { created: pack.time?.created, ...(latest ? { [latest]: pack.time?.[latest] } : {}) },
+    });
+  } catch {
+    // Cut at the size limit: a package with that much history is not new.
+    return "{}";
+  }
+}
+
+async function lookupNpmTimestamps(
+  http: Http,
+  packumentUrl: string,
+  latest: string | null,
+  signal?: AbortSignal,
+): Promise<PackageTimestamps> {
+  try {
+    const { response } = await http.get(packumentUrl, { Accept: "application/json" }, DAY / 4, signal, {
+      maxBodyBytes: MAX_NPM_PACKUMENT_TIMESTAMP_BYTES,
+      cacheVariant: "times",
+      transformBody: projectNpmTimes,
+    });
+    return response.status === 200
+      ? extractNpmTimestamps((JSON.parse(response.body) as NpmPackument).time, latest)
+      : {};
+  } catch {
+    // The age is one signal among many; a check must not fail for want of it.
+    return {};
+  }
+}
+
 const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
 const MAX_ATTESTATION_BODY_BYTES = 1024 * 1024;
 const IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
@@ -251,15 +326,17 @@ async function verifyProvenanceRepo(
   }
 }
 
-/** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
+/** Reads npm metadata: which repository the package claims, whether the latest version has provenance, and timestamps. */
 export async function lookupNpm(
   http: Http,
   name: string,
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
+  opts?: LookupNpmOptions,
 ): Promise<NpmInfo | null> {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const packumentUrl = `https://registry.npmjs.org/${packumentPath}`;
   const fetchUrl = async (url: string) => {
     const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
@@ -278,29 +355,28 @@ export async function lookupNpm(
       const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repoFields.repository || repoFields.repositoryHost) {
+        const latest = version.version ?? null;
         const hasProvenance = extractProvenance(version);
-        const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
+        const [provenanceMatchesRepo, timestamps] = await Promise.all([
+          verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale),
+          opts?.includeTimestamps ? lookupNpmTimestamps(http, packumentUrl, latest, signal) : {},
+        ]);
         return {
           name,
           ...repoFields,
           hasProvenance,
           provenanceMatchesRepo,
-          latest: version.version ?? null,
+          latest,
+          ...timestamps,
         };
       }
     }
   }
 
-  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
+  const response = await fetchUrl(packumentUrl);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("npm registry", response);
-  const data = JSON.parse(response.body) as {
-    repository?: string | { url?: string };
-    homepage?: string;
-    bugs?: string | { url?: string };
-    "dist-tags"?: { latest?: string };
-    versions?: Record<string, NpmVersionMeta>;
-  };
+  const data = JSON.parse(response.body) as NpmPackument;
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
   const repoFields = extractNpmRepoFields(
@@ -310,7 +386,8 @@ export async function lookupNpm(
   );
   const hasProvenance = extractProvenance(version);
   const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
-  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest };
+  const timestamps = extractNpmTimestamps(data.time, latest);
+  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest, ...timestamps };
 }
 
 const PYPI_URL_PRIORITY = [
@@ -326,6 +403,9 @@ const PYPI_URL_PRIORITY = [
   "tracker",
 ];
 
+interface PypiFileEntry {
+  upload_time_iso_8601?: string | null;
+}
 const PYPI_EXTERNAL_URL_PRIORITY = [
   "source",
   "source code",
@@ -350,6 +430,48 @@ interface PypiJsonResponse {
     version?: string | null;
     home_page?: string | null;
     project_urls?: Record<string, string | null> | null;
+  };
+  urls?: PypiFileEntry[] | null;
+  releases?: Record<string, PypiFileEntry[] | null> | null;
+  /** Written by `projectPypiBody`; missing when the release history was too long to read. */
+  times?: PackageTimestamps;
+}
+
+function extractPypiTimestamps(data: PypiJsonResponse): PackageTimestamps {
+  let publishedAt: string | null = null;
+  let publishedMs = Number.NEGATIVE_INFINITY;
+  if (Array.isArray(data.urls)) {
+    for (const file of data.urls) {
+      const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (ms > publishedMs) {
+        publishedMs = ms;
+        publishedAt = ts;
+      }
+    }
+  }
+
+  let createdAt: string | null = null;
+  let createdMs = Number.POSITIVE_INFINITY;
+  if (data.releases && typeof data.releases === "object") {
+    for (const files of Object.values(data.releases)) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+        if (!ts) continue;
+        const ms = Date.parse(ts);
+        if (ms < createdMs) {
+          createdMs = ms;
+          createdAt = ts;
+        }
+      }
+    }
+  }
+
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
   };
 }
 
@@ -431,10 +553,10 @@ function projectPypiBody(body: string): string {
   if ("version" in info) projected.version = info.version;
   if ("home_page" in info) projected.home_page = info.home_page;
   if ("project_urls" in info) projected.project_urls = info.project_urls;
-  return JSON.stringify({ info: projected });
+  return JSON.stringify({ info: projected, times: extractPypiTimestamps(data) });
 }
 
-/** Reads PyPI metadata: which repository the package claims in `project_urls` or `home_page`. */
+/** Reads PyPI metadata: which repository the package claims in `project_urls` or `home_page`, and its dates. */
 export async function lookupPypi(
   http: Http,
   name: string,
@@ -445,6 +567,7 @@ export async function lookupPypi(
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
   const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
     jsonPrefixKey: "info",
+    jsonPrefixExtraBytes: MAX_PYPI_HISTORY_BYTES,
     transformBody: projectPypiBody,
   });
   if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
@@ -455,5 +578,6 @@ export async function lookupPypi(
     name: normalized,
     ...extractPypiRepo(data.info),
     latest: data.info?.version ?? null,
+    ...data.times,
   };
 }

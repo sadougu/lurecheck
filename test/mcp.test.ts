@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2107,5 +2107,197 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("package age extraction and repo-less early returns", () => {
+  it("extracts createdAt and publishedAt from PyPI JSON with zero extra network requests", async () => {
+    const urls: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      urls.push(url);
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          info: {
+            name: "fresh-py",
+            version: "0.2.0",
+            project_urls: { Repository: "https://github.com/acme/fresh-py" },
+          },
+          urls: [
+            { upload_time_iso_8601: "2026-11-17T18:00:00Z" },
+            { upload_time_iso_8601: "not-a-timestamp" },
+            { upload_time_iso_8601: "2026-11-17T18:00:15Z" },
+          ],
+          releases: {
+            "0.1.0": [{ upload_time_iso_8601: "2026-11-17T10:00:00Z" }],
+            "0.1.1": [{ upload_time_iso_8601: "invalid" }],
+            "0.2.0": [{ upload_time_iso_8601: "2026-11-17T18:00:15Z" }],
+          },
+        }),
+      };
+    };
+    const http = new Http({ transport, cacheDir: null });
+    const info = await lookupPypi(http, "fresh-py");
+    expect(info).toEqual({
+      name: "fresh-py",
+      repository: { owner: "acme", repo: "fresh-py" },
+      latest: "0.2.0",
+      createdAt: "2026-11-17T10:00:00Z",
+      publishedAt: "2026-11-17T18:00:15Z",
+    });
+    expect(urls).toEqual(["https://pypi.org/pypi/fresh-py/json"]);
+  });
+
+  it("extracts npm timestamps via bounded secondary packument fetch and remembers that an oversized packument has no dates", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-npm-ts-"));
+    try {
+      const seen: string[] = [];
+      const hugeBody = JSON.stringify({
+        time: { created: "2015-01-01T00:00:00Z", "9.9.9": "2026-11-17T20:00:00Z" },
+        padding: "x".repeat(2 * 1024 * 1024 + 128),
+      });
+      const transport: Transport = async (url, _headers, _signal, opts): Promise<HttpResponse> => {
+        seen.push(url);
+        if (url === "https://registry.npmjs.org/small-pkg/latest") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              version: "1.0.0",
+              repository: { url: "https://github.com/acme/small-pkg" },
+            }),
+          };
+        }
+        if (url === "https://registry.npmjs.org/small-pkg") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              "dist-tags": { latest: "1.0.0" },
+              time: {
+                created: "2026-11-17T12:00:00Z",
+                "1.0.0": "2026-11-17T12:05:00Z",
+              },
+            }),
+          };
+        }
+        if (url === "https://registry.npmjs.org/huge-pkg/latest") {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              version: "9.9.9",
+              repository: { url: "https://github.com/acme/huge-pkg" },
+            }),
+          };
+        }
+        if (url === "https://registry.npmjs.org/huge-pkg") {
+          return { status: 200, headers: {}, body: hugeBody.slice(0, opts?.maxBodyBytes) };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const small = await lookupNpm(http, "small-pkg", undefined, undefined, { includeTimestamps: true });
+      expect(small).toEqual({
+        name: "small-pkg",
+        repository: { owner: "acme", repo: "small-pkg" },
+        hasProvenance: false,
+        provenanceMatchesRepo: false,
+        latest: "1.0.0",
+        createdAt: "2026-11-17T12:00:00Z",
+        publishedAt: "2026-11-17T12:05:00Z",
+      });
+
+      const huge = await lookupNpm(http, "huge-pkg", undefined, undefined, { includeTimestamps: true });
+      expect(huge).toEqual({
+        name: "huge-pkg",
+        repository: { owner: "acme", repo: "huge-pkg" },
+        hasProvenance: false,
+        provenanceMatchesRepo: false,
+        latest: "9.9.9",
+      });
+
+      // Neither the megabytes themselves nor a second download: only the two dates are kept.
+      const sizes = readdirSync(join(dir, "http")).map((file) => statSync(join(dir, "http", file)).size);
+      expect(Math.max(...sizes)).toBeLessThan(2048);
+      const again = new Http({ transport, cacheDir: dir });
+      await lookupNpm(again, "huge-pkg", undefined, undefined, { includeTimestamps: true });
+      expect(seen.filter((url) => url === "https://registry.npmjs.org/huge-pkg")).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("attaches NEWLY_PUBLISHED_PACKAGE on repo-less npm/PyPI incomplete returns and skips packument fetch when minPackageAgeHours is 0", async () => {
+    const urls: string[] = [];
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      urls.push(url);
+      if (url === "https://registry.npmjs.org/repoless-new/latest") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            version: "0.1.0",
+            repository: { url: "https://gitlab.com/acme/repoless-new" },
+          }),
+        };
+      }
+      if (url === "https://registry.npmjs.org/repoless-new") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            "dist-tags": { latest: "0.1.0" },
+            time: { created: "2026-11-17T20:00:00Z", "0.1.0": "2026-11-17T20:00:00Z" },
+          }),
+        };
+      }
+      if (url === "https://pypi.org/pypi/repoless-py/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: { name: "repoless-py", version: "0.1.0", home_page: "https://example.com/repoless-py" },
+            urls: [{ upload_time_iso_8601: "2026-11-17T22:00:00Z" }],
+            releases: { "0.1.0": [{ upload_time_iso_8601: "2026-11-17T22:00:00Z" }] },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const now = () => new Date("2026-11-18T00:00:00Z");
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true, now });
+
+    const npmRes = await checker.check("npm:repoless-new");
+    expect(npmRes.verdict).toBe("incomplete");
+    expect(npmRes.coverage.missing).toEqual(["repository"]);
+    expect(npmRes.score).toBe(30);
+    expect(npmRes.evidence.map((e) => e.ruleId)).toEqual(["NEWLY_PUBLISHED_PACKAGE"]);
+
+    const pypiRes = await checker.check("pypi:repoless-py");
+    expect(pypiRes.verdict).toBe("incomplete");
+    expect(pypiRes.coverage.missing).toEqual(["repository"]);
+    expect(pypiRes.score).toBe(30);
+    expect(pypiRes.evidence.map((e) => e.ruleId)).toEqual(["NEWLY_PUBLISHED_PACKAGE"]);
+
+    // Setting minPackageAgeHours: 0 disables both the rule and the extra npm packument fetch.
+    urls.length = 0;
+    const disabledChecker = new Checker({
+      transport,
+      cacheDir: null,
+      token: null,
+      ioc: null,
+      skipRegistry: true,
+      now,
+      minPackageAgeHours: 0,
+    });
+    const disabledNpmRes = await disabledChecker.check("npm:repoless-new");
+    expect(disabledNpmRes.verdict).toBe("incomplete");
+    expect(disabledNpmRes.evidence).toEqual([]);
+    expect(disabledNpmRes.score).toBe(0);
+    expect(urls).toEqual(["https://registry.npmjs.org/repoless-new/latest"]);
   });
 });

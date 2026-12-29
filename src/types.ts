@@ -296,6 +296,10 @@ export interface NpmInfo {
   /** True when the SLSA provenance attestation's source repository matches `repository`. */
   provenanceMatchesRepo?: boolean;
   latest: string | null;
+  /** ISO timestamp when the package was first created on npm, when known. */
+  createdAt?: string | null;
+  /** ISO timestamp when the latest version was published on npm, when known. */
+  publishedAt?: string | null;
 }
 
 export interface PypiInfo {
@@ -306,6 +310,10 @@ export interface PypiInfo {
   /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
   repositoryHost?: string;
   latest: string | null;
+  /** ISO timestamp of the earliest release upload on PyPI, when known. */
+  createdAt?: string | null;
+  /** ISO timestamp of the latest release upload on PyPI, when known. */
+  publishedAt?: string | null;
 }
 
 export interface RepoData {

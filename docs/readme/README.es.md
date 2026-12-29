@@ -234,7 +234,7 @@ En las skills, `scan` también lee el `SKILL.md` local, sin ninguna petición de
 | Categoría | Reglas que suman puntos |
 |---|---|
 | **Comprimidos y enlaces** | `ARCHIVE_DOWNLOAD_LINK`, `ARCHIVE_IN_REPO`, `LURE_STYLE_ARCHIVE_NAME` (`Software_v1.8.zip`), `FILEHOST_DOWNLOAD_LINK` (MediaFire, Mega, Gofile, acortadores de enlaces), `README_REDIRECTS_TO_OTHER_REPO`, `PAGES_DOWNLOAD_REDIRECT` |
-| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona o, en npm, cuyo paquete tiene otro nombre), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido) |
+| **Lo que dicen ser el paquete o el agente** | `NPM_REPOSITORY_MISMATCH`, `PYPI_REPOSITORY_MISMATCH` (el paquete se atribuye un repositorio que nunca lo menciona o, en npm, cuyo paquete tiene otro nombre), `AGENT_ARTIFACT_AS_BINARY` (una «skill» o un «servidor MCP» sin manifiesto que se instala desde un comprimido), `NEWLY_PUBLISHED_PACKAGE` (el paquete, o su última versión, se publicó hace menos de 48 horas) |
 | **Historial e identidad** | `COPIED_HISTORY`, `LOOKALIKE_OWNER`, `SAME_NAME_AS_POPULAR`, `README_ONLY_ACTIVITY`, `NEW_ACCOUNT`, `THROWAWAY_ACCOUNT`, `GENERATED_USERNAME` |
 | **Popularidad y persuasión** | `STAR_BURST_THEN_FLAT`, `STARS_WITHOUT_ENGAGEMENT`, `FAKE_METRIC_BADGES`, `BYPASS_WARNINGS_COACHING`, `PIRACY_BAIT`, `ISSUES_DISABLED` |
 
@@ -242,7 +242,7 @@ En las skills, `scan` también lee el `SKILL.md` local, sin ninguna petición de
 |---|---|
 | `VERIFIED_ORGANIZATION` | Lo publica una organización de GitHub con dominio verificado |
 | `OFFICIAL_MCP_REGISTRY` | Figura en el MCP Registry oficial; el dominio propio de un proveedor pesa más que `io.github.*` |
-| `NPM_PROVENANCE` | El paquete de npm tiene una atestación de procedencia (se comprueba que exista, no su firma) |
+| `NPM_PROVENANCE` | El paquete de npm tiene una atestación de procedencia que nombra el repositorio que se atribuye (no se comprueba la firma) |
 | `CI_BUILT_RELEASES` | Los archivos publicados los subió un sistema de CI; restan más si hay sumas de verificación o firmas |
 | `ESTABLISHED_OWNER` | La cuenta tiene al menos tres años y 100 seguidores o más |
 | `ORGANIC_ENGAGEMENT` | Hay gente que hace forks, lo sigue y abre issues |
@@ -254,8 +254,8 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 ## Referencia de la CLI
 
 ```text
-lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<comando>"    previsualiza objetivos del hook (por defecto --hook; --all para todos)
 lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
@@ -264,7 +264,7 @@ lurecheck update-ioc [--lang en|zh]           actualiza las listas de maliciosos
 
 **Objetivos:** `owner/repo`, cualquier URL de GitHub, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
 
-`--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino.
+`--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino. `--min-package-age-hours <horas>` cambia la antigüedad por debajo de la cual un paquete de npm o PyPI se considera nuevo; `0` desactiva esa señal.
 
 | Variable de entorno | Por defecto | Uso |
 |---|---|---|
@@ -272,6 +272,7 @@ lurecheck update-ioc [--lang en|zh]           actualiza las listas de maliciosos
 | `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar aunque sean `high` |
 | `LURECHECK_HIGH_ACTION` | `deny` | Con `ask`, el hook pregunta por los objetivos `high` en lugar de rechazarlos |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo de una comprobación del hook, en milisegundos |
+| `LURECHECK_MIN_PACKAGE_AGE_HOURS` | `48` | Los paquetes y versiones más recientes que esto se consideran nuevos, igual que `--min-package-age-hours`; `0` lo desactiva |
 | `LURECHECK_IOC_FILE` | | Tu propia lista de bloqueo, con un `owner/repo` o una URL por línea |
 | `LURECHECK_NO_IOC` | | `1` desactiva las listas de maliciosos conocidos, igual que `--no-ioc` |
 | `LURECHECK_NO_GH` | | `1` evita que lurecheck pida un token a la CLI `gh` |

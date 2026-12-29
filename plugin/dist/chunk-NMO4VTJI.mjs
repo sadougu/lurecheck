@@ -143,6 +143,9 @@ async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = 
   }
   if (!res.body) {
     const text = await res.text();
+    if (whole && Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`Response body exceeds ${maxBytes} bytes`);
+    }
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   }
   const reader = res.body.getReader();
@@ -176,7 +179,7 @@ async function readResponseBody(res, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = 
   if (truncated && whole) throw new Error(`Response body exceeds ${maxBytes} bytes`);
   return decodeChunks(chunks, total);
 }
-async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = true) {
+async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES, whole = true, extraBytes = 0) {
   if (maxBytes <= 0 || !res.body) {
     return readResponseBody(res, maxBytes, whole);
   }
@@ -303,6 +306,15 @@ async function readJsonObjectPrefix(res, key, maxBytes = DEFAULT_MAX_BODY_BYTES,
         break;
       }
     }
+    for (let extra = 0; extracted !== null && extra < extraBytes && total < maxBytes; ) {
+      const next = await reader.read().catch(() => null);
+      if (!next) break;
+      const { done, value } = next;
+      if (done) return decodeChunks(chunks, total);
+      chunks.push(value);
+      total += value.byteLength;
+      extra += value.byteLength;
+    }
   } finally {
     if (extracted !== null || truncated) {
       await reader.cancel().catch(() => {
@@ -321,7 +333,13 @@ var fetchTransport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = opts?.jsonPrefixKey && res.status === 200 ? await readJsonObjectPrefix(res, opts.jsonPrefixKey, opts.maxBodyBytes, opts.maxBodyBytes === void 0) : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
+  const body = opts?.jsonPrefixKey && res.status === 200 ? await readJsonObjectPrefix(
+    res,
+    opts.jsonPrefixKey,
+    opts.maxBodyBytes,
+    opts.maxBodyBytes === void 0,
+    opts.jsonPrefixExtraBytes
+  ) : await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === void 0);
   return { status: res.status, headers: out, body };
 };
 function defaultCacheDir(env = process.env) {
@@ -332,8 +350,9 @@ function defaultCacheDir(env = process.env) {
 function keyFor(url, accept) {
   return createHash("sha1").update(`${accept} ${url}`).digest("hex").slice(0, 20);
 }
-function cacheKeyFor(url, accept, authed) {
-  return authed ? `${keyFor(url, accept)}_a` : keyFor(url, accept);
+function cacheKeyFor(url, accept, authed, variant) {
+  const key = keyFor(url, variant ? `${accept} ${variant}` : accept);
+  return authed ? `${key}_a` : key;
 }
 function fixtureName(url, accept) {
   const u = new URL(url);
@@ -431,7 +450,7 @@ var Http = class {
         throw err;
       }
     }
-    const cacheKey = cacheKeyFor(url, accept, authed);
+    const cacheKey = cacheKeyFor(url, accept, authed, opts?.cacheVariant);
     const envTtl = process.env.LURECHECK_CACHE_TTL_MS ? Number(process.env.LURECHECK_CACHE_TTL_MS) : Number.NaN;
     const ttl = ttlMs > 0 && Number.isFinite(envTtl) && envTtl >= 0 ? envTtl : ttlMs;
     const now = Date.now();
@@ -546,7 +565,8 @@ var Http = class {
     try {
       const transportOpts = opts?.maxBodyBytes !== void 0 || opts?.jsonPrefixKey !== void 0 ? {
         ...opts.maxBodyBytes !== void 0 ? { maxBodyBytes: opts.maxBodyBytes } : {},
-        ...opts.jsonPrefixKey !== void 0 ? { jsonPrefixKey: opts.jsonPrefixKey } : {}
+        ...opts.jsonPrefixKey !== void 0 ? { jsonPrefixKey: opts.jsonPrefixKey } : {},
+        ...opts.jsonPrefixExtraBytes !== void 0 ? { jsonPrefixExtraBytes: opts.jsonPrefixExtraBytes } : {}
       } : void 0;
       res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
@@ -932,12 +952,12 @@ function cliHelpText(version, lang) {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
 
 \u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
-  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
       \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
       npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
       \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse [--hook|--all] "<shell \u547D\u4EE4>"
       \u9884\u89C8 hook \u4F1A\u68C0\u67E5\u7684\u4ED3\u5E93/\u5305\uFF08\u9ED8\u8BA4 --hook\uFF1B\u4F20 --all \u67E5\u770B\u5168\u90E8\u76EE\u6807\uFF09
@@ -954,12 +974,12 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
   return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
@@ -1041,6 +1061,12 @@ Run \`lurecheck --help\` for usage.`;
 }
 function cliInvalidScopeError(value, lang) {
   return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliMinPackageAgeError(command, value, lang) {
+  if (value === null) {
+    return lang === "zh" ? `lurecheck ${command}: --min-package-age-hours \u9700\u8981\u6307\u5B9A\u975E\u8D1F\u5C0F\u65F6\u6570\uFF08\u9ED8\u8BA4 48\uFF0C0 \u8868\u793A\u7981\u7528\uFF09\u3002` : `lurecheck ${command}: --min-package-age-hours requires a non-negative number of hours (default 48, 0 disables).`;
+  }
+  return lang === "zh" ? `lurecheck ${command}: --min-package-age-hours \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A\u975E\u8D1F\u5C0F\u65F6\u6570\uFF0C0 \u8868\u793A\u7981\u7528\uFF09\u3002` : `lurecheck ${command}: invalid --min-package-age-hours "${value}" (expected a non-negative number of hours, 0 disables).`;
 }
 function cliLangError(command, value, lang) {
   if (value === null) {
@@ -4191,6 +4217,46 @@ function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
     ...external?.host ? { repositoryHost: external.host } : {}
   };
 }
+var MAX_NPM_PACKUMENT_TIMESTAMP_BYTES = 2 * 1024 * 1024;
+var MAX_PYPI_HISTORY_BYTES = 256 * 1024;
+function parseValidTimestamp(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+function extractNpmTimestamps(time, latest) {
+  if (!time || typeof time !== "object") return {};
+  const createdAt = parseValidTimestamp(time.created);
+  const publishedAt = latest ? parseValidTimestamp(time[latest]) : null;
+  return {
+    ...createdAt ? { createdAt } : {},
+    ...publishedAt ? { publishedAt } : {}
+  };
+}
+function projectNpmTimes(body) {
+  try {
+    const pack = JSON.parse(body);
+    const latest = pack["dist-tags"]?.latest;
+    return JSON.stringify({
+      time: { created: pack.time?.created, ...latest ? { [latest]: pack.time?.[latest] } : {} }
+    });
+  } catch {
+    return "{}";
+  }
+}
+async function lookupNpmTimestamps(http, packumentUrl, latest, signal) {
+  try {
+    const { response } = await http.get(packumentUrl, { Accept: "application/json" }, DAY / 4, signal, {
+      maxBodyBytes: MAX_NPM_PACKUMENT_TIMESTAMP_BYTES,
+      cacheVariant: "times",
+      transformBody: projectNpmTimes
+    });
+    return response.status === 200 ? extractNpmTimestamps(JSON.parse(response.body).time, latest) : {};
+  } catch {
+    return {};
+  }
+}
 var NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
 var MAX_ATTESTATION_BODY_BYTES = 1024 * 1024;
 var IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
@@ -4278,9 +4344,10 @@ async function verifyProvenanceRepo(http, version, claimedRepo, signal, onStale)
     return false;
   }
 }
-async function lookupNpm(http, name, signal, onStale) {
+async function lookupNpm(http, name, signal, onStale, opts) {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const packumentUrl = `https://registry.npmjs.org/${packumentPath}`;
   const fetchUrl = async (url) => {
     const { response: response2, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
@@ -4297,19 +4364,24 @@ async function lookupNpm(http, name, signal, onStale) {
     if (version2) {
       const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
       if (repoFields2.repository || repoFields2.repositoryHost) {
+        const latest2 = version2.version ?? null;
         const hasProvenance2 = extractProvenance(version2);
-        const provenanceMatchesRepo2 = await verifyProvenanceRepo(http, version2, repoFields2.repository, signal, onStale);
+        const [provenanceMatchesRepo2, timestamps2] = await Promise.all([
+          verifyProvenanceRepo(http, version2, repoFields2.repository, signal, onStale),
+          opts?.includeTimestamps ? lookupNpmTimestamps(http, packumentUrl, latest2, signal) : {}
+        ]);
         return {
           name,
           ...repoFields2,
           hasProvenance: hasProvenance2,
           provenanceMatchesRepo: provenanceMatchesRepo2,
-          latest: version2.version ?? null
+          latest: latest2,
+          ...timestamps2
         };
       }
     }
   }
-  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
+  const response = await fetchUrl(packumentUrl);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("npm registry", response);
   const data = JSON.parse(response.body);
@@ -4322,7 +4394,8 @@ async function lookupNpm(http, name, signal, onStale) {
   );
   const hasProvenance = extractProvenance(version);
   const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
-  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest };
+  const timestamps = extractNpmTimestamps(data.time, latest);
+  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest, ...timestamps };
 }
 var PYPI_URL_PRIORITY = [
   "source",
@@ -4352,6 +4425,41 @@ var PYPI_EXTERNAL_URL_PRIORITY = [
 ];
 var KNOWN_GIT_HOSTS = /* @__PURE__ */ new Set(["gitlab.com", "bitbucket.org", "git.sr.ht", "codeberg.org", "gist.github.com"]);
 var EXPLICIT_GIT_SCHEME_RE = /^(?:git\+|git:\/\/|ssh:\/\/|(?:gitlab|bitbucket|sourcehut|gist):|[^/\s@]+@[^/\s:]+:)/i;
+function extractPypiTimestamps(data) {
+  let publishedAt = null;
+  let publishedMs = Number.NEGATIVE_INFINITY;
+  if (Array.isArray(data.urls)) {
+    for (const file of data.urls) {
+      const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (ms > publishedMs) {
+        publishedMs = ms;
+        publishedAt = ts;
+      }
+    }
+  }
+  let createdAt = null;
+  let createdMs = Number.POSITIVE_INFINITY;
+  if (data.releases && typeof data.releases === "object") {
+    for (const files of Object.values(data.releases)) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+        if (!ts) continue;
+        const ms = Date.parse(ts);
+        if (ms < createdMs) {
+          createdMs = ms;
+          createdAt = ts;
+        }
+      }
+    }
+  }
+  return {
+    ...createdAt ? { createdAt } : {},
+    ...publishedAt ? { publishedAt } : {}
+  };
+}
 function isKnownExternalRepo(parsed) {
   return Boolean(
     parsed?.host && parsed.url && (KNOWN_GIT_HOSTS.has(parsed.host) || EXPLICIT_GIT_SCHEME_RE.test(parsed.url))
@@ -4415,13 +4523,14 @@ function projectPypiBody(body) {
   if ("version" in info) projected.version = info.version;
   if ("home_page" in info) projected.home_page = info.home_page;
   if ("project_urls" in info) projected.project_urls = info.project_urls;
-  return JSON.stringify({ info: projected });
+  return JSON.stringify({ info: projected, times: extractPypiTimestamps(data) });
 }
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
   const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal, {
     jsonPrefixKey: "info",
+    jsonPrefixExtraBytes: MAX_PYPI_HISTORY_BYTES,
     transformBody: projectPypiBody
   });
   if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
@@ -4431,11 +4540,13 @@ async function lookupPypi(http, name, signal, onStale) {
   return {
     name: normalized,
     ...extractPypiRepo(data.info),
-    latest: data.info?.version ?? null
+    latest: data.info?.version ?? null,
+    ...data.times
   };
 }
 
 // src/rules.ts
+var DEFAULT_MIN_PACKAGE_AGE_HOURS = 48;
 function ev(ruleId, severity, weight, title, detail, data) {
   return { ruleId, severity, weight, title, detail, data };
 }
@@ -5506,6 +5617,86 @@ var generatedUsername = ({ meta }) => {
     }
   );
 };
+function packageAgeHours(ts, now) {
+  if (typeof ts !== "string" || !ts.trim()) return null;
+  const ms = Date.parse(ts);
+  if (!Number.isFinite(ms)) return null;
+  const hours = (now.getTime() - ms) / 36e5;
+  if (hours < 0) return null;
+  return hours;
+}
+function formatAgeDuration(hours, lang) {
+  if (hours < 1) {
+    const mins = Math.max(0, Math.round(hours * 60));
+    return lang === "zh" ? `${mins} \u5206\u949F` : `${mins} minute${mins === 1 ? "" : "s"}`;
+  }
+  const rounded = Math.round(hours);
+  return lang === "zh" ? `${rounded} \u5C0F\u65F6` : `${rounded} hour${rounded === 1 ? "" : "s"}`;
+}
+function newlyPublishedPackageEvidence(data, now, minPackageAgeHours = DEFAULT_MIN_PACKAGE_AGE_HOURS) {
+  const threshold = typeof minPackageAgeHours === "number" && Number.isFinite(minPackageAgeHours) ? minPackageAgeHours : DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  if (threshold <= 0) return null;
+  const pkg = data.npm ? { ecosystem: "npm", ...data.npm } : data.pypi ? { ecosystem: "PyPI", ...data.pypi } : null;
+  if (!pkg) return null;
+  const pkgDisplay = sanitizeInlineText(pkg.name, 120);
+  const verDisplay = pkg.latest ? sanitizeInlineText(pkg.latest, 80) : "";
+  const thresholdEn = `${threshold} hour${threshold === 1 ? "" : "s"}`;
+  const createdAgeHours = packageAgeHours(pkg.createdAt, now);
+  if (createdAgeHours !== null && createdAgeHours < threshold) {
+    return ev(
+      "NEWLY_PUBLISHED_PACKAGE",
+      "signal",
+      30,
+      {
+        en: `${pkg.ecosystem} package is less than ${thresholdEn} old`,
+        zh: `${pkg.ecosystem} \u5305\u9996\u6B21\u53D1\u5E03\u4E0D\u5230 ${threshold} \u5C0F\u65F6`
+      },
+      {
+        en: `${pkgDisplay} was first published ${formatAgeDuration(createdAgeHours, "en")} ago (minimum age threshold: ${threshold}h).`,
+        zh: `${pkgDisplay} \u9996\u6B21\u53D1\u5E03\u4E8E ${formatAgeDuration(createdAgeHours, "zh")} \u524D\uFF08\u6700\u4F4E\u5305\u9F84\u9608\u503C\uFF1A${threshold} \u5C0F\u65F6\uFF09\u3002`
+      },
+      {
+        ecosystem: pkg.ecosystem.toLowerCase(),
+        package: pkg.name,
+        ...pkg.latest ? { version: pkg.latest } : {},
+        kind: "package-created",
+        createdAt: pkg.createdAt,
+        ...pkg.publishedAt ? { publishedAt: pkg.publishedAt } : {},
+        ageHours: Math.round(createdAgeHours * 10) / 10,
+        minPackageAgeHours: threshold
+      }
+    );
+  }
+  const publishedAgeHours = packageAgeHours(pkg.publishedAt, now);
+  if (publishedAgeHours !== null && publishedAgeHours < threshold) {
+    const versionSuffix = verDisplay ? `@${verDisplay}` : "";
+    return ev(
+      "NEWLY_PUBLISHED_PACKAGE",
+      "signal",
+      15,
+      {
+        en: `Latest ${pkg.ecosystem} release is less than ${thresholdEn} old`,
+        zh: `\u6700\u65B0 ${pkg.ecosystem} \u7248\u672C\u53D1\u5E03\u4E0D\u5230 ${threshold} \u5C0F\u65F6`
+      },
+      {
+        en: `${pkgDisplay}${versionSuffix} was published ${formatAgeDuration(publishedAgeHours, "en")} ago (minimum age threshold: ${threshold}h).`,
+        zh: `${pkgDisplay}${versionSuffix} \u53D1\u5E03\u4E8E ${formatAgeDuration(publishedAgeHours, "zh")} \u524D\uFF08\u6700\u4F4E\u5305\u9F84\u9608\u503C\uFF1A${threshold} \u5C0F\u65F6\uFF09\u3002`
+      },
+      {
+        ecosystem: pkg.ecosystem.toLowerCase(),
+        package: pkg.name,
+        ...pkg.latest ? { version: pkg.latest } : {},
+        kind: "latest-release",
+        ...pkg.createdAt ? { createdAt: pkg.createdAt } : {},
+        publishedAt: pkg.publishedAt,
+        ageHours: Math.round(publishedAgeHours * 10) / 10,
+        minPackageAgeHours: threshold
+      }
+    );
+  }
+  return null;
+}
+var newlyPublishedPackage = (ctx) => newlyPublishedPackageEvidence(ctx.data, ctx.now, ctx.minPackageAgeHours);
 var verifiedOrg = ({ data }) => {
   if (!(data.owner?.type === "Organization" && data.owner.isVerified)) return null;
   const login = sanitizeInlineText(data.owner.login);
@@ -5622,6 +5813,7 @@ var RULES = [
   newOwner,
   throwawayOwner,
   generatedUsername,
+  newlyPublishedPackage,
   verifiedOrg,
   mcpRegistry,
   ciReleases,
@@ -5629,7 +5821,8 @@ var RULES = [
   organicEngagement,
   npmProvenance
 ];
-function runRules(data, now = /* @__PURE__ */ new Date()) {
+function runRules(data, now = /* @__PURE__ */ new Date(), opts = {}) {
+  const minPackageAgeHours = opts.minPackageAgeHours ?? DEFAULT_MIN_PACKAGE_AGE_HOURS;
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: void 0, readme: null, now })] : [];
   const canonicalRef = { owner: data.meta.owner, repo: data.meta.name };
   const sameAsCanonical = data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() && data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
@@ -5640,6 +5833,7 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
     meta: data.meta,
     readme: data.readme !== void 0 ? readmeStats(data.readme, canonicalRef, aliases) : null,
     now,
+    minPackageAgeHours,
     selfOwners
   };
   const out = [];
@@ -6018,18 +6212,27 @@ async function collectRepo(ref, deps) {
 }
 
 // src/check.ts
+function parseMinPackageAgeHours(raw) {
+  if (raw === void 0) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
 function checkerOptionsFromEnv(env = process.env) {
   const record = env.LURECHECK_RECORD_DIR || null;
+  const minPackageAgeHours = parseMinPackageAgeHours(env.LURECHECK_MIN_PACKAGE_AGE_HOURS);
   return {
     ...record ? { recordDir: record, cacheDir: null } : {},
     ...env.LURECHECK_FIXTURE_DIR ? { fixtureDir: env.LURECHECK_FIXTURE_DIR, token: null } : {},
-    ...env.LURECHECK_NO_IOC === "1" ? { ioc: null } : {}
+    ...env.LURECHECK_NO_IOC === "1" ? { ioc: null } : {},
+    ...minPackageAgeHours !== null ? { minPackageAgeHours } : {}
   };
 }
 var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
 var IOC_RETRY_MS = 60 * 1e3;
 async function resolveRegistryTarget(opts) {
-  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo } = opts;
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence } = opts;
   const packageMeta = { [packageField]: name };
   let staleFetchedAt = null;
   let info;
@@ -6082,10 +6285,17 @@ async function resolveRegistryTarget(opts) {
   }
   if (!info.repository) {
     const { errorLocalized: errLoc, extra } = withoutRepo(info);
+    const ageEv = ageEvidence(info);
+    const evidence = ageEv ? [ageEv] : [];
+    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] });
+    const score = Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
     return {
       ok: false,
       result: {
         ...base,
+        evidence,
+        score,
+        scoreBreakdown,
         repo: null,
         ...packageMeta,
         verdict: "incomplete",
@@ -6196,10 +6406,16 @@ var Checker = class {
   now() {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
+  minPackageAgeHours() {
+    const v = this.opts.minPackageAgeHours;
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  }
   async check(input, opts = {}) {
     const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : { ok: true, target: input };
     const raw = typeof input === "string" ? input : input.raw;
-    const checkedAt = this.now().toISOString();
+    const checkNow = this.now();
+    const checkedAt = checkNow.toISOString();
+    const minPackageAgeHours = this.minPackageAgeHours();
     const base = {
       target: raw,
       evidence: [],
@@ -6230,7 +6446,7 @@ var Checker = class {
     if (target.kind === "npm") {
       gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
-        lookup: lookupNpm,
+        lookup: (http, name, signal, onStale) => lookupNpm(http, name, signal, onStale, { includeTimestamps: minPackageAgeHours > 0 }),
         ecosystem: "npm",
         collector: "npm",
         packageField: "npmPackage",
@@ -6250,7 +6466,8 @@ var Checker = class {
             latestVersion: info.latest,
             hasProvenance: info.hasProvenance
           }
-        })
+        }),
+        ageEvidence: (info) => newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours)
       });
       if (!resolved.ok) return resolved.result;
       npmInfo = resolved.info;
@@ -6274,7 +6491,8 @@ var Checker = class {
             ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},
             latestVersion: info.latest
           }
-        })
+        }),
+        ageEvidence: (info) => newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours)
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -6288,7 +6506,7 @@ var Checker = class {
       ioc: iocPromise,
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
-      now: this.now(),
+      now: checkNow,
       npm: npmInfo,
       pypi: pypiInfo
     });
@@ -6298,7 +6516,7 @@ var Checker = class {
       const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
-    const evidence = runRules(data, this.now());
+    const evidence = runRules(data, checkNow, { minPackageAgeHours });
     const d = decide(data, evidence);
     const primaryFailureReason = d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : void 0;
     return {
@@ -6355,6 +6573,7 @@ export {
   cliMissingParseCommandError,
   cliUnknownCommandError,
   cliInvalidScopeError,
+  cliMinPackageAgeError,
   cliLangError,
   githubWebUrlRef,
   githubRefFromString,
@@ -6375,6 +6594,7 @@ export {
   VERDICT_RANK,
   IOC_SOURCES,
   IocStore,
+  parseMinPackageAgeHours,
   checkerOptionsFromEnv,
   Checker
 };
