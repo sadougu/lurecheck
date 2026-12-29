@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
@@ -959,7 +960,7 @@ describe("MCP server diagnostics", () => {
       }),
     );
 
-    const fixtureDir = join(import.meta.dirname, "fixtures", "sadougu_lurecheck-demo-lure");
+    const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "sadougu_lurecheck-demo-lure");
     const checker = new Checker({ fixtureDir, cacheDir: null, token: null, ioc: null });
     const server = createServer(checker);
     const client = new Client({ name: "test-client", version: "1.0.0" });

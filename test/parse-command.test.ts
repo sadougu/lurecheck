@@ -626,6 +626,12 @@ const PIP_INSTALL_CASES: [string, string[]][] = [
   ["python3 -m pip install mcp-server-fetch[extra]>=1.0", ["pypi:mcp-server-fetch"]],
   ["pip install pytesst", ["pypi:pytesst"]],
   ["pip install mcp-server-fetch mcp_server_fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install --index-url https://pypi.org/simple mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install --python 3.12 --target /tmp/out mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
 ];
 
 describe("extractTargets (PyPI commands)", () => {
@@ -636,6 +642,17 @@ describe("extractTargets (PyPI commands)", () => {
   it.each(PIP_INSTALL_CASES)("leaves project installs alone in hook mode: %s", (cmd, expected) => {
     expect(fmt(cmd)).toEqual([]);
     expect(fmt(cmd, false)).toEqual(expected);
+  });
+
+  it("handles trailing --, <<<, value flags, and empty post--- tokens safely", () => {
+    expect(fmt("pip install --", false)).toEqual([]);
+    expect(fmt("pip install <<<", false)).toEqual([]);
+    expect(fmt("pip install --index-url", false)).toEqual([]);
+    expect(fmt("uv pip install --", false)).toEqual([]);
+    expect(fmt("uv pip install <<<", false)).toEqual([]);
+    expect(fmt("uv pip install --python", false)).toEqual([]);
+    expect(fmt("uv --", false)).toEqual([]);
+    expect(fmt('uv -- "" pip install mcp-server-fetch', false)).toEqual([]);
   });
 
   it("still checks GitHub sources of a pip install in hook mode", () => {
