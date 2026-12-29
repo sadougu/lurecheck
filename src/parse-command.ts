@@ -917,22 +917,8 @@ function extractUvRun(args: string[], out: Target[], opts: { skipCommon: boolean
 }
 
 function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (afterDoubleDash) {
-      pypiTarget(a, out, opts);
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
+    pypiTarget(a, out, opts);
   }
 }
 
@@ -1035,13 +1021,16 @@ function stripWrappers(tokens: string[]): string[] {
   return tokens.slice(i);
 }
 
-function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
-  const out: string[] = [];
+function scanPositionals(
+  args: string[],
+  valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+): { value: string; index: number }[] {
+  const out: { value: string; index: number }[] = [];
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (afterDoubleDash) {
-      out.push(a);
+      out.push({ value: a, index: i });
       continue;
     }
     if (a === "--") {
@@ -1052,25 +1041,21 @@ function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER
       i++;
       continue;
     }
-    if (!a.startsWith("-")) out.push(a);
+    if (!a.startsWith("-")) out.push({ value: a, index: i });
   }
   return out;
+}
+
+function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
+  return scanPositionals(args, valueFlags).map((p) => p.value);
 }
 
 function findFirstPositional(
   args: string[],
   valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
 ): { value: string; index: number } | null {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
-    if (a === "<<<" || valueFlags.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) return { value: a, index: i };
-  }
-  return null;
+  const first = scanPositionals(args, valueFlags)[0];
+  return first?.value ? first : null;
 }
 
 /** False only when the subcommand is known not to fetch or install anything. */
