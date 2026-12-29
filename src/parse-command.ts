@@ -200,7 +200,7 @@ const PS_VALUE_FLAG =
 
 const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
   sudo: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
-  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  env: new Set(["-u", "-C", "--unset", "--chdir"]),
   nice: new Set(["-n", "--adjustment"]),
   doas: new Set(["-u", "-C"]),
   timeout: new Set(["-k", "-s", "--kill-after", "--signal"]),
@@ -963,7 +963,88 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
   return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
 }
 
-function stripWrappers(tokens: string[]): string[] {
+/** Splits an `env -S` / `env --split-string` payload into argv tokens. */
+function splitEnvString(input: string): string[] {
+  const tokens: string[] = [];
+  let tok = "";
+  let inTok = false;
+  let quote: "'" | '"' | null = null;
+  const push = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i]!;
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length && (input[i + 1] === "'" || input[i + 1] === "\\")) {
+        tok += input[++i];
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\" && i + 1 < input.length) {
+        const next = input[++i]!;
+        if (next === "_") tok += " ";
+        else if (next === "t") tok += "\t";
+        else if (next === "n") tok += "\n";
+        else if (next === "r") tok += "\r";
+        else if (next === "f") tok += "\f";
+        else if (next === "v") tok += "\v";
+        else if (next === "c") break;
+        else tok += next;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === "#" && !inTok) break;
+    if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v") {
+      push();
+    } else if (c === "\\" && i + 1 < input.length) {
+      const next = input[++i]!;
+      if (next === "_") {
+        push();
+      } else if (next === "c") {
+        break;
+      } else if (next === "t") {
+        tok += "\t";
+        inTok = true;
+      } else if (next === "n") {
+        tok += "\n";
+        inTok = true;
+      } else if (next === "r") {
+        tok += "\r";
+        inTok = true;
+      } else if (next === "f") {
+        tok += "\f";
+        inTok = true;
+      } else if (next === "v") {
+        tok += "\v";
+        inTok = true;
+      } else {
+        tok += next;
+        inTok = true;
+      }
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  push();
+  return tokens;
+}
+
+function stripWrappers(tokens: string[], depth = 0): { tokens: string[]; depth: number } {
   let i = 0;
   while (i < tokens.length) {
     const cur = tokens[i]!;
@@ -979,12 +1060,41 @@ function stripWrappers(tokens: string[]): string[] {
       const f = tokens[i]!;
       i++;
       if (f === "--") break;
+      if (w === "env") {
+        let splitStr: string | null = null;
+        if (f === "--split-string") {
+          splitStr = i < tokens.length ? tokens[i++]! : "";
+        } else if (f.startsWith("--split-string=")) {
+          splitStr = f.slice("--split-string=".length);
+        } else if (f.startsWith("--")) {
+          if (valFlags?.has(f) && i < tokens.length) i++;
+        } else if (f.length > 1) {
+          for (let j = 1; j < f.length; j++) {
+            const ch = f[j]!;
+            if (ch === "S") {
+              const inline = f.slice(j + 1);
+              splitStr = inline || (i < tokens.length ? tokens[i++]! : "");
+              break;
+            }
+            if (ch === "u" || ch === "C") {
+              if (j === f.length - 1 && i < tokens.length) i++;
+              break;
+            }
+          }
+        }
+        if (splitStr !== null) {
+          if (depth >= 3) return { tokens: [], depth };
+          const expanded = splitEnvString(splitStr);
+          return stripWrappers(["env", ...expanded, ...tokens.slice(i)], depth + 1);
+        }
+        continue;
+      }
       if (valFlags?.has(f) && i < tokens.length) i++;
     }
     // `timeout` takes a positional duration argument before the wrapped command.
     if (w === "timeout" && i < tokens.length && /^\d+(\.\d+)?[smhd]?$/i.test(tokens[i]!)) i++;
   }
-  return tokens.slice(i);
+  return { tokens: tokens.slice(i), depth };
 }
 
 function scanPositionals(
@@ -1108,34 +1218,34 @@ function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolea
 }
 
 function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
-  const t = stripWrappers(tokens);
+  const { tokens: t, depth: nextDepth } = stripWrappers(tokens, depth);
   if (!t.length) return;
   const verb = basename(t[0]!);
   const args = t.slice(1);
 
   // `eval` executes its non-option arguments as a shell script.
-  if (verb === "eval" && depth < 3) {
+  if (verb === "eval" && nextDepth < 3) {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) analyzeScript(script, out, opts, depth + 1);
+    if (script) analyzeScript(script, out, opts, nextDepth + 1);
     return;
   }
 
   // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
-  if (verb === "cmd" && depth < 3) {
+  if (verb === "cmd" && nextDepth < 3) {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, depth + 1);
+    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, nextDepth + 1);
     return;
   }
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
-  if (SHELLS.has(verb) && depth < 3) {
+  if (SHELLS.has(verb) && nextDepth < 3) {
     const isPs = verb === "powershell" || verb === "pwsh";
     let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
+        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, nextDepth + 1);
         return;
       }
       if (a === "--") break;
@@ -1145,7 +1255,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
           const script = isPs ? args.slice(next).join(" ") : args[next]!;
-          analyzeScript(script, out, opts, depth + 1);
+          analyzeScript(script, out, opts, nextDepth + 1);
         }
         // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
         // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
@@ -1165,7 +1275,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      analyzeScript(args[hsIdx + 1]!, out, opts, depth + 1);
+      analyzeScript(args[hsIdx + 1]!, out, opts, nextDepth + 1);
       return;
     }
   }
@@ -1173,7 +1283,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   // `python -m pip install …` is `pip install …`.
   if (PYTHON.test(verb)) {
     const module = pythonModule(args);
-    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, depth);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, nextDepth);
     return;
   }
 
@@ -1318,13 +1428,13 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     return;
   }
 
-  if ((verb === "claude" || verb === "codex" || verb === "gemini") && depth < 2) {
+  if ((verb === "claude" || verb === "codex" || verb === "gemini") && nextDepth < 2) {
     const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
     const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
-        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, depth + 1);
+        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, nextDepth + 1);
       } else {
         // Also handle `claude mcp add <name> npx -y <pkg>` without `--`.
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
@@ -1333,7 +1443,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
           (a, idx) =>
             idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, depth + 1);
+        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, nextDepth + 1);
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -1345,7 +1455,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
             const cmdArgs = Array.isArray(parsed.args)
               ? parsed.args.filter((x): x is string => typeof x === "string")
               : [];
-            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, depth + 1);
+            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, nextDepth + 1);
           }
         } catch {
           /* ignore non-JSON args */
