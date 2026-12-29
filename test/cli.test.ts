@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
-const FIX = join(import.meta.dirname, "fixtures");
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
 describe("cli", () => {
   afterEach(() => {
@@ -148,6 +149,24 @@ describe("cli", () => {
     expect(err).toHaveBeenLastCalledWith(expect.stringContaining("请至少提供一个检查目标"));
   });
 
+  it("documents hook --agent in top-level help and routes hook --help", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    let stdout = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+
+    expect(await main(["--help", "--lang", "en"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+
+    expect(await main(["--help", "--lang", "zh"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+
+    expect(await main(["hook", "--help"])).toBe(0);
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+  });
+
   it("scans explicit MCP config files with recorded fixtures and returns worst exit code", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-scan-"));
     try {
@@ -236,6 +255,36 @@ describe("cli", () => {
       expect(err).toHaveBeenCalledWith(expect.stringContaining("HTTP 503"));
       expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC entries: 0"));
       expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns exit code 4 on npm registry outages and exit code 1 on invalid targets", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-cli-npm-outage-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    process.env.LURECHECK_NO_IOC = "1";
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+    try {
+      const outageCode = await main(["check", "npm:outage-pkg", "--json"]);
+      expect(outageCode).toBe(4);
+      const parsed = JSON.parse(out) as CheckResult;
+      expect(parsed.verdict).toBe("incomplete");
+      expect(parsed.coverage.missing).toEqual(["npm"]);
+      expect(parsed.coverage.reason).toBe("fetch-errors");
+
+      out = "";
+      const invalidCode = await main(["check", "not a valid target!", "--json"]);
+      expect(invalidCode).toBe(1);
+      expect((JSON.parse(out) as CheckResult).verdict).toBe("error");
     } finally {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;

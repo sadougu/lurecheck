@@ -112,6 +112,14 @@ export interface CheckResult {
   tokenInvalid?: boolean;
   /** True when a GitHub repository was not found while running unauthenticated. */
   unauthenticated?: boolean;
+  /** Normalized host of a non-GitHub repository declared by an npm package (e.g. `gitlab.com`). */
+  repositoryHost?: string;
+  /** Raw non-GitHub repository URL declared by an npm package. */
+  repositoryUrl?: string;
+  /** Latest published version reported by the registry, when known. */
+  latestVersion?: string | null;
+  /** Whether the latest npm release includes npm provenance attestations. */
+  hasProvenance?: boolean;
 }
 
 // ---- local config & skill scan --------------------------------------------
@@ -174,6 +182,8 @@ export interface ScanSummary {
   targets: number;
   uniqueTargets: number;
   skipped: number;
+  truncated: boolean;
+  uncheckedTargets: number;
   verdicts: Partial<Record<Verdict, number>>;
   worstVerdict: Verdict | null;
 }
@@ -186,6 +196,8 @@ export interface ScanReport {
   results: ScannedEntry[];
   skipped: SkippedEntry[];
   unreadable: UnreadableSource[];
+  truncated: boolean;
+  uncheckedTargets: string[];
 }
 
 // ---- collected data -------------------------------------------------------
@@ -270,6 +282,10 @@ export interface McpRegistryInfo {
 export interface NpmInfo {
   name: string;
   repository: RepoRef | null;
+  /** Raw non-GitHub repository URL when the package declares one on another host. */
+  repositoryUrl?: string;
+  /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
+  repositoryHost?: string;
   hasProvenance: boolean;
   latest: string | null;
 }
@@ -294,6 +310,8 @@ export interface RepoData {
   impersonation?: ImpersonationInfo | null;
   mcpRegistry?: McpRegistryInfo;
   npm?: NpmInfo;
+  /** Files read from the claimed repository because its README and paths do not mention the npm package. */
+  npmLinkFiles?: { path: string; text: string }[];
   pypi?: PypiInfo;
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
