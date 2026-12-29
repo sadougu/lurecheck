@@ -124,13 +124,6 @@ export function resultSubject(r: CheckResult): string {
   return repo ?? sanitizeInlineText(r.target);
 }
 
-export function oneLineReason(r: CheckResult, lang: Lang): string {
-  const top = r.evidence.slice(0, 3).map((e) => sanitizeInlineText(e.title[lang], 240));
-  const label = verdictLabel(r, lang);
-  const subject = resultSubject(r);
-  return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
-}
-
 function failureHint(
   reason: FailureReason,
   lang: Lang,
@@ -141,12 +134,12 @@ function failureHint(
     case "rate-limit":
       if (resetAt) {
         return lang === "zh"
-          ? `GitHub API 额度不够（将于 ${resetAt} 重置）。设置 GITHUB_TOKEN 或运行 \`gh auth login\`，额度会从每小时 60 次提高到 5,000 次。`
-          : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+          ? `GitHub API 额度不够（将于 ${resetAt} 重置）。运行 \`gh auth login\`（运行中的 MCP 服务会自动生效）或设置 GITHUB_TOKEN（MCP 需重启生效），额度会从每小时 60 次提高到 5,000 次。`
+          : `Ran out of GitHub API quota (resets at ${resetAt}). Run \`gh auth login\` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.`;
       }
       return lang === "zh"
-        ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
-        : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+        ? "GitHub API 额度不够。运行 `gh auth login`（运行中的 MCP 服务会自动生效）或设置 GITHUB_TOKEN（MCP 需重启生效），额度会从每小时 60 次提高到 5,000 次。"
+        : "Ran out of GitHub API quota. Run `gh auth login` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.";
     case "budget":
       return lang === "zh"
         ? "本次检查的 GitHub API 调用预算已用完，部分数据未采集完成。请稍后重试或单独检查该仓库。"
@@ -154,8 +147,8 @@ function failureHint(
     case "token-invalid":
       if (tokenInvalidAlreadyShown) return null;
       return lang === "zh"
-        ? "GitHub 认证失败（HTTP 401）。请设置有效的 GITHUB_TOKEN 或运行 `gh auth login`。"
-        : "GitHub authentication failed (HTTP 401). Set a valid GITHUB_TOKEN or run `gh auth login`.";
+        ? "GitHub 认证失败（HTTP 401）。请运行 `gh auth login`（运行中的 MCP 服务会自动生效）或设置有效的 GITHUB_TOKEN（MCP 需重启生效）。"
+        : "GitHub authentication failed (HTTP 401). Run `gh auth login` (picked up automatically by a running MCP server) or set a valid GITHUB_TOKEN (requires restart for MCP).";
     case "forbidden":
       return lang === "zh"
         ? "访问该仓库或接口受限（HTTP 403）。请检查仓库权限、SSO 授权，或设置 GITHUB_TOKEN / 运行 `gh auth login`。"
@@ -277,8 +270,8 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
       paint(
         "yellow",
         lang === "zh"
-          ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
-          : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
+          ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请运行 `gh auth login`（运行中的 MCP 服务会自动生效）或更新 GITHUB_TOKEN（MCP 需重启生效）。"
+          : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Run `gh auth login` (picked up automatically by a running MCP server) or refresh GITHUB_TOKEN (requires restart for MCP).",
       ),
     );
   }
@@ -432,8 +425,8 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   if (tokenInvalid) {
     warnings.push(
       lang === "zh"
-        ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请更新 GITHUB_TOKEN 或运行 `gh auth login`。"
-        : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`.",
+        ? "配置的 GitHub Token 被拒绝（HTTP 401），已降级为匿名请求（每小时 60 次）。请运行 `gh auth login`（运行中的 MCP 服务会自动生效）或更新 GITHUB_TOKEN（MCP 需重启生效）。"
+        : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Run `gh auth login` (picked up automatically by a running MCP server) or refresh GITHUB_TOKEN (requires restart for MCP).",
     );
   }
   if (rateLimitedEntry) {
