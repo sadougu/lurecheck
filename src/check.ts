@@ -213,9 +213,10 @@ export class Checker {
     return raceWithSignal(this.iocPromise, signal);
   }
 
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose(): void {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
 
   private now(): Date {
@@ -254,6 +255,7 @@ export class Checker {
     let registryStaleFetchedAt: number | null = null;
     let ref: RepoRef;
     if (target.kind === "npm") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupNpm,
         ecosystem: "npm",
@@ -282,6 +284,7 @@ export class Checker {
       ref = resolved.ref;
       registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupPypi,
         ecosystem: "PyPI",

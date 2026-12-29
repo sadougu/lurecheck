@@ -13,7 +13,7 @@ import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanReport, ScanScope } from "./types.js";
+import type { CheckResult, Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
@@ -124,7 +124,12 @@ async function cmdCheck(flags: Flags): Promise<number> {
     return 1;
   }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  let results: CheckResult[];
+  try {
+    results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  } finally {
+    checker.dispose();
+  }
 
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);
@@ -164,6 +169,8 @@ async function cmdScan(flags: Flags): Promise<number> {
       return 1;
     }
     throw err;
+  } finally {
+    checker.dispose();
   }
 
   if (flags.json || !process.stdout.isTTY) {

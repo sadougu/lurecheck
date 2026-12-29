@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-YL2RPSSJ.mjs";
+} from "./chunk-VTI5BVCI.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -19,7 +19,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-2XLCCF7J.mjs";
+} from "./chunk-LKZTQ6RE.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -345,11 +345,11 @@ async function runHookOnInput(input, opts = {}) {
     results = await Promise.race([run, timeout]);
   } finally {
     clearTimeout(timer);
+    if (!opts.checker) checker.dispose();
   }
   if (!results) {
     run.catch(() => {
     });
-    if (!opts.checker) checker.dispose();
     const timedOut = targets.map((t) => ({
       target: t.raw,
       repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
