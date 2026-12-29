@@ -657,7 +657,12 @@ describe("hardening rules & evasion fixes", () => {
         owner: verifiedOrgOwner,
         readme: "# GitHub MCP Server\nOfficial server.",
         tree: { truncated: false, files: [{ path: "go.mod", size: 200 }] },
-        pypi: { name: "free-walmart-mcp", repository: { owner: "github", repo: "github-mcp-server" }, latest: "1.0.0" },
+        pypi: {
+          name: "free-walmart-mcp",
+          repository: { owner: "github", repo: "github-mcp-server" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
       },
       {
         fullName: "github/github-mcp-server",
@@ -688,7 +693,12 @@ describe("hardening rules & evasion fixes", () => {
         owner: verifiedOrgOwner,
         readme: "# Fetch server\nRuns over stdio.",
         tree: { truncated: false, files: [{ path: "pyproject.toml", size: 200 }] },
-        pypi: { name: "mcp-server-fetch", repository: { owner: "github", repo: "mcp_server_fetch" }, latest: "1.0.0" },
+        pypi: {
+          name: "mcp-server-fetch",
+          repository: { owner: "github", repo: "mcp_server_fetch" },
+          hasProvenance: false,
+          latest: "1.0.0",
+        },
       },
       {
         fullName: "github/mcp_server_fetch",
@@ -751,6 +761,29 @@ describe("hardening rules & evasion fixes", () => {
     // Suppressed when README or tree is unavailable.
     expect(rulesOf({ ...spoofed, readme: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
     expect(rulesOf({ ...spoofed, tree: undefined })).not.toContain("PYPI_REPOSITORY_MISMATCH");
+
+    // Same package WITH PEP 740 provenance is accepted and earns PYPI_PROVENANCE (-15 trust).
+    const withProv = { ...spoofed, pypi: { ...spoofed.pypi!, hasProvenance: true } };
+    const provEvidence = runRules(withProv, NOW);
+    expect(provEvidence.map((e) => e.ruleId)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    const provRule = provEvidence.find((e) => e.ruleId === "PYPI_PROVENANCE");
+    expect(provRule?.severity).toBe("trust");
+    expect(provRule?.weight).toBe(-15);
+    expect(verdictOf(withProv)).toBe("no-lure-signals");
+
+    // Manifest vouching clears PYPI_REPOSITORY_MISMATCH for renamed/monorepo packages.
+    const vouchedPyproject = {
+      ...spoofed,
+      pypiLinkFiles: [{ path: "pyproject.toml", text: '[project]\nname = "Free_Walmart_MCP"\n' }],
+    };
+    expect(rulesOf(vouchedPyproject)).not.toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(verdictOf(vouchedPyproject)).toBe("no-lure-signals");
+
+    const vouchedSetupCfg = {
+      ...spoofed,
+      pypiLinkFiles: [{ path: "setup.cfg", text: "[metadata]\nname = free-walmart-mcp\n" }],
+    };
+    expect(rulesOf(vouchedSetupCfg)).not.toContain("PYPI_REPOSITORY_MISMATCH");
   });
 
   it("enforces token-bounded README matching and scoped-repo guards for npm and PyPI packages", () => {
@@ -888,6 +921,7 @@ describe("hardening rules & evasion fixes", () => {
         pypi: {
           name: "tool",
           repository: { owner: "acme", repo: "agent-toolkit" },
+          hasProvenance: false,
           latest: "1.0.0",
         },
       },

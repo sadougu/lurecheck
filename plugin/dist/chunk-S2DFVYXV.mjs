@@ -569,6 +569,7 @@ var COLLECTOR_LABELS = {
   npm: { en: "npm registry", zh: "npm \u4ED3\u5E93" },
   npmLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
   pypi: { en: "PyPI registry", zh: "PyPI \u4ED3\u5E93" },
+  pypiLinkFiles: { en: "package files in the repository", zh: "\u4ED3\u5E93\u5185\u7684\u5305\u63CF\u8FF0\u6587\u4EF6" },
   ioc: { en: "known-malicious list", zh: "\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868" },
   repository: { en: "linked GitHub repository", zh: "\u5173\u8054\u7684 GitHub \u4ED3\u5E93" },
   timeout: { en: "timed-out checks", zh: "\u8D85\u65F6\u672A\u5B8C\u6210\u7684\u68C0\u67E5" }
@@ -661,13 +662,7 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedPackageWithoutRepo(ecosystem) {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
-function localizedNpmWithoutRepo(opts) {
+function localizedPackageWithoutRepoDetails(ecosystem, opts) {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
   const latestZh = latest || "\u672A\u77E5";
@@ -676,14 +671,20 @@ function localizedNpmWithoutRepo(opts) {
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+      en: `The ${ecosystem} package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 ${ecosystem} \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0C${ecosystem} provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
     };
   }
   return {
-    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-    zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    en: `The ${ecosystem} package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 ${ecosystem} \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0C${ecosystem} provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
+}
+function localizedNpmWithoutRepo(opts) {
+  return localizedPackageWithoutRepoDetails("npm", opts);
+}
+function localizedPypiWithoutRepo(opts) {
+  return localizedPackageWithoutRepoDetails("PyPI", opts);
 }
 function localizeCheckError(r, lang) {
   return r.errorLocalized?.[lang] ?? r.error;
@@ -3065,31 +3066,83 @@ var PYPI_URL_PRIORITY = [
   "issues",
   "tracker"
 ];
+var PYPI_NON_GITHUB_KEYS = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "bug tracker",
+  "issues",
+  "tracker"
+];
 function extractPypiRepo(info) {
-  if (!info) return null;
+  if (!info) return { repository: null };
+  const entries = [];
   const urls = info.project_urls;
   if (urls && typeof urls === "object") {
-    const entries = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
     for (const key of PYPI_URL_PRIORITY) {
       for (const [k, v] of entries) {
         if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+          const parsed = parseRepoField(v);
+          if (parsed?.github) return { repository: parsed.github };
         }
       }
     }
     for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+      const parsed = parseRepoField(v);
+      if (parsed?.github) return { repository: parsed.github };
     }
   }
   if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+    const parsed = parseRepoField(info.home_page);
+    if (parsed?.github) return { repository: parsed.github };
   }
-  return null;
+  for (const key of PYPI_NON_GITHUB_KEYS) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
+    }
+  }
+  return { repository: null };
+}
+function pickPypiDistributionFilename(urls) {
+  if (!Array.isArray(urls)) return null;
+  const withName = urls.filter(
+    (u) => typeof u?.filename === "string" && u.filename.trim().length > 0
+  );
+  if (withName.length === 0) return null;
+  const preferred = withName.find((u) => u.packagetype === "bdist_wheel") ?? withName.find((u) => u.packagetype === "sdist") ?? withName[0];
+  return preferred ? preferred.filename.trim() : null;
+}
+async function lookupPypiProvenance(http, normalizedName, version, urls, signal, onStale) {
+  if (!version) return false;
+  const filename = pickPypiDistributionFilename(urls);
+  if (!filename) return false;
+  const url = `https://pypi.org/integrity/${encodeURIComponent(normalizedName)}/${encodeURIComponent(version)}/${encodeURIComponent(filename)}/provenance`;
+  try {
+    const { response, stale, fetchedAt } = await http.get(
+      url,
+      { Accept: "application/vnd.pypi.integrity.v1+json" },
+      DAY / 4,
+      signal
+    );
+    if (response.status !== 200) return false;
+    if (stale && fetchedAt !== void 0) onStale?.(fetchedAt);
+    const data = JSON.parse(response.body);
+    return Boolean(
+      Array.isArray(data?.attestation_bundles) && data.attestation_bundles.some((b) => Array.isArray(b?.attestations) && b.attestations.length > 0)
+    );
+  } catch {
+    return false;
+  }
 }
 async function lookupPypi(http, name, signal, onStale) {
   const normalized = normalizePypiName(name);
@@ -3099,10 +3152,14 @@ async function lookupPypi(http, name, signal, onStale) {
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body);
+  const latest = data.info?.version ?? null;
+  const repoFields = extractPypiRepo(data.info);
+  const hasProvenance = await lookupPypiProvenance(http, normalized, latest, data.urls, signal, onStale);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
-    latest: data.info?.version ?? null
+    ...repoFields,
+    hasProvenance,
+    latest
   };
 }
 
@@ -3719,23 +3776,23 @@ var npmRepositoryMismatch = (ctx) => {
   );
 };
 var PYPI_PROJECT_FILES = /* @__PURE__ */ new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
-var pypiRepositoryMismatch = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+var MAX_PYPI_LINK_FILES = 3;
+var PYPI_DIST_NAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
+function readmeOrPathsMatchPypi(pypi, meta, readme, tree) {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
   const isPackageDir = (dir) => {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
   const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
-  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && ctx.data.tree.files.some((f) => {
+  const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && tree.files.some((f) => {
+    if (isSamplePath(f.path)) return false;
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
     if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
@@ -3744,7 +3801,99 @@ var pypiRepositoryMismatch = (ctx) => {
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+function pypiLinkFiles(data) {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || pypi.hasProvenance || !meta || readme === void 0 || !tree) return [];
+  if (readmeOrPathsMatchPypi(pypi, meta, readme, tree)) return [];
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir) => {
+    const words2 = new Set(wordsOf(dir));
+    const shared = [...words2].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== void 0 && words2.has(lastWord) ? 1 : 0);
+  };
+  const byDir = /* @__PURE__ */ new Map();
+  let rootPyproject = null;
+  let rootSetupCfg = null;
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1).toLowerCase();
+    const isPyproject = file === "pyproject.toml";
+    const isSetupCfg = file === "setup.cfg";
+    if (!isPyproject && !isSetupCfg) continue;
+    if (parts.length === 1) {
+      if (isPyproject) rootPyproject = path;
+      else rootSetupCfg = path;
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    if (isPyproject || !byDir.has(dir)) byDir.set(dir, { path, score });
+  }
+  const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  const roots = [rootPyproject, rootSetupCfg].filter((p) => p !== null);
+  return [...roots, ...nested.map((f) => f.path)].slice(0, MAX_PYPI_LINK_FILES);
+}
+function extractPypiManifestName(path, text) {
+  const file = path.split("/").at(-1)?.toLowerCase() ?? "";
+  if (file === "pyproject.toml") {
+    if (/^\s*(?!#).*["']Private\s*::/im.test(text)) return null;
+    let section = "";
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith("[[")) {
+        section = "";
+        continue;
+      }
+      const header = line.match(/^\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/);
+      if (header?.[1]) {
+        section = header[1].trim().toLowerCase();
+        continue;
+      }
+      const nameMatch = section === "project" || section === "tool.poetry" ? line.match(/^name\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/) : section === "" ? line.match(/^(?:project|tool\.poetry)\.name\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/) : null;
+      const rawName = (nameMatch?.[1] ?? nameMatch?.[2])?.trim();
+      if (rawName && PYPI_DIST_NAME.test(rawName)) return normalizePypiName(rawName);
+    }
+    return null;
+  }
+  if (file === "setup.cfg") {
+    if (/^\s*Private\s*::/im.test(text)) return null;
+    let section = "";
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+      const header = line.match(/^\[\s*([^\]]+?)\s*\]\s*(?:[#;].*)?$/);
+      if (header?.[1]) {
+        section = header[1].trim().toLowerCase();
+        continue;
+      }
+      if (section !== "metadata") continue;
+      const nameMatch = line.match(/^name\s*[:=]\s*([^\r\n#;]+)/);
+      if (!nameMatch?.[1]) continue;
+      const rawName = nameMatch[1].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+      if (rawName && PYPI_DIST_NAME.test(rawName)) return normalizePypiName(rawName);
+    }
+    return null;
+  }
+  return null;
+}
+function fileVouchesForPypi(pypi, file) {
+  const name = extractPypiManifestName(file.path, file.text);
+  return name !== null && name === normalizePypiName(pypi.name);
+}
+var pypiRepositoryMismatch = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi || pypi.hasProvenance) return null;
+  if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
+  if (readmeOrPathsMatchPypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   return ev(
@@ -3752,12 +3901,12 @@ var pypiRepositoryMismatch = (ctx) => {
     "signal",
     40,
     {
-      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
-      zh: `PyPI \u5305 "${pkgDisplay}" \u672A\u88AB ${fullNameDisplay} \u63D0\u53CA`
+      en: `PyPI package "${pkgDisplay}" has no provenance and ${fullNameDisplay} does not mention it`,
+      zh: `PyPI \u5305 "${pkgDisplay}" \u6CA1\u6709\u6765\u6E90\u8BC1\u660E\uFF0C\u4E14 ${fullNameDisplay} \u672A\u63D0\u53CA\u8BE5\u5305`
     },
     {
-      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
-      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without PyPI provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u5728\u7F3A\u5C11 PyPI \u6765\u6E90\u8BC1\u660E\u4E14 ${fullNameDisplay} \u672A\u5F15\u7528\u8BE5\u5305\u7684\u60C5\u51B5\u4E0B\uFF0C\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
     },
     { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName }
   );
@@ -3995,6 +4144,21 @@ var npmProvenance = ({ data }) => {
     }
   );
 };
+var pypiProvenance = ({ data }) => {
+  if (!(data.pypi?.hasProvenance && data.pypi.repository)) return null;
+  const pkg = sanitizeInlineText(data.pypi.name);
+  const ver = sanitizeInlineText(data.pypi.latest ?? "");
+  return ev(
+    "PYPI_PROVENANCE",
+    "trust",
+    -15,
+    { en: "PyPI package was published with provenance", zh: "PyPI \u5305\u5E26\u6709\u6765\u6E90\u8BC1\u660E\uFF08provenance\uFF09" },
+    {
+      en: `${pkg}@${ver} carries a PEP 740 provenance attestation (presence checked, signature not verified).`,
+      zh: `${pkg}@${ver} \u9644\u5E26 PEP 740 \u6765\u6E90\u8BC1\u660E\uFF08\u53EA\u68C0\u67E5\u4E86\u662F\u5426\u5B58\u5728\uFF0C\u672A\u9A8C\u8BC1\u7B7E\u540D\uFF09\u3002`
+    }
+  );
+};
 var RULES = [
   knownMalicious,
   readmeArchiveLure,
@@ -4026,7 +4190,8 @@ var RULES = [
   ciReleases,
   establishedOwner,
   organicEngagement,
-  npmProvenance
+  npmProvenance,
+  pypiProvenance
 ];
 function runRules(data, now = /* @__PURE__ */ new Date()) {
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: void 0, readme: null, now })] : [];
@@ -4189,6 +4354,7 @@ async function collectRepo(ref, deps) {
   const data = {
     ref,
     ...deps.npm ? { npm: deps.npm } : {},
+    ...deps.pypi ? { pypi: deps.pypi } : {},
     missing: [],
     rateLimited: false,
     notFound: false
@@ -4341,6 +4507,23 @@ async function collectRepo(ref, deps) {
       const failed = reads.find((read) => read.status === "rejected");
       if (failed) throw failed.reason;
       if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
+    });
+  }
+  const pypiLinks = pypiLinkFiles(data);
+  if (pypiLinks.length > 0) {
+    await runTask("pypiLinkFiles", async () => {
+      const reads = await Promise.allSettled(
+        pypiLinks.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        })
+      );
+      data.pypiLinkFiles = reads.flatMap(
+        (read, i) => read.status === "fulfilled" && read.value ? [{ path: pypiLinks[i], text: read.value }] : []
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("pypiLinkFiles");
     });
   }
   return finalize();
@@ -4562,13 +4745,21 @@ var Checker = class {
         };
       }
       if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
+        const errLoc = localizedPypiWithoutRepo({
+          host: pypiInfo.repositoryHost,
+          latest: pypiInfo.latest,
+          hasProvenance: pypiInfo.hasProvenance
+        });
         return {
           ...base,
           repo: null,
           pypiPackage: target.name,
           verdict: "incomplete",
           ...pypiStaleIso ? { stale: true } : {},
+          ...pypiInfo.repositoryHost ? { repositoryHost: pypiInfo.repositoryHost } : {},
+          ...pypiInfo.repositoryUrl ? { repositoryUrl: pypiInfo.repositoryUrl } : {},
+          latestVersion: pypiInfo.latest,
+          hasProvenance: pypiInfo.hasProvenance,
           coverage: {
             complete: false,
             missing: ["repository"],
@@ -4588,9 +4779,9 @@ var Checker = class {
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
-      npm: npmInfo
+      npm: npmInfo,
+      pypi: pypiInfo
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;

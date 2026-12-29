@@ -14,7 +14,7 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
-import type { Evidence, Localized, NpmInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
+import type { Evidence, Localized, NpmInfo, PypiInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export interface RuleContext {
@@ -811,18 +811,16 @@ const npmRepositoryMismatch: Rule = (ctx) => {
 };
 
 const PYPI_PROJECT_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
+const MAX_PYPI_LINK_FILES = 3;
+const PYPI_DIST_NAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
 
-const pypiRepositoryMismatch: Rule = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
-
+function readmeOrPathsMatchPypi(pypi: PypiInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
 
   // The claimed name counts too: GitHub redirects it here only if this repository used to have it (dbt-core, now dbt).
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
@@ -837,7 +835,8 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
     !GENERIC_TREE_NAMES.has(pkgUnder) &&
-    ctx.data.tree.files.some((f) => {
+    tree.files.some((f) => {
+      if (isSamplePath(f.path)) return false;
       const parts = f.path.toLowerCase().split("/");
       const file = parts[parts.length - 1] ?? "";
       if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
@@ -846,7 +845,118 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
       return false;
     });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+
+/**
+ * Files to read from the claimed repository when its README and paths do not settle whether it publishes the PyPI
+ * package: the root pyproject.toml / setup.cfg, then the pyproject.toml / setup.cfg of directories named most like it.
+ */
+export function pypiLinkFiles(data: RepoData): string[] {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || pypi.hasProvenance || !meta || readme === undefined || !tree) return [];
+  if (readmeOrPathsMatchPypi(pypi, meta, readme, tree)) return [];
+
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir: string) => {
+    const words = new Set(wordsOf(dir));
+    const shared = [...words].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== undefined && words.has(lastWord) ? 1 : 0);
+  };
+  const byDir = new Map<string, { path: string; score: number }>();
+  let rootPyproject: string | null = null;
+  let rootSetupCfg: string | null = null;
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1)!.toLowerCase();
+    const isPyproject = file === "pyproject.toml";
+    const isSetupCfg = file === "setup.cfg";
+    if (!isPyproject && !isSetupCfg) continue;
+    if (parts.length === 1) {
+      if (isPyproject) rootPyproject = path;
+      else rootSetupCfg = path;
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)!), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    if (isPyproject || !byDir.has(dir)) byDir.set(dir, { path, score });
+  }
+  const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  const roots = [rootPyproject, rootSetupCfg].filter((p): p is string => p !== null);
+  return [...roots, ...nested.map((f) => f.path)].slice(0, MAX_PYPI_LINK_FILES);
+}
+
+/** Extracts the normalized PyPI distribution name from a `pyproject.toml` or `setup.cfg`, or null if private/absent. */
+function extractPypiManifestName(path: string, text: string): string | null {
+  const file = path.split("/").at(-1)?.toLowerCase() ?? "";
+  if (file === "pyproject.toml") {
+    if (/^\s*(?!#).*["']Private\s*::/im.test(text)) return null;
+    let section = "";
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith("[[")) {
+        section = "";
+        continue;
+      }
+      const header = line.match(/^\[\s*([^\]]+?)\s*\]\s*(?:#.*)?$/);
+      if (header?.[1]) {
+        section = header[1].trim().toLowerCase();
+        continue;
+      }
+      const nameMatch =
+        section === "project" || section === "tool.poetry"
+          ? line.match(/^name\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/)
+          : section === ""
+            ? line.match(/^(?:project|tool\.poetry)\.name\s*=\s*(?:"([^"\\]+)"|'([^']+)')\s*(?:#.*)?$/)
+            : null;
+      const rawName = (nameMatch?.[1] ?? nameMatch?.[2])?.trim();
+      if (rawName && PYPI_DIST_NAME.test(rawName)) return normalizePypiName(rawName);
+    }
+    return null;
+  }
+  if (file === "setup.cfg") {
+    if (/^\s*Private\s*::/im.test(text)) return null;
+    let section = "";
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+      const header = line.match(/^\[\s*([^\]]+?)\s*\]\s*(?:[#;].*)?$/);
+      if (header?.[1]) {
+        section = header[1].trim().toLowerCase();
+        continue;
+      }
+      if (section !== "metadata") continue;
+      const nameMatch = line.match(/^name\s*[:=]\s*([^\r\n#;]+)/);
+      if (!nameMatch?.[1]) continue;
+      const rawName = nameMatch[1]
+        .trim()
+        .replace(/^(['"])(.*)\1$/, "$2")
+        .trim();
+      if (rawName && PYPI_DIST_NAME.test(rawName)) return normalizePypiName(rawName);
+    }
+    return null;
+  }
+  return null;
+}
+
+/** Whether a manifest file from the claimed repository explicitly declares this PyPI package name. */
+function fileVouchesForPypi(pypi: PypiInfo, file: { path: string; text: string }): boolean {
+  const name = extractPypiManifestName(file.path, file.text);
+  return name !== null && name === normalizePypiName(pypi.name);
+}
+
+const pypiRepositoryMismatch: Rule = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi || pypi.hasProvenance) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+  if (readmeOrPathsMatchPypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
@@ -855,12 +965,12 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     "signal",
     40,
     {
-      en: `PyPI package "${pkgDisplay}" is not mentioned by ${fullNameDisplay}`,
-      zh: `PyPI 包 "${pkgDisplay}" 未被 ${fullNameDisplay} 提及`,
+      en: `PyPI package "${pkgDisplay}" has no provenance and ${fullNameDisplay} does not mention it`,
+      zh: `PyPI 包 "${pkgDisplay}" 没有来源证明，且 ${fullNameDisplay} 未提及该包`,
     },
     {
-      en: `Any PyPI package can put any GitHub URL in project_urls. Without a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
-      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+      en: `Any PyPI package can put any GitHub URL in project_urls. Without PyPI provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。在缺少 PyPI 来源证明且 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
     },
     { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName },
   );
@@ -1121,6 +1231,22 @@ const npmProvenance: Rule = ({ data }) => {
   );
 };
 
+const pypiProvenance: Rule = ({ data }) => {
+  if (!(data.pypi?.hasProvenance && data.pypi.repository)) return null;
+  const pkg = sanitizeInlineText(data.pypi.name);
+  const ver = sanitizeInlineText(data.pypi.latest ?? "");
+  return ev(
+    "PYPI_PROVENANCE",
+    "trust",
+    -15,
+    { en: "PyPI package was published with provenance", zh: "PyPI 包带有来源证明（provenance）" },
+    {
+      en: `${pkg}@${ver} carries a PEP 740 provenance attestation (presence checked, signature not verified).`,
+      zh: `${pkg}@${ver} 附带 PEP 740 来源证明（只检查了是否存在，未验证签名）。`,
+    },
+  );
+};
+
 export const RULES: Rule[] = [
   knownMalicious,
   readmeArchiveLure,
@@ -1153,6 +1279,7 @@ export const RULES: Rule[] = [
   establishedOwner,
   organicEngagement,
   npmProvenance,
+  pypiProvenance,
 ];
 
 export function runRules(data: RepoData, now = new Date()): Evidence[] {

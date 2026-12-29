@@ -112,13 +112,13 @@ export interface CheckResult {
   tokenInvalid?: boolean;
   /** True when a GitHub repository was not found while running unauthenticated. */
   unauthenticated?: boolean;
-  /** Normalized host of a non-GitHub repository declared by an npm package (e.g. `gitlab.com`). */
+  /** Normalized host of a non-GitHub repository declared by an npm or PyPI package (e.g. `gitlab.com`). */
   repositoryHost?: string;
-  /** Raw non-GitHub repository URL declared by an npm package. */
+  /** Raw non-GitHub repository URL declared by an npm or PyPI package. */
   repositoryUrl?: string;
   /** Latest published version reported by the registry, when known. */
   latestVersion?: string | null;
-  /** Whether the latest npm release includes npm provenance attestations. */
+  /** Whether the latest npm or PyPI release includes provenance attestations. */
   hasProvenance?: boolean;
 }
 
@@ -293,6 +293,11 @@ export interface NpmInfo {
 export interface PypiInfo {
   name: string;
   repository: RepoRef | null;
+  /** Raw non-GitHub repository URL when the package declares one on another host. */
+  repositoryUrl?: string;
+  /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
+  repositoryHost?: string;
+  hasProvenance: boolean;
   latest: string | null;
 }
 
@@ -313,6 +318,8 @@ export interface RepoData {
   /** Files read from the claimed repository because its README and paths do not mention the npm package. */
   npmLinkFiles?: { path: string; text: string }[];
   pypi?: PypiInfo;
+  /** Files read from the claimed repository because its README and paths do not mention the PyPI package. */
+  pypiLinkFiles?: { path: string; text: string }[];
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
   missing: string[];

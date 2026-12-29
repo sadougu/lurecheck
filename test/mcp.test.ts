@@ -480,16 +480,19 @@ describe("registries", () => {
     expect(await lookupPypi(http, "MCP_Server.Fetch")).toEqual({
       name: "mcp-server-fetch",
       repository: { owner: "modelcontextprotocol", repo: "servers" },
+      hasProvenance: false,
       latest: "0.6.2",
     });
     expect(await lookupPypi(http, "homepage-only-py")).toEqual({
       name: "homepage-only-py",
       repository: { owner: "acme", repo: "homepage-only-py" },
+      hasProvenance: false,
       latest: "1.0.0",
     });
     expect(await lookupPypi(http, "no-github-py")).toEqual({
       name: "no-github-py",
       repository: null,
+      hasProvenance: false,
       latest: "0.2.0",
     });
     expect(await lookupPypi(http, "missing-py-pkg")).toBeNull();

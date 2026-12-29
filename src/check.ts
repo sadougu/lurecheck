@@ -6,7 +6,7 @@ import {
   localizedLookupError,
   localizedNpmWithoutRepo,
   localizedPackageNotFound,
-  localizedPackageWithoutRepo,
+  localizedPypiWithoutRepo,
 } from "./i18n.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
@@ -252,13 +252,21 @@ export class Checker {
         };
       }
       if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
+        const errLoc = localizedPypiWithoutRepo({
+          host: pypiInfo.repositoryHost,
+          latest: pypiInfo.latest,
+          hasProvenance: pypiInfo.hasProvenance,
+        });
         return {
           ...base,
           repo: null,
           pypiPackage: target.name,
           verdict: "incomplete",
           ...(pypiStaleIso ? { stale: true } : {}),
+          ...(pypiInfo.repositoryHost ? { repositoryHost: pypiInfo.repositoryHost } : {}),
+          ...(pypiInfo.repositoryUrl ? { repositoryUrl: pypiInfo.repositoryUrl } : {}),
+          latestVersion: pypiInfo.latest,
+          hasProvenance: pypiInfo.hasProvenance,
           coverage: {
             complete: false,
             missing: ["repository"],
@@ -280,8 +288,8 @@ export class Checker {
       skipRegistry: this.opts.skipRegistry,
       now: this.now(),
       npm: npmInfo,
+      pypi: pypiInfo,
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;

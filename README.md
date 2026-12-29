@@ -317,7 +317,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## Limitations
 
 - lurecheck recognizes FakeGit-style lures. A repository with malicious *source code*, such as a fake job-interview project, needs a code scanner.
-- An npm package is rated `review` when nothing in the repository it names identifies it, or when that repository publishes it under another name, such as `@x/foo` instead of `foo`. That catches impostors, but it can still flag a genuine package. In a check of 218 real npm packages without provenance on December 27, 2026, 7 were rated `review`, and some of those are genuine. PyPI packages get a simpler check, which compares only the repository's name, README and file paths. The evaluation above covers repositories, not packages.
+- An npm package is rated `review` when nothing in the repository it names identifies it, or when that repository publishes it under another name, such as `@x/foo` instead of `foo`. That catches impostors, but it can still flag a genuine package. In a check of 218 real npm packages without provenance on December 27, 2026, 7 were rated `review`, and some of those are genuine. PyPI packages without PEP 740 provenance undergo a similar check against the repository's name, README, file paths and `pyproject.toml` / `setup.cfg` manifests. The evaluation above covers repositories, not packages.
 - The rules are public, so attackers can work around some of them. Verified organizations, registry entries and build provenance are much harder to fake.
 - Lures whose download link appears only on an external website, not in the README, can be missed.
 - The hook reads commands; it does not run them. A command that is built at run time, for example by decoding base64, is not recognized.

@@ -1,6 +1,6 @@
 import type { GitHubClient } from "./github/client.js";
 import { classifyError, HttpStatusError, RateLimitError } from "./github/http.js";
-import { npmLinkFiles } from "./rules.js";
+import { npmLinkFiles, pypiLinkFiles } from "./rules.js";
 import type { IocStore } from "./sources/ioc.js";
 import { lookupMcpRegistry } from "./sources/registries.js";
 import type {
@@ -10,6 +10,7 @@ import type {
   ImpersonationInfo,
   NpmInfo,
   OwnerInfo,
+  PypiInfo,
   ReleaseInfo,
   RepoData,
   RepoMeta,
@@ -202,6 +203,8 @@ export interface CollectDeps {
   skipRegistry?: boolean;
   /** The npm package that claims this repository. */
   npm?: NpmInfo;
+  /** The PyPI package that claims this repository. */
+  pypi?: PypiInfo;
   now?: Date;
 }
 
@@ -211,6 +214,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
   const data: RepoData = {
     ref,
     ...(deps.npm ? { npm: deps.npm } : {}),
+    ...(deps.pypi ? { pypi: deps.pypi } : {}),
     missing: [],
     rateLimited: false,
     notFound: false,
@@ -389,6 +393,24 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       if (failed) throw failed.reason;
       // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
       if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("npmLinkFiles");
+    });
+  }
+  const pypiLinks = pypiLinkFiles(data);
+  if (pypiLinks.length > 0) {
+    await runTask("pypiLinkFiles", async () => {
+      const reads = await Promise.allSettled(
+        pypiLinks.map(async (path) => {
+          const encoded = path.split("/").map(encodeURIComponent).join("/");
+          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+        }),
+      );
+      data.pypiLinkFiles = reads.flatMap((read, i) =>
+        read.status === "fulfilled" && read.value ? [{ path: pypiLinks[i]!, text: read.value }] : [],
+      );
+      const failed = reads.find((read) => read.status === "rejected");
+      if (failed) throw failed.reason;
+      // Listed a moment ago and gone now: the repository changed in between, so this check saw only part of it.
+      if (reads.some((read) => read.status === "fulfilled" && read.value === null)) data.missing.push("pypiLinkFiles");
     });
   }
   return finalize();

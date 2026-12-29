@@ -212,6 +212,22 @@ const PYPI_URL_PRIORITY = [
   "tracker",
 ];
 
+const PYPI_NON_GITHUB_KEYS = [
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "bug tracker",
+  "issues",
+  "tracker",
+];
+
+interface PypiUrlEntry {
+  filename?: string;
+  packagetype?: string;
+}
+
 interface PypiJsonResponse {
   info?: {
     name?: string;
@@ -219,36 +235,102 @@ interface PypiJsonResponse {
     home_page?: string | null;
     project_urls?: Record<string, string | null> | null;
   };
+  urls?: PypiUrlEntry[] | null;
 }
 
-function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
-  if (!info) return null;
+interface PypiProvenanceResponse {
+  attestation_bundles?: {
+    attestations?: unknown[];
+  }[];
+}
+
+function extractPypiRepo(info: PypiJsonResponse["info"]): {
+  repository: RepoRef | null;
+  repositoryUrl?: string;
+  repositoryHost?: string;
+} {
+  if (!info) return { repository: null };
+  const entries: [string, string][] = [];
   const urls = info.project_urls;
   if (urls && typeof urls === "object") {
-    const entries: [string, string][] = [];
     for (const [k, v] of Object.entries(urls)) {
       if (typeof v === "string" && v.trim()) entries.push([k.trim().toLowerCase(), v.trim()]);
     }
     for (const key of PYPI_URL_PRIORITY) {
       for (const [k, v] of entries) {
         if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+          const parsed = parseRepoField(v);
+          if (parsed?.github) return { repository: parsed.github };
         }
       }
     }
     for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+      const parsed = parseRepoField(v);
+      if (parsed?.github) return { repository: parsed.github };
     }
   }
   if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+    const parsed = parseRepoField(info.home_page);
+    if (parsed?.github) return { repository: parsed.github };
   }
-  return null;
+  for (const key of PYPI_NON_GITHUB_KEYS) {
+    for (const [k, v] of entries) {
+      if (k === key) {
+        const parsed = parseRepoField(v);
+        if (parsed?.host && parsed.url) {
+          return { repository: null, repositoryUrl: parsed.url, repositoryHost: parsed.host };
+        }
+      }
+    }
+  }
+  return { repository: null };
 }
 
-/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+function pickPypiDistributionFilename(urls: PypiUrlEntry[] | null | undefined): string | null {
+  if (!Array.isArray(urls)) return null;
+  const withName = urls.filter(
+    (u): u is PypiUrlEntry & { filename: string } => typeof u?.filename === "string" && u.filename.trim().length > 0,
+  );
+  if (withName.length === 0) return null;
+  const preferred =
+    withName.find((u) => u.packagetype === "bdist_wheel") ??
+    withName.find((u) => u.packagetype === "sdist") ??
+    withName[0];
+  return preferred ? preferred.filename.trim() : null;
+}
+
+async function lookupPypiProvenance(
+  http: Http,
+  normalizedName: string,
+  version: string | null,
+  urls: PypiUrlEntry[] | null | undefined,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<boolean> {
+  if (!version) return false;
+  const filename = pickPypiDistributionFilename(urls);
+  if (!filename) return false;
+  const url = `https://pypi.org/integrity/${encodeURIComponent(normalizedName)}/${encodeURIComponent(version)}/${encodeURIComponent(filename)}/provenance`;
+  try {
+    const { response, stale, fetchedAt } = await http.get(
+      url,
+      { Accept: "application/vnd.pypi.integrity.v1+json" },
+      DAY / 4,
+      signal,
+    );
+    if (response.status !== 200) return false;
+    if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+    const data = JSON.parse(response.body) as PypiProvenanceResponse;
+    return Boolean(
+      Array.isArray(data?.attestation_bundles) &&
+        data.attestation_bundles.some((b) => Array.isArray(b?.attestations) && b.attestations.length > 0),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Reads PyPI metadata: which repository the package claims, and whether the latest release has PEP 740 provenance. */
 export async function lookupPypi(
   http: Http,
   name: string,
@@ -262,9 +344,13 @@ export async function lookupPypi(
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body) as PypiJsonResponse;
+  const latest = data.info?.version ?? null;
+  const repoFields = extractPypiRepo(data.info);
+  const hasProvenance = await lookupPypiProvenance(http, normalized, latest, data.urls, signal, onStale);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
-    latest: data.info?.version ?? null,
+    ...repoFields,
+    hasProvenance,
+    latest,
   };
 }

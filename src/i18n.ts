@@ -26,6 +26,7 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   npm: { en: "npm registry", zh: "npm 仓库" },
   npmLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
+  pypiLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },
   timeout: { en: "timed-out checks", zh: "超时未完成的检查" },
@@ -144,11 +145,14 @@ export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
   };
 }
 
-export function localizedNpmWithoutRepo(opts: {
-  host?: string;
-  latest: string | null;
-  hasProvenance: boolean;
-}): Localized {
+function localizedPackageWithoutRepoDetails(
+  ecosystem: Ecosystem,
+  opts: {
+    host?: string;
+    latest: string | null;
+    hasProvenance: boolean;
+  },
+): Localized {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
   const latestZh = latest || "未知";
@@ -157,14 +161,30 @@ export function localizedNpmWithoutRepo(opts: {
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `该 npm 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+      en: `The ${ecosystem} package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `该 ${ecosystem} 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，${ecosystem} provenance：${provZh}），因此无法检查其来源。`,
     };
   }
   return {
-    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-    zh: `该 npm 包缺少仓库元数据（最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+    en: `The ${ecosystem} package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+    zh: `该 ${ecosystem} 包缺少仓库元数据（最新版本：${latestZh}，${ecosystem} provenance：${provZh}），因此无法检查其来源。`,
   };
+}
+
+export function localizedNpmWithoutRepo(opts: {
+  host?: string;
+  latest: string | null;
+  hasProvenance: boolean;
+}): Localized {
+  return localizedPackageWithoutRepoDetails("npm", opts);
+}
+
+export function localizedPypiWithoutRepo(opts: {
+  host?: string;
+  latest: string | null;
+  hasProvenance: boolean;
+}): Localized {
+  return localizedPackageWithoutRepoDetails("PyPI", opts);
 }
 
 /** The error of a result in the reader's language. */
