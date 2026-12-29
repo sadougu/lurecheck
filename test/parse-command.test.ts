@@ -572,8 +572,32 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["uv tool install -w extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
   [
     "uv tool install --with-executables-from helper-pkg -w extra-pkg mcp-server-fetch",
+    ["pypi:helper-pkg", "pypi:extra-pkg", "pypi:mcp-server-fetch"],
+  ],
+  ["uvx --with-executables-from extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  ["uvx --with-executables-from=extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  [
+    'uvx --with-executables-from "pkg-a>=1.0,<2.0,pkg-b" mcp-server-fetch',
+    ["pypi:pkg-a", "pypi:pkg-b", "pypi:mcp-server-fetch"],
+  ],
+  [
+    "uvx --with-executables-from pkg-a==1.2.3 --with-executables-from=pkg-b@2.0 mcp-server-fetch",
+    ["pypi:pkg-a", "pypi:pkg-b", "pypi:mcp-server-fetch"],
+  ],
+  ["uvx --with-executables-from git+https://github.com/owner/pkg pytest", ["gh:owner/pkg"]],
+  ["uvx --with-executables-from=", []],
+  ["uvx --with-executables-from", []],
+  ["uv tool run --with-executables-from extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  ["uv tool run --with-executables-from=extra-pkg mcp-server-fetch", ["pypi:extra-pkg", "pypi:mcp-server-fetch"]],
+  [
+    "uv tool install --with-executables-from=extra-pkg>=1.0 mcp-server-fetch",
     ["pypi:extra-pkg", "pypi:mcp-server-fetch"],
   ],
+  ["uv run --with-executables-from extra-pkg python -V", ["pypi:extra-pkg"]],
+  ["uv run --with-executables-from=extra-pkg python -V", ["pypi:extra-pkg"]],
+  ['uv run --with-executables-from="pkg-a>=1.0,<2.0,pkg-b" python -V', ["pypi:pkg-a", "pypi:pkg-b"]],
+  ["uv run --with-executables-from pkg-a --with-executables-from=pkg-b==1.0 python -V", ["pypi:pkg-a", "pypi:pkg-b"]],
+  ["uv run --with-executables-from real-pkg -- python script.py --with-executables-from not-a-pkg", ["pypi:real-pkg"]],
   ["uv run --python-preference managed -P foo --with evil-pkg x.py", ["pypi:evil-pkg"]],
   ["uv run --with extra-pkg python -V", ["pypi:extra-pkg"]],
   ["uv run -w extra-pkg python -V", ["pypi:extra-pkg"]],
@@ -646,5 +670,23 @@ describe("extractTargets (PyPI commands)", () => {
   it("includes common PyPI tools when not in hook mode", () => {
     expect(fmt("uvx ruff check .", false)).toEqual(["pypi:ruff"]);
     expect(fmt("pip install pytest mypy", false)).toEqual(["pypi:pytest", "pypi:mypy"]);
+    expect(fmt("uvx --with-executables-from pytest mcp-server-fetch", true)).toEqual(["pypi:mcp-server-fetch"]);
+    expect(fmt("uvx --with-executables-from pytest mcp-server-fetch", false)).toEqual([
+      "pypi:pytest",
+      "pypi:mcp-server-fetch",
+    ]);
+    expect(fmt("uv tool run --with-executables-from=black==24.1.0 pytest", false)).toEqual([
+      "pypi:black",
+      "pypi:pytest",
+    ]);
+    expect(fmt("uv tool install --with-executables-from ruff,mypy pytest", false)).toEqual([
+      "pypi:ruff",
+      "pypi:mypy",
+      "pypi:pytest",
+    ]);
+    expect(fmt("uv run --with-executables-from pytest --with-executables-from=ruff python -V", false)).toEqual([
+      "pypi:pytest",
+      "pypi:ruff",
+    ]);
   });
 });
