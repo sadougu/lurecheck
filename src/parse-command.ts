@@ -254,12 +254,16 @@ const RUNNER_TOOL_DESCRIPTORS: Record<string, RunnerToolDescriptor> = {
 
 interface PackageManagerDescriptor {
   runnerSubcommands: ReadonlySet<string>;
+  runnerPreValueFlags: ReadonlySet<string>;
+  allowPreShortPackageFlag: boolean;
   installSubcommands: ReadonlySet<string>;
   createSubcommands: ReadonlySet<string>;
   createValueFlags: ReadonlySet<string>;
 }
 
 const PM_INSTALL_SUBS = words("install i add a isntall global");
+const RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+const RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 const NPM_CREATE_VALUE_FLAGS = new Set([
   ...RUNNER_VALUE_FLAGS,
   ...words(
@@ -275,24 +279,33 @@ const NPM_CREATE_VALUE_FLAGS = new Set([
 const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   npm: {
     runnerSubcommands: words("exec x"),
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    allowPreShortPackageFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS,
   },
   pnpm: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   yarn: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
   },
   bun: {
     runnerSubcommands: words("x"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -975,6 +988,29 @@ function runnerPackage(args: string[]): { pkg: string | null; rest: string[]; ex
   return { pkg: args[i] ?? null, rest: args.slice(i + 1), explicit };
 }
 
+/** Explicit `--package` / `-p` flags placed before a package-manager runner subcommand (`exec`, `x`, `dlx`). */
+function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, allowShortValue: boolean): string[] {
+  const explicit: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (a === "--package" || (allowShortValue && a === "-p")) {
+      if (args[i + 1]) explicit.push(args[++i]!);
+    } else if (a.startsWith("--package=")) {
+      const val = a.slice(10);
+      if (val) explicit.push(val);
+    } else if (a.startsWith("-p=")) {
+      const val = a.slice(3);
+      if (val) explicit.push(val);
+    } else if (a.startsWith("-p") && a.length > 2) {
+      explicit.push(a.slice(2));
+    } else if (a === "<<<" || valueFlags.has(a)) {
+      i++;
+    }
+  }
+  return explicit;
+}
+
 function stripWrappers(tokens: string[]): string[] {
   let i = 0;
   while (i < tokens.length) {
@@ -1286,21 +1322,22 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
   }
 
-  const firstPos = findFirstPositional(args);
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  const runner =
-    verb === "npx" || verb === "bunx" || verb === "pnpx"
-      ? args
-      : pm && firstPos && pm.runnerSubcommands.has(firstPos.value)
-        ? args.slice(firstPos.index + 1)
-        : null;
-  if (runner) {
+  const firstPos = findFirstPositional(args, pm?.runnerPreValueFlags);
+  const isDirectRunner = verb === "npx" || verb === "bunx" || verb === "pnpx";
+  const isPmRunner = Boolean(pm && firstPos && pm.runnerSubcommands.has(firstPos.value));
+  if (isDirectRunner || isPmRunner) {
+    const runner = isDirectRunner ? args : args.slice(firstPos!.index + 1);
+    const preExplicit = isPmRunner
+      ? preSubcommandPackages(args.slice(0, firstPos!.index), pm!.runnerPreValueFlags, pm!.allowPreShortPackageFlag)
+      : [];
     const { pkg, rest, explicit } = runnerPackage(runner);
-    for (const e of explicit) packageTarget(e, out, opts);
+    const allExplicit = [...preExplicit, ...explicit];
+    for (const e of allExplicit) packageTarget(e, out, opts);
     if (pkg) {
       const name = stripVersion(pkg).toLowerCase();
       extractRunnerToolTarget(name, rest, out);
-      if (!explicit.length) packageTarget(pkg, out, opts);
+      if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;
   }
