@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-K72A2N3W.mjs";
+} from "./chunk-XMKPRXOC.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -15,11 +15,12 @@ import {
   formatCollectorName,
   formatTargetLabel,
   githubWebUrlRef,
+  hookExpectedJsonObjectError,
   hookHelpText,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-OEU5EWXR.mjs";
+} from "./chunk-OTSZ7LFB.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -455,7 +456,7 @@ async function runHook(argv = process.argv.slice(3)) {
     }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("expected a JSON object on stdin");
+      throw new Error(hookExpectedJsonObjectError(lang));
     }
     const input = parsed;
     if (!effectiveAgent && input.hook_event_name === "beforeShellExecution") {

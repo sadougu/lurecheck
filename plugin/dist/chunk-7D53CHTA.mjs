@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-K72A2N3W.mjs";
+} from "./chunk-XMKPRXOC.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -22,13 +22,22 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   formatTargetLabel,
+  formatUpdateIocSummary,
   githubRefFromString,
+  localizedConfigSyntaxError,
+  localizedConfigTopLevelObjectError,
+  localizedScanCwdEmpty,
+  localizedScanCwdNotDirectory,
+  localizedScanCwdNotFound,
+  localizedScanPathNotFound,
+  localizedScanUnsupportedPathType,
+  localizedUnexpectedContentError,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-OEU5EWXR.mjs";
+} from "./chunk-OTSZ7LFB.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -38,11 +47,14 @@ import { basename, dirname, extname, join, resolve } from "path";
 // src/config-parse.ts
 var ConfigSyntaxError = class extends Error {
   constructor(line) {
-    super(line === null ? "syntax error" : `syntax error at line ${line}`);
+    const localized = localizedConfigSyntaxError(line);
+    super(localized.en);
     this.line = line;
     this.name = "ConfigSyntaxError";
+    this.localized = localized;
   }
   line;
+  localized;
 };
 function stripJsonExtras(s) {
   const out = s.split("");
@@ -245,9 +257,11 @@ function parseTomlConfig(content) {
 
 // src/scan.ts
 var ScanPathError = class extends Error {
-  constructor(message) {
-    super(message);
+  localized;
+  constructor(localized) {
+    super(localized.en);
     this.name = "ScanPathError";
+    this.localized = localized;
   }
 };
 function appConfigBase(home, platform, env) {
@@ -381,7 +395,7 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
     try {
       st = statSync(full);
     } catch {
-      throw new ScanPathError(`Path does not exist or cannot be accessed: ${rawPath}`);
+      throw new ScanPathError(localizedScanPathNotFound(rawPath));
     }
     if (st.isFile()) {
       const name = basename(full);
@@ -413,7 +427,7 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
       }
       continue;
     }
-    throw new ScanPathError(`Unsupported path type (not a file or directory): ${rawPath}`);
+    throw new ScanPathError(localizedScanUnsupportedPathType(rawPath));
   }
   return out;
 }
@@ -547,7 +561,7 @@ function collectServerMap(map, source, out, namePrefix = "") {
 }
 function parseMcpConfig(parsed, source) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new ScanPathError("expected an object at the top level");
+    throw new ScanPathError(localizedConfigTopLevelObjectError());
   const root = parsed;
   const items = [];
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
@@ -756,9 +770,10 @@ function parseSkillSource(source) {
   ];
 }
 function readFailure(err) {
-  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
+  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.localized;
   const code = err?.code;
-  return typeof code === "string" ? code : "unexpected content";
+  if (typeof code === "string") return { en: code, zh: code };
+  return localizedUnexpectedContentError();
 }
 function parseDiscoveredSource(source) {
   if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
@@ -768,17 +783,17 @@ function parseDiscoveredSource(source) {
 }
 function resolveValidatedCwd(rawCwd) {
   if (!rawCwd.trim()) {
-    throw new ScanPathError("Project directory (cwd) must not be empty.");
+    throw new ScanPathError(localizedScanCwdEmpty());
   }
   const full = resolve(rawCwd);
   let st;
   try {
     st = statSync(full);
   } catch {
-    throw new ScanPathError(`Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`);
+    throw new ScanPathError(localizedScanCwdNotFound(rawCwd));
   }
   if (!st.isDirectory()) {
-    throw new ScanPathError(`Project directory (cwd) is not a directory: ${rawCwd}`);
+    throw new ScanPathError(localizedScanCwdNotDirectory(rawCwd));
   }
   return full;
 }
@@ -797,7 +812,8 @@ async function scanLocalConfigs(checker, opts = {}) {
     try {
       items = parseDiscoveredSource(src);
     } catch (err) {
-      unreadable.push({ source: src.path, agent: src.agent, error: readFailure(err) });
+      const failure = readFailure(err);
+      unreadable.push({ source: src.path, agent: src.agent, error: failure.en, errorLocalized: failure });
       continue;
     }
     itemsBySource.set(src.path, { source: src, items });
@@ -1028,7 +1044,7 @@ async function cmdScan(flags) {
     });
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck scan: ${err.localized[lang]}`);
       return 1;
     }
     throw err;
@@ -1080,10 +1096,25 @@ function cmdParse(args) {
 `);
   return 0;
 }
-async function cmdUpdateIoc(args) {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
+async function cmdUpdateIoc(flags) {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
     return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...flags.json ? ["--json"] : [],
+    ...flags.noIoc ? ["--no-ioc"] : [],
+    ...flags.scope !== null ? ["--scope"] : []
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("update-ioc", unknown, lang));
+    return 1;
   }
   const http = new Http({ cacheDir: defaultCacheDir() });
   let failed = 0;
@@ -1100,8 +1131,7 @@ async function cmdUpdateIoc(args) {
     }
   }
   const store = await IocStore.load(http);
-  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
+  console.log(formatUpdateIocSummary(store.size, store.loaded, store.stale, lang));
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -1115,16 +1145,16 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-MXY4D6KP.mjs");
+      const { runHook } = await import("./hook-Y6VDX6AE.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-V3HFIBZN.mjs");
+      const { runMcpServer } = await import("./mcp-PCCKEWPX.mjs");
       await runMcpServer();
       return -1;
     }
     case "update-ioc":
-      return cmdUpdateIoc(rest);
+      return cmdUpdateIoc(parseFlags(rest));
     case "--version":
     case "-v":
       console.log(VERSION);

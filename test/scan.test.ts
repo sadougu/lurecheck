@@ -469,7 +469,7 @@ MY_SECRET = "${secrets[2]}"
     expect(badJsonReport.summary.targets).toBe(0);
     expect(badJsonReport.summary.worstVerdict).toBeNull();
     expect(badJsonReport.summary.unreadable).toBe(1);
-    expect(badJsonReport.unreadable).toEqual([
+    expect(badJsonReport.unreadable).toMatchObject([
       { source: badJson, agent: "MCP Config", error: "syntax error at line 1" },
     ]);
 
@@ -478,7 +478,9 @@ MY_SECRET = "${secrets[2]}"
     expect(badTomlReport.summary.targets).toBe(0);
     expect(badTomlReport.summary.worstVerdict).toBeNull();
     expect(badTomlReport.summary.unreadable).toBe(1);
-    expect(badTomlReport.unreadable).toEqual([{ source: badToml, agent: "Codex", error: "syntax error at line 1" }]);
+    expect(badTomlReport.unreadable).toMatchObject([
+      { source: badToml, agent: "Codex", error: "syntax error at line 1" },
+    ]);
 
     // Auto-discovery carries on, but says which files it could not check.
     const badAutoDir = makeTempDir("lurecheck-bad-auto-");
@@ -491,11 +493,19 @@ MY_SECRET = "${secrets[2]}"
     expect(report.summary.targets).toBe(0);
     expect(report.summary.worstVerdict).toBeNull();
     expect(report.unreadable).toEqual([
-      { source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" },
+      {
+        source: join(badAutoDir, ".mcp.json"),
+        agent: "Claude Code",
+        error: "syntax error at line 1",
+        errorLocalized: { en: "syntax error at line 1", zh: "第 1 行语法错误" },
+      },
     ]);
     expect(report.summary.unreadable).toBe(1);
     expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
-    expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
+    const zhUnreadable = formatScanReport(report, "zh", false);
+    expect(zhUnreadable).toContain("其中内容未检查");
+    expect(zhUnreadable).toContain("第 1 行语法错误");
+    expect(zhUnreadable).not.toContain("syntax error");
   });
 
   it("audits valid sibling configs in explicit directory and multi-path scans when another config is malformed", async () => {
@@ -525,7 +535,7 @@ MY_SECRET = "${secrets[2]}"
       target: "npm:valid-sibling-mcp",
     });
     expect(dirReport.summary.unreadable).toBe(1);
-    expect(dirReport.unreadable).toEqual([
+    expect(dirReport.unreadable).toMatchObject([
       { source: brokenMcp, agent: "Claude Code", error: "syntax error at line 1" },
     ]);
 
@@ -540,7 +550,7 @@ MY_SECRET = "${secrets[2]}"
       target: "npm:valid-sibling-mcp",
     });
     expect(multiReport.summary.unreadable).toBe(1);
-    expect(multiReport.unreadable).toEqual([
+    expect(multiReport.unreadable).toMatchObject([
       { source: brokenMcp, agent: "Claude Code", error: "syntax error at line 1" },
     ]);
   });

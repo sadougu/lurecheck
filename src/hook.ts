@@ -1,6 +1,8 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
-import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.js";
+
+import { cliInvalidAgentError, formatCollectorName, hookExpectedJsonObjectError, hookHelpText } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
+
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
 import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./target.js";
@@ -623,7 +625,7 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
     }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("expected a JSON object on stdin");
+      throw new Error(hookExpectedJsonObjectError(lang));
     }
     const input = parsed as HookInput;
     if (!effectiveAgent && input.hook_event_name === "beforeShellExecution") {

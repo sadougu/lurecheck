@@ -257,7 +257,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
-lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
+lurecheck update-ioc [--lang en|zh]           既知の悪性リポジトリ一覧を更新
 ```
 
 **対象：** `owner/repo`、任意の GitHub URL、`github:owner/repo`、`npm:<package>`、`pypi:<package>`、npmjs.com や pypi.org のパッケージページ、または npm パッケージ名のみ。

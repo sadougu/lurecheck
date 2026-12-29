@@ -259,7 +259,7 @@ lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [-
 lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
-lurecheck update-ioc                          刷新已知恶意名单
+lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 ```
 
 **目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。

@@ -257,7 +257,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    preview hook targets (default --hook; --all for all)
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
-lurecheck update-ioc                          refresh the known-malicious lists
+lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 ```
 
 **Targets:** `owner/repo`, any GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.

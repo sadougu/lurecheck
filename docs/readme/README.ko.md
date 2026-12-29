@@ -257,7 +257,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    훅 검사 대상 미리보기(기본 --hook, --all로 전체 표시)
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
-lurecheck update-ioc                          알려진 악성 저장소 목록 갱신
+lurecheck update-ioc [--lang en|zh]           알려진 악성 저장소 목록 갱신
 ```
 
 **대상:** `owner/repo`, 모든 GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, npmjs.com이나 pypi.org의 패키지 페이지, 또는 npm 패키지 이름.

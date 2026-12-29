@@ -287,6 +287,62 @@ describe("cli", () => {
     expect(await main(["scan", "--unknown-flag"])).toBe(1);
     expect(await main(["check", "--scope", "user", "owner/repo"])).toBe(1);
     expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
+
+    expect(await main(["scan", "--lang", "zh", "/nonexistent/path/to/mcp.json"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("路径不存在或无法访问"));
+    expect(err).toHaveBeenLastCalledWith(expect.not.stringContaining("Path does not exist"));
+
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-badcfg-"));
+    try {
+      const badJson = join(dir, "broken.json");
+      writeFileSync(badJson, "{ broken", "utf8");
+      // A file that does not parse is part of the report, so the other files are still checked.
+      let out = "";
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      expect(await main(["scan", "--lang", "zh", "--json", badJson])).toBe(4);
+      write.mockRestore();
+      expect((JSON.parse(out) as ScanReport).unreadable[0]?.errorLocalized?.zh).toContain("语法错误");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports --lang, validates flags, and localizes output in `lurecheck update-ioc`", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-zh-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await main(["update-ioc", "--help", "--lang", "en"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc [--lang en|zh]"));
+
+      expect(await main(["update-ioc", "--help", "--lang", "zh"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc [--lang en|zh]"));
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+
+      expect(await main(["update-ioc", "--lang", "fr"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unsupported language "fr"'));
+
+      expect(await main(["update-ioc", "--lang", "zh", "--bogus"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("未知选项"));
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--bogus"));
+
+      expect(await main(["update-ioc", "--json"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--json"));
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+      const code = await main(["update-ioc", "--lang", "zh"]);
+      expect(code).toBe(1);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC 条目：0 条（来源：无）"));
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it("reports --lang errors on scan and preserves last-write-wins behavior for repeated --lang flags", async () => {
@@ -343,7 +399,7 @@ describe("cli", () => {
       expect(mixedReport.scope).toBe("explicit");
       expect(mixedReport.summary.worstVerdict).toBe("high");
       expect(mixedReport.summary.unreadable).toBe(1);
-      expect(mixedReport.unreadable).toEqual([
+      expect(mixedReport.unreadable).toMatchObject([
         { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
       ]);
       expect(mixedReport.results).toHaveLength(1);
@@ -361,7 +417,7 @@ describe("cli", () => {
       expect(brokenReport.scope).toBe("explicit");
       expect(brokenReport.summary.worstVerdict).toBeNull();
       expect(brokenReport.summary.unreadable).toBe(1);
-      expect(brokenReport.unreadable).toEqual([
+      expect(brokenReport.unreadable).toMatchObject([
         { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
       ]);
       expect(brokenReport.results).toEqual([]);

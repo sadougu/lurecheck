@@ -3,7 +3,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
-import { formatCollectorName, localizeCheckError } from "./i18n.js";
+
+import { formatCollectorName, localizeCheckError, localizeUnreadableError } from "./i18n.js";
+
 import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, failureHint, formatResult, formatScanReport, resultSubject, verdictLabel } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
@@ -230,7 +232,11 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
       ...serializeResult(entry.result, lang),
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1000),
+      agent: entry.agent,
+      error: sanitizeInlineText(localizeUnreadableError(entry, lang), 300),
+    })),
     truncated: report.truncated,
     uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t)),
   };
@@ -482,7 +488,10 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
         };
       } catch (err) {
         if (err instanceof ScanPathError)
-          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1000) }] };
+          return {
+            isError: true,
+            content: [{ type: "text", text: sanitizeInlineText(err.localized[activeLang], 1000) }],
+          };
         throw err;
       }
     },

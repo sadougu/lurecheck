@@ -6,6 +6,7 @@ import {
   cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
+  formatUpdateIocSummary,
   parseLang,
 } from "./i18n.js";
 import { extractTargets, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
@@ -165,7 +166,7 @@ async function cmdScan(flags: Flags): Promise<number> {
     });
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck scan: ${err.localized[lang]}`);
       return 1;
     }
     throw err;
@@ -224,10 +225,25 @@ function cmdParse(args: string[]): number {
   return 0;
 }
 
-async function cmdUpdateIoc(args: string[]): Promise<number> {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
+async function cmdUpdateIoc(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
     return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...(flags.json ? ["--json"] : []),
+    ...(flags.noIoc ? ["--no-ioc"] : []),
+    ...(flags.scope !== null ? ["--scope"] : []),
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("update-ioc", unknown, lang));
+    return 1;
   }
   // ttl 0 forces revalidation against the source.
   const http = new Http({ cacheDir: defaultCacheDir() });
@@ -245,8 +261,7 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
+  console.log(formatUpdateIocSummary(store.size, store.loaded, store.stale, lang));
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
 }
@@ -270,7 +285,7 @@ export async function main(argv: string[]): Promise<number> {
       return -1; // keep running
     }
     case "update-ioc":
-      return cmdUpdateIoc(rest);
+      return cmdUpdateIoc(parseFlags(rest));
     case "--version":
     case "-v":
       console.log(VERSION);

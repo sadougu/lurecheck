@@ -3,12 +3,22 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
 import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
+import {
+  localizedConfigTopLevelObjectError,
+  localizedScanCwdEmpty,
+  localizedScanCwdNotDirectory,
+  localizedScanCwdNotFound,
+  localizedScanPathNotFound,
+  localizedScanUnsupportedPathType,
+  localizedUnexpectedContentError,
+} from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { VERDICT_RANK } from "./score.js";
 import { formatTargetLabel, githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
   CheckResult,
   DiscoveredSource,
+  Localized,
   ScanEntryKind,
   ScannedEntry,
   ScanReport,
@@ -24,9 +34,12 @@ import { mapLimited, sanitizeInlineText } from "./util.js";
 
 /** Error thrown when a user-supplied explicit scan path is missing, unreadable, or malformed. */
 export class ScanPathError extends Error {
-  constructor(message: string) {
-    super(message);
+  readonly localized: Localized;
+
+  constructor(localized: Localized) {
+    super(localized.en);
     this.name = "ScanPathError";
+    this.localized = localized;
   }
 }
 
@@ -207,7 +220,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
     try {
       st = statSync(full);
     } catch {
-      throw new ScanPathError(`Path does not exist or cannot be accessed: ${rawPath}`);
+      throw new ScanPathError(localizedScanPathNotFound(rawPath));
     }
 
     if (st.isFile()) {
@@ -249,7 +262,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
       continue;
     }
 
-    throw new ScanPathError(`Unsupported path type (not a file or directory): ${rawPath}`);
+    throw new ScanPathError(localizedScanUnsupportedPathType(rawPath));
   }
 
   return out;
@@ -417,7 +430,7 @@ function collectServerMap(map: unknown, source: DiscoveredSource, out: Extracted
 
 function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedItem[] {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new ScanPathError("expected an object at the top level");
+    throw new ScanPathError(localizedConfigTopLevelObjectError());
 
   const root = parsed as Record<string, unknown>;
   const items: ExtractedItem[] = [];
@@ -683,10 +696,11 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
 }
 
 /** Why a file could not be read, without quoting it: configs hold secrets, and the caller may be an agent. */
-function readFailure(err: unknown): string {
-  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.message;
+function readFailure(err: unknown): Localized {
+  if (err instanceof ConfigSyntaxError || err instanceof ScanPathError) return err.localized;
   const code = (err as NodeJS.ErrnoException | null)?.code;
-  return typeof code === "string" ? code : "unexpected content";
+  if (typeof code === "string") return { en: code, zh: code };
+  return localizedUnexpectedContentError();
 }
 
 function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
@@ -700,17 +714,17 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
 
 function resolveValidatedCwd(rawCwd: string): string {
   if (!rawCwd.trim()) {
-    throw new ScanPathError("Project directory (cwd) must not be empty.");
+    throw new ScanPathError(localizedScanCwdEmpty());
   }
   const full = resolve(rawCwd);
   let st: Stats;
   try {
     st = statSync(full);
   } catch {
-    throw new ScanPathError(`Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`);
+    throw new ScanPathError(localizedScanCwdNotFound(rawCwd));
   }
   if (!st.isDirectory()) {
-    throw new ScanPathError(`Project directory (cwd) is not a directory: ${rawCwd}`);
+    throw new ScanPathError(localizedScanCwdNotDirectory(rawCwd));
   }
   return full;
 }
@@ -739,8 +753,9 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     try {
       items = parseDiscoveredSource(src);
     } catch (err) {
+      const failure = readFailure(err);
       // An audit must not look clean because a file was skipped.
-      unreadable.push({ source: src.path, agent: src.agent, error: readFailure(err) });
+      unreadable.push({ source: src.path, agent: src.agent, error: failure.en, errorLocalized: failure });
       continue;
     }
     itemsBySource.set(src.path, { source: src, items });

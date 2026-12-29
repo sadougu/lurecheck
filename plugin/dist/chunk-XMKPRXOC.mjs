@@ -1,10 +1,12 @@
 import {
   deriveScoreBreakdown,
   formatCollectorName,
+  formatScanScope,
   localizeCheckError,
+  localizeUnreadableError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-OEU5EWXR.mjs";
+} from "./chunk-OTSZ7LFB.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -298,13 +300,14 @@ function skipReasonLabel(reason, lang) {
 function formatScanReport(report, lang, color = false) {
   const paint = painter(color);
   const lines = [];
-  const scopeText = report.scope === "explicit" ? lang === "zh" ? "\u6307\u5B9A\u8DEF\u5F84" : "explicit paths" : report.scope;
+  const scopeText = formatScanScope(report.scope, lang);
   lines.push(`${paint("bold", "lurecheck scan")} \xB7 ${scopeText}`);
   for (const u of report.unreadable) {
+    const errText = sanitizeInlineText(localizeUnreadableError(u, lang), 300);
     lines.push(
       paint(
         "yellow",
-        lang === "zh" ? `\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u5176\u4E2D\u5185\u5BB9\u672A\u68C0\u67E5\uFF1A${sanitizeInlineText(u.source, Infinity)} [${u.agent}]\uFF08${u.error}\uFF09` : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`
+        lang === "zh" ? `\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u5176\u4E2D\u5185\u5BB9\u672A\u68C0\u67E5\uFF1A${sanitizeInlineText(u.source, Infinity)} [${u.agent}]\uFF08${errText}\uFF09` : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${errText})`
       )
     );
   }
@@ -317,14 +320,14 @@ function formatScanReport(report, lang, color = false) {
     return lines.join("\n");
   }
   const s = report.summary;
-  const summaryLine = lang === "zh" ? `\u53D1\u73B0 ${s.sources} \u4E2A\u914D\u7F6E/\u6280\u80FD\u6E90 \xB7 \u68C0\u67E5 ${s.targets} \u4E2A\u76EE\u6807\uFF08\u53BB\u91CD\u540E ${s.uniqueTargets} \u4E2A\uFF09\xB7 \u8DF3\u8FC7 ${s.skipped} \u4E2A\u672C\u5730\u9879` : `Scanned ${s.sources} source(s) \xB7 ${s.targets} target(s) (${s.uniqueTargets} unique) \xB7 ${s.skipped} skipped`;
+  const summaryLine = lang === "zh" ? `\u53D1\u73B0 ${s.sources} \u4E2A\u914D\u7F6E/\u6280\u80FD\u6E90 \xB7 \u68C0\u67E5 ${s.targets} \u4E2A\u76EE\u6807\uFF08\u53BB\u91CD\u540E ${s.uniqueTargets} \u4E2A\uFF09\xB7 \u8DF3\u8FC7 ${s.skipped} \u9879` : `Scanned ${s.sources} source(s) \xB7 ${s.targets} target(s) (${s.uniqueTargets} unique) \xB7 ${s.skipped} skipped`;
   lines.push(paint("dim", summaryLine));
   if (s.targets === 0 && s.skipped === 0) {
     lines.push("");
     lines.push(
       paint(
         "dim",
-        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repositories, npm packages, or PyPI packages were found in the scanned configs."
+        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No checkable GitHub repositories, npm packages, or PyPI packages were found in the scanned configs or skill directories."
       )
     );
     return lines.join("\n");
