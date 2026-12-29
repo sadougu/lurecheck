@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Checker } from "../src/check.js";
+import { Checker, checkerOptionsFromEnv } from "../src/check.js";
 import { main } from "../src/cli.js";
 import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
 
@@ -13,6 +13,7 @@ describe("cli", () => {
     vi.restoreAllMocks();
     delete process.env.LURECHECK_FIXTURE_DIR;
     delete process.env.LURECHECK_NO_IOC;
+    delete process.env.LURECHECK_MIN_PACKAGE_AGE_HOURS;
   });
 
   it("does not swallow flags belonging to the command passed to `lurecheck parse`", async () => {
@@ -284,6 +285,70 @@ describe("cli", () => {
       const invalidCode = await main(["check", "not a valid target!", "--json"]);
       expect(invalidCode).toBe(1);
       expect((JSON.parse(out) as CheckResult).verdict).toBe("error");
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports LURECHECK_MIN_PACKAGE_AGE_HOURS and --min-package-age-hours overrides with validation", async () => {
+    expect(checkerOptionsFromEnv({ LURECHECK_MIN_PACKAGE_AGE_HOURS: "72" }).minPackageAgeHours).toBe(72);
+    expect(checkerOptionsFromEnv({ LURECHECK_MIN_PACKAGE_AGE_HOURS: "0" }).minPackageAgeHours).toBe(0);
+    expect(checkerOptionsFromEnv({ LURECHECK_MIN_PACKAGE_AGE_HOURS: "-5" }).minPackageAgeHours).toBeUndefined();
+    expect(checkerOptionsFromEnv({ LURECHECK_MIN_PACKAGE_AGE_HOURS: "abc" }).minPackageAgeHours).toBeUndefined();
+
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await main(["check", "--min-package-age-hours", "bad", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("invalid --min-package-age-hours"));
+
+    expect(await main(["check", "--min-package-age-hours=-1", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("invalid --min-package-age-hours"));
+
+    expect(await main(["check", "--lang", "zh", "--min-package-age-hours"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--min-package-age-hours 需要指定非负小时数"));
+
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-cli-min-age-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    process.env.LURECHECK_NO_IOC = "1";
+    const recentIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          info: { name: "fresh-cli-py", version: "0.1.0", home_page: "https://example.com/fresh-cli-py" },
+          urls: [{ upload_time_iso_8601: recentIso }],
+          releases: { "0.1.0": [{ upload_time_iso_8601: recentIso }] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    try {
+      // Default (48h) flags the 2h-old package.
+      expect(await main(["check", "pypi:fresh-cli-py", "--json"])).toBe(4);
+      expect((JSON.parse(out) as CheckResult).evidence.map((e) => e.ruleId)).toEqual(["NEWLY_PUBLISHED_PACKAGE"]);
+
+      // Env var 0 disables it.
+      out = "";
+      process.env.LURECHECK_MIN_PACKAGE_AGE_HOURS = "0";
+      expect(await main(["check", "pypi:fresh-cli-py", "--json"])).toBe(4);
+      expect((JSON.parse(out) as CheckResult).evidence).toEqual([]);
+
+      // CLI flag overrides env var (24h > 2h => flags again).
+      out = "";
+      expect(await main(["check", "pypi:fresh-cli-py", "--min-package-age-hours=24", "--json"])).toBe(4);
+      expect((JSON.parse(out) as CheckResult).evidence.map((e) => e.ruleId)).toEqual(["NEWLY_PUBLISHED_PACKAGE"]);
+
+      // CLI flag 0 disables even when env var is 48.
+      out = "";
+      process.env.LURECHECK_MIN_PACKAGE_AGE_HOURS = "48";
+      expect(await main(["check", "pypi:fresh-cli-py", "--min-package-age-hours", "0", "--json"])).toBe(4);
+      expect((JSON.parse(out) as CheckResult).evidence).toEqual([]);
     } finally {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;

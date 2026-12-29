@@ -137,20 +137,59 @@ interface NpmVersionMeta {
   bugs?: string | { url?: string };
 }
 
+interface NpmPackument {
+  repository?: string | { url?: string };
+  homepage?: string;
+  bugs?: string | { url?: string };
+  "dist-tags"?: { latest?: string };
+  versions?: Record<string, NpmVersionMeta>;
+  time?: Record<string, unknown>;
+}
+
+/** Max packument size for best-effort npm timestamp lookups; larger packuments belong to established packages. */
+export const MAX_NPM_PACKUMENT_TIMESTAMP_BYTES = 2 * 1024 * 1024;
+
+export interface LookupNpmOptions {
+  /** When true, perform a best-effort bounded packument fetch after a `/latest` hit to obtain `createdAt`/`publishedAt`. */
+  includeTimestamps?: boolean;
+}
+
+function parseValidTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
+function extractNpmTimestamps(
+  time: Record<string, unknown> | undefined,
+  latest: string | null,
+): { createdAt?: string; publishedAt?: string } {
+  if (!time || typeof time !== "object") return {};
+  const createdAt = parseValidTimestamp(time.created);
+  const publishedAt = latest ? parseValidTimestamp(time[latest]) : null;
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+  };
+}
+
 function extractProvenance(version: NpmVersionMeta | undefined): boolean {
   const att = version?.dist?.attestations;
   return Boolean(att && typeof att === "object" && (att.provenance || att.url));
 }
 
-/** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
+/** Reads npm metadata: which repository the package claims, whether the latest version has provenance, and timestamps. */
 export async function lookupNpm(
   http: Http,
   name: string,
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
+  opts?: LookupNpmOptions,
 ): Promise<NpmInfo | null> {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
+  const packumentUrl = `https://registry.npmjs.org/${packumentPath}`;
   const fetchUrl = async (url: string) => {
     const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
     if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
@@ -169,26 +208,43 @@ export async function lookupNpm(
       const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repoFields.repository || repoFields.repositoryHost) {
+        const latest = version.version ?? null;
+        let timestamps: { createdAt?: string; publishedAt?: string } = {};
+        if (opts?.includeTimestamps) {
+          try {
+            const { response: packRes } = await http.get(
+              packumentUrl,
+              { Accept: "application/json" },
+              DAY / 4,
+              signal,
+              {
+                maxBodyBytes: MAX_NPM_PACKUMENT_TIMESTAMP_BYTES,
+                strictBodyLimit: true,
+              },
+            );
+            if (packRes.status === 200) {
+              const pack = JSON.parse(packRes.body) as NpmPackument;
+              timestamps = extractNpmTimestamps(pack.time, latest ?? pack["dist-tags"]?.latest ?? null);
+            }
+          } catch {
+            // Oversized (>2 MiB) or failed secondary packument fetches mean timestamps are unavailable; never fail the check.
+          }
+        }
         return {
           name,
           ...repoFields,
           hasProvenance: extractProvenance(version),
-          latest: version.version ?? null,
+          latest,
+          ...timestamps,
         };
       }
     }
   }
 
-  const response = await fetchUrl(`https://registry.npmjs.org/${packumentPath}`);
+  const response = await fetchUrl(packumentUrl);
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("npm registry", response);
-  const data = JSON.parse(response.body) as {
-    repository?: string | { url?: string };
-    homepage?: string;
-    bugs?: string | { url?: string };
-    "dist-tags"?: { latest?: string };
-    versions?: Record<string, NpmVersionMeta>;
-  };
+  const data = JSON.parse(response.body) as NpmPackument;
   const latest = data["dist-tags"]?.latest ?? null;
   const version = latest ? data.versions?.[latest] : undefined;
   const repoFields = extractNpmRepoFields(
@@ -196,7 +252,8 @@ export async function lookupNpm(
     version?.bugs ?? data.bugs,
     version?.homepage ?? data.homepage,
   );
-  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
+  const timestamps = extractNpmTimestamps(data.time, latest);
+  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest, ...timestamps };
 }
 
 const PYPI_URL_PRIORITY = [
@@ -212,12 +269,56 @@ const PYPI_URL_PRIORITY = [
   "tracker",
 ];
 
+interface PypiFileEntry {
+  upload_time_iso_8601?: string | null;
+}
+
 interface PypiJsonResponse {
   info?: {
     name?: string;
     version?: string | null;
     home_page?: string | null;
     project_urls?: Record<string, string | null> | null;
+  };
+  urls?: PypiFileEntry[] | null;
+  releases?: Record<string, PypiFileEntry[] | null> | null;
+}
+
+function extractPypiTimestamps(data: PypiJsonResponse): { createdAt?: string; publishedAt?: string } {
+  let publishedAt: string | null = null;
+  let publishedMs = Number.NEGATIVE_INFINITY;
+  if (Array.isArray(data.urls)) {
+    for (const file of data.urls) {
+      const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+      if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (ms > publishedMs) {
+        publishedMs = ms;
+        publishedAt = ts;
+      }
+    }
+  }
+
+  let createdAt: string | null = null;
+  let createdMs = Number.POSITIVE_INFINITY;
+  if (data.releases && typeof data.releases === "object") {
+    for (const files of Object.values(data.releases)) {
+      if (!Array.isArray(files)) continue;
+      for (const file of files) {
+        const ts = parseValidTimestamp(file?.upload_time_iso_8601);
+        if (!ts) continue;
+        const ms = Date.parse(ts);
+        if (ms < createdMs) {
+          createdMs = ms;
+          createdAt = ts;
+        }
+      }
+    }
+  }
+
+  return {
+    ...(createdAt ? { createdAt } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
   };
 }
 
@@ -248,7 +349,7 @@ function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
   return null;
 }
 
-/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`, and timestamps. */
 export async function lookupPypi(
   http: Http,
   name: string,
@@ -262,9 +363,11 @@ export async function lookupPypi(
   if (response.status === 404) return null;
   if (response.status !== 200) throw registryError("PyPI registry", response);
   const data = JSON.parse(response.body) as PypiJsonResponse;
+  const timestamps = extractPypiTimestamps(data);
   return {
     name: normalized,
     repository: extractPypiRepo(data.info),
     latest: data.info?.version ?? null,
+    ...timestamps,
   };
 }

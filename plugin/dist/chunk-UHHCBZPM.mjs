@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-B2CY3JTI.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -14,6 +14,7 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMinPackageAgeError,
   cliMissingTargetError,
   cliUnknownOptionsError,
   defaultCacheDir,
@@ -23,10 +24,11 @@ import {
   githubRefFromString,
   mapLimited,
   parseLang,
+  parseMinPackageAgeHours,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-4JGYKFS7.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -894,6 +896,8 @@ function parseFlags(args) {
     lang: null,
     langError: null,
     noIoc: false,
+    minPackageAgeHours: null,
+    minPackageAgeHoursError: null,
     scope: null,
     help: false,
     unknown: [],
@@ -939,6 +943,33 @@ function parseFlags(args) {
           f.langError = { kind: "unsupported", value: raw };
         }
       }
+    } else if (a === "--min-package-age-hours") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") && !/^-\d/.test(next)) {
+        f.minPackageAgeHoursError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseMinPackageAgeHours(next);
+        if (parsed !== null) {
+          f.minPackageAgeHours = parsed;
+          f.minPackageAgeHoursError = null;
+        } else {
+          f.minPackageAgeHoursError = { kind: "invalid", value: next };
+        }
+      }
+    } else if (a.startsWith("--min-package-age-hours=")) {
+      const raw = a.slice("--min-package-age-hours=".length);
+      if (!raw.trim()) {
+        f.minPackageAgeHoursError = { kind: "missing" };
+      } else {
+        const parsed = parseMinPackageAgeHours(raw);
+        if (parsed !== null) {
+          f.minPackageAgeHours = parsed;
+          f.minPackageAgeHoursError = null;
+        } else {
+          f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+        }
+      }
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -961,6 +992,16 @@ async function cmdCheck(flags) {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        "check",
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang
+      )
+    );
+    return 1;
+  }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
@@ -970,7 +1011,11 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
+  });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
@@ -994,6 +1039,16 @@ async function cmdScan(flags) {
     console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        "scan",
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang
+      )
+    );
+    return 1;
+  }
   if (flags.unknown.length > 0) {
     console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
@@ -1006,7 +1061,11 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...flags.noIoc ? { ioc: null } : {},
+    ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
+  });
   let report;
   try {
     report = await scanLocalConfigs(checker, {
@@ -1077,11 +1136,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-N2WOK3KN.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-VENNOKGH.mjs");
       await runMcpServer();
       return -1;
     }

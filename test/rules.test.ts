@@ -1417,3 +1417,188 @@ describe("score breakdown and plain-language rule copy", () => {
     expect(genUser.detail.zh).not.toContain("FakeGit");
   });
 });
+
+describe("newly published package age signal", () => {
+  it("emits NEWLY_PUBLISHED_PACKAGE with weight 30 when package createdAt is under 48h and weight 15 when only publishedAt is under 48h", () => {
+    const newNpm = data(
+      {
+        npm: {
+          name: "tool",
+          repository: { owner: "someone", repo: "tool" },
+          hasProvenance: false,
+          latest: "0.1.0",
+          createdAt: "2026-11-17T12:00:00Z", // 12h before NOW
+          publishedAt: "2026-11-17T12:00:00Z",
+        },
+      },
+      { forks: 0, watchers: 0, openIssues: 0 },
+    );
+    const newEv = runRules(newNpm, NOW).find((e) => e.ruleId === "NEWLY_PUBLISHED_PACKAGE");
+    expect(newEv).toBeDefined();
+    expect(newEv?.severity).toBe("signal");
+    expect(newEv?.weight).toBe(30);
+    expect(newEv?.data).toMatchObject({
+      ecosystem: "npm",
+      package: "tool",
+      kind: "package-created",
+      ageHours: 12,
+      minPackageAgeHours: 48,
+    });
+    const newDecision = decide(newNpm, runRules(newNpm, NOW));
+    expect(newDecision.score).toBe(30);
+    expect(newDecision.verdict).toBe("review");
+
+    const freshReleasePypi = data(
+      {
+        readme: "# tool\n\nInstall `pip install tool`.",
+        pypi: {
+          name: "tool",
+          repository: { owner: "someone", repo: "tool" },
+          latest: "2.1.0",
+          createdAt: "2024-05-01T00:00:00Z", // established package
+          publishedAt: "2026-11-17T18:00:00Z", // 6h before NOW
+        },
+      },
+      { forks: 0, watchers: 0, openIssues: 0 },
+    );
+    const relEv = runRules(freshReleasePypi, NOW).find((e) => e.ruleId === "NEWLY_PUBLISHED_PACKAGE");
+    expect(relEv).toBeDefined();
+    expect(relEv?.weight).toBe(15);
+    expect(relEv?.data).toMatchObject({
+      ecosystem: "pypi",
+      package: "tool",
+      version: "2.1.0",
+      kind: "latest-release",
+      ageHours: 6,
+      minPackageAgeHours: 48,
+    });
+    const relDecision = decide(freshReleasePypi, runRules(freshReleasePypi, NOW));
+    expect(relDecision.score).toBe(15);
+    expect(relDecision.verdict).toBe("no-lure-signals");
+  });
+
+  it("applies NPM_PROVENANCE and VERIFIED_ORGANIZATION trust offsets against NEWLY_PUBLISHED_PACKAGE unless repository mismatches", () => {
+    const withProvenance = data(
+      {
+        npm: {
+          name: "tool",
+          repository: { owner: "someone", repo: "tool" },
+          hasProvenance: true,
+          latest: "0.1.0",
+          createdAt: "2026-11-17T12:00:00Z",
+          publishedAt: "2026-11-17T12:00:00Z",
+        },
+      },
+      { forks: 0, watchers: 0, openIssues: 0 },
+    );
+    const provDecision = decide(withProvenance, runRules(withProvenance, NOW));
+    expect(provDecision.risk.map((e) => e.ruleId)).toContain("NEWLY_PUBLISHED_PACKAGE");
+    expect(provDecision.trust.map((e) => e.ruleId)).toContain("NPM_PROVENANCE");
+    expect(provDecision.score).toBe(15);
+    expect(provDecision.verdict).toBe("no-lure-signals");
+
+    const withVerifiedOrg = data(
+      {
+        owner: {
+          login: "verified-org",
+          type: "Organization",
+          createdAt: "2018-01-01T00:00:00Z",
+          followers: 500,
+          publicRepos: 40,
+          isVerified: true,
+          blog: "https://verified.example",
+        },
+        npm: {
+          name: "tool",
+          repository: { owner: "verified-org", repo: "tool" },
+          hasProvenance: false,
+          latest: "0.1.0",
+          createdAt: "2026-11-17T12:00:00Z",
+          publishedAt: "2026-11-17T12:00:00Z",
+        },
+      },
+      {
+        owner: "verified-org",
+        ownerType: "Organization",
+        fullName: "verified-org/tool",
+        forks: 0,
+        watchers: 0,
+        openIssues: 0,
+      },
+    );
+    const orgDecision = decide(withVerifiedOrg, runRules(withVerifiedOrg, NOW));
+    expect(orgDecision.risk.map((e) => e.ruleId)).toContain("NEWLY_PUBLISHED_PACKAGE");
+    expect(orgDecision.trust.map((e) => e.ruleId)).toContain("VERIFIED_ORGANIZATION");
+    expect(orgDecision.score).toBe(0);
+    expect(orgDecision.verdict).toBe("no-lure-signals");
+
+    const spoofedNewPkg = data(
+      {
+        owner: {
+          login: "verified-org",
+          type: "Organization",
+          createdAt: "2018-01-01T00:00:00Z",
+          followers: 500,
+          publicRepos: 40,
+          isVerified: true,
+          blog: "https://verified.example",
+        },
+        npm: {
+          name: "spoof-fresh-pkg",
+          repository: { owner: "verified-org", repo: "tool" },
+          hasProvenance: false,
+          latest: "0.1.0",
+          createdAt: "2026-11-17T12:00:00Z",
+          publishedAt: "2026-11-17T12:00:00Z",
+        },
+        readme: "# tool\nOfficial repo.",
+      },
+      { owner: "verified-org", ownerType: "Organization", fullName: "verified-org/tool" },
+    );
+    const spoofDecision = decide(spoofedNewPkg, runRules(spoofedNewPkg, NOW));
+    expect(spoofDecision.risk.map((e) => e.ruleId)).toEqual(
+      expect.arrayContaining(["NPM_REPOSITORY_MISMATCH", "NEWLY_PUBLISHED_PACKAGE"]),
+    );
+    expect(spoofDecision.scoreBreakdown.trustIgnoredReason).toBe("unverified-package-repository");
+    expect(spoofDecision.verdict).toBe("high");
+  });
+
+  it("ignores missing, malformed, future, or >= threshold timestamps and supports minPackageAgeHours overrides", () => {
+    const cases: Array<Partial<NonNullable<RepoData["npm"]>>> = [
+      { createdAt: null, publishedAt: null },
+      { createdAt: "not-a-date", publishedAt: "also-invalid" },
+      { createdAt: "2026-11-19T00:00:00Z", publishedAt: "2026-11-19T00:00:00Z" }, // future
+      { createdAt: "2026-11-16T00:00:00Z", publishedAt: "2026-11-16T00:00:00Z" }, // exact 48h boundary
+    ];
+    for (const c of cases) {
+      const d = data({
+        npm: {
+          name: "tool",
+          repository: { owner: "someone", repo: "tool" },
+          hasProvenance: false,
+          latest: "1.0.0",
+          ...c,
+        },
+      });
+      expect(runRules(d, NOW).map((e) => e.ruleId)).not.toContain("NEWLY_PUBLISHED_PACKAGE");
+    }
+
+    const threeDaysOld = data({
+      npm: {
+        name: "tool",
+        repository: { owner: "someone", repo: "tool" },
+        hasProvenance: false,
+        latest: "1.0.0",
+        createdAt: "2026-11-15T00:00:00Z", // 72h old
+        publishedAt: "2026-11-15T00:00:00Z",
+      },
+    });
+    expect(runRules(threeDaysOld, NOW).map((e) => e.ruleId)).not.toContain("NEWLY_PUBLISHED_PACKAGE");
+    expect(runRules(threeDaysOld, NOW, { minPackageAgeHours: 168 }).map((e) => e.ruleId)).toContain(
+      "NEWLY_PUBLISHED_PACKAGE",
+    );
+    expect(runRules(threeDaysOld, NOW, { minPackageAgeHours: 0 }).map((e) => e.ruleId)).not.toContain(
+      "NEWLY_PUBLISHED_PACKAGE",
+    );
+  });
+});

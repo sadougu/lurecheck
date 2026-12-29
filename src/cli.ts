@@ -1,9 +1,10 @@
-import { Checker, checkerOptionsFromEnv } from "./check.js";
+import { Checker, checkerOptionsFromEnv, parseMinPackageAgeHours } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMinPackageAgeError,
   cliMissingTargetError,
   cliUnknownOptionsError,
   parseLang,
@@ -19,12 +20,15 @@ import { mapLimited } from "./util.js";
 const VERSION = "0.1.8";
 
 type LangError = { kind: "missing" } | { kind: "unsupported"; value: string };
+type MinPackageAgeError = { kind: "missing" } | { kind: "invalid"; value: string };
 
 interface Flags {
   json: boolean;
   lang: Lang | null;
   langError: LangError | null;
   noIoc: boolean;
+  minPackageAgeHours: number | null;
+  minPackageAgeHoursError: MinPackageAgeError | null;
   scope: string | null;
   help: boolean;
   unknown: string[];
@@ -40,6 +44,8 @@ function parseFlags(args: string[]): Flags {
     lang: null,
     langError: null,
     noIoc: false,
+    minPackageAgeHours: null,
+    minPackageAgeHoursError: null,
     scope: null,
     help: false,
     unknown: [],
@@ -85,6 +91,33 @@ function parseFlags(args: string[]): Flags {
           f.langError = { kind: "unsupported", value: raw };
         }
       }
+    } else if (a === "--min-package-age-hours") {
+      const next = args[i + 1];
+      if (!next || (next.startsWith("-") && !/^-\d/.test(next))) {
+        f.minPackageAgeHoursError = { kind: "missing" };
+      } else {
+        i++;
+        const parsed = parseMinPackageAgeHours(next);
+        if (parsed !== null) {
+          f.minPackageAgeHours = parsed;
+          f.minPackageAgeHoursError = null;
+        } else {
+          f.minPackageAgeHoursError = { kind: "invalid", value: next };
+        }
+      }
+    } else if (a.startsWith("--min-package-age-hours=")) {
+      const raw = a.slice("--min-package-age-hours=".length);
+      if (!raw.trim()) {
+        f.minPackageAgeHoursError = { kind: "missing" };
+      } else {
+        const parsed = parseMinPackageAgeHours(raw);
+        if (parsed !== null) {
+          f.minPackageAgeHours = parsed;
+          f.minPackageAgeHoursError = null;
+        } else {
+          f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+        }
+      }
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -108,6 +141,16 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        "check",
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang,
+      ),
+    );
+    return 1;
+  }
   const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
@@ -117,7 +160,11 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
   const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
 
   if (flags.json || !process.stdout.isTTY) {
@@ -142,6 +189,16 @@ async function cmdScan(flags: Flags): Promise<number> {
     console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
+  if (flags.minPackageAgeHoursError) {
+    console.error(
+      cliMinPackageAgeError(
+        "scan",
+        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
+        lang,
+      ),
+    );
+    return 1;
+  }
   if (flags.unknown.length > 0) {
     console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
     return 1;
@@ -155,7 +212,11 @@ async function cmdScan(flags: Flags): Promise<number> {
     scope = flags.scope as ScanScope;
   }
 
-  const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
+  const checker = new Checker({
+    ...checkerOptionsFromEnv(),
+    ...(flags.noIoc ? { ioc: null } : {}),
+    ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
+  });
   let report: ScanReport;
   try {
     report = await scanLocalConfigs(checker, {

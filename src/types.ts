@@ -288,12 +288,20 @@ export interface NpmInfo {
   repositoryHost?: string;
   hasProvenance: boolean;
   latest: string | null;
+  /** ISO timestamp when the package was first created on npm, when known. */
+  createdAt?: string | null;
+  /** ISO timestamp when the latest version was published on npm, when known. */
+  publishedAt?: string | null;
 }
 
 export interface PypiInfo {
   name: string;
   repository: RepoRef | null;
   latest: string | null;
+  /** ISO timestamp of the earliest release upload on PyPI, when known. */
+  createdAt?: string | null;
+  /** ISO timestamp of the latest release upload on PyPI, when known. */
+  publishedAt?: string | null;
 }
 
 export interface RepoData {

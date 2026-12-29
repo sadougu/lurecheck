@@ -19,6 +19,8 @@ export interface HttpResponse {
 export interface TransportOptions {
   /** Keep only this many body bytes, for text that is still useful when cut. Without it, an oversized body is an error. */
   maxBodyBytes?: number;
+  /** When true, throw if the response body exceeds `maxBodyBytes` instead of truncating. */
+  strictBodyLimit?: boolean;
 }
 
 export type Transport = (
@@ -145,6 +147,9 @@ export async function readResponseBody(
   }
   if (!res.body) {
     const text = await res.text();
+    if (whole && Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`Response body exceeds ${maxBytes} bytes`);
+    }
     return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   }
   const reader = res.body.getReader();
@@ -193,7 +198,8 @@ export const fetchTransport: Transport = async (url, headers, signal, opts) => {
     const v = res.headers.get(k);
     if (v !== null) out[k] = v;
   }
-  const body = await readResponseBody(res, opts?.maxBodyBytes, opts?.maxBodyBytes === undefined);
+  const whole = opts?.strictBodyLimit ?? opts?.maxBodyBytes === undefined;
+  const body = await readResponseBody(res, opts?.maxBodyBytes, whole);
   return { status: res.status, headers: out, body };
 };
 
@@ -318,8 +324,10 @@ export interface HttpGetOptions {
   onNetworkResponse?: (res: HttpResponse) => void;
   /** Override maximum stale age (ms) for this request. */
   maxStaleMs?: number;
-  /** Maximum response body bytes to read from the network before truncating. */
+  /** Maximum response body bytes to read from the network before truncating (or throwing with `strictBodyLimit`). */
   maxBodyBytes?: number;
+  /** When true, throw if the response body exceeds `maxBodyBytes` instead of truncating. */
+  strictBodyLimit?: boolean;
   /** Opt-in stale-if-error mode: return an expired cached 200 response on transport failure or any non-200 status. */
   staleIfError?: boolean;
 }
@@ -547,17 +555,27 @@ export class Http {
   ): Promise<HttpGetResult> {
     let res: HttpResponse;
     try {
-      res = await this.transport(
-        url,
-        reqHeaders,
-        signal,
-        opts?.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : undefined,
-      );
+      const transportOpts: TransportOptions | undefined =
+        opts?.maxBodyBytes !== undefined || opts?.strictBodyLimit !== undefined
+          ? {
+              ...(opts.maxBodyBytes !== undefined ? { maxBodyBytes: opts.maxBodyBytes } : {}),
+              ...(opts.strictBodyLimit !== undefined ? { strictBodyLimit: opts.strictBodyLimit } : {}),
+            }
+          : undefined;
+      res = await this.transport(url, reqHeaders, signal, transportOpts);
     } catch (err) {
       if (staleEligible && cached && !signal?.aborted) {
         return { response: cached, fromNetwork: false, stale: true, fetchedAt: cached.fetchedAt };
       }
       throw err;
+    }
+
+    if (
+      opts?.strictBodyLimit &&
+      opts.maxBodyBytes !== undefined &&
+      Buffer.byteLength(res.body, "utf8") > opts.maxBodyBytes
+    ) {
+      throw new Error(`Response body exceeds ${opts.maxBodyBytes} bytes`);
     }
 
     if (res.status === 304 && cached) {
