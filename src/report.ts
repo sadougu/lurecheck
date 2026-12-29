@@ -5,6 +5,7 @@ import type {
   Evidence,
   FailureReason,
   Lang,
+  ScanEntryKind,
   ScanReport,
   ScoreBreakdown,
   SkipReason,
@@ -331,6 +332,17 @@ function skipReasonLabel(reason: SkipReason, lang: Lang): string {
   }
 }
 
+function entryKindTag(kind: ScanEntryKind, lang: Lang): string {
+  switch (kind) {
+    case "skill":
+      return lang === "zh" ? "技能" : "skill";
+    case "plugin":
+      return lang === "zh" ? "插件" : "plugin";
+    case "mcp-server":
+      return "mcp";
+  }
+}
+
 export function formatScanReport(report: ScanReport, lang: Lang, color = false): string {
   const paint = painter(color);
   const lines: string[] = [];
@@ -393,7 +405,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
         ? ""
         : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
-      const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      const kindTag = entryKindTag(entry.kind, lang);
       lines.push(
         `  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`,
       );
@@ -409,7 +421,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
     }
 
     for (const sk of src.skipped) {
-      const kindTag = sk.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      const kindTag = entryKindTag(sk.kind, lang);
       lines.push(paint("dim", `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`));
     }
   }

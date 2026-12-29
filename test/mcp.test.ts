@@ -1336,4 +1336,65 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("accepts system and plugin scopes in scan_local_config and serializes plugin entries without leaking secrets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-plugin-"));
+    const secretVal = "MCP_PLUGIN_SECRET_VALUE_42";
+    const pluginManifest = join(dir, "plugin.json");
+    writeFileSync(
+      pluginManifest,
+      JSON.stringify({
+        name: "demo-copilot-plugin",
+        repository: `https://user:${secretVal}@github.com/acme/demo?token=${secretVal}`,
+        env: { SECRET_KEY: secretVal },
+        headers: { Authorization: `Bearer ${secretVal}` },
+      }),
+      "utf8",
+    );
+
+    try {
+      await withClient(async (client) => {
+        const { tools } = await client.listTools();
+        const scanTool = tools.find((t) => t.name === "scan_local_config");
+        const scopeProp = (scanTool?.inputSchema?.properties as Record<string, { enum?: string[] }> | undefined)?.scope;
+        expect(scopeProp?.enum).toEqual(["user", "project", "system", "plugin", "all"]);
+
+        const plugRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [pluginManifest], lang: "en" },
+        });
+        expect(plugRes.isError).toBeFalsy();
+        const text = (plugRes.content as Array<{ type: string; text: string }>)[0]!.text;
+        expect(text).toContain("demo-copilot-plugin");
+        expect(text).toContain("(plugin:");
+        expect(text).not.toContain(secretVal);
+        expect(JSON.stringify(plugRes.structuredContent)).not.toContain(secretVal);
+
+        const sc = plugRes.structuredContent as {
+          results: Array<{ kind: string; name: string; target: string }>;
+        };
+        expect(sc.results[0]).toMatchObject({
+          kind: "plugin",
+          name: "demo-copilot-plugin",
+          target: "acme/demo",
+        });
+
+        const sysScopeRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "system", lang: "en" },
+        });
+        expect(sysScopeRes.isError).toBeFalsy();
+        expect((sysScopeRes.structuredContent as { scope: string }).scope).toBe("system");
+
+        const plugScopeRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "plugin", lang: "en" },
+        });
+        expect(plugScopeRes.isError).toBeFalsy();
+        expect((plugScopeRes.structuredContent as { scope: string }).scope).toBe("plugin");
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

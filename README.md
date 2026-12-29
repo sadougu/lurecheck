@@ -182,20 +182,27 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
   • pdf-tools (skill: anthropics/skills) — NO LURE SIGNALS FOUND (score 0/100)
 ```
 
-Without a path, `scan` looks in the usual places for these agents:
+Without a path, `scan` looks in the usual places for these 14 agents across `user`, `project`, `system`, and `plugin` scopes:
 
-| Agent | MCP servers | Skills |
-|---|:---:|:---:|
-| Claude Code | ✓ | ✓ |
-| Claude Desktop | ✓ | |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| VS Code, VS Code Insiders | ✓ | |
-| Windsurf | ✓ | ✓ |
-| Shared `.agents/skills` | | ✓ |
+| Agent | MCP servers | Skills | System | Plugins |
+|---|:---:|:---:|:---:|:---:|
+| Amazon Q | ✓ | ✓ | ✓ | |
+| Amp | ✓ | ✓ | ✓ | |
+| Antigravity | ✓ | ✓ | ✓ | |
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Claude Desktop | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | |
+| Cursor | ✓ | ✓ | ✓ | |
+| Gemini CLI | ✓ | ✓ | ✓ | |
+| GitHub Copilot | ✓ | ✓ | ✓ | ✓ |
+| Kiro | ✓ | ✓ | ✓ | |
+| OpenClaw | ✓ | ✓ | ✓ | |
+| OpenCode | ✓ | ✓ | ✓ | |
+| VS Code, VS Code Insiders | ✓ | ✓ | ✓ | |
+| Windsurf | ✓ | ✓ | ✓ | |
+| Shared `.agents/skills` | | ✓ | | |
 
-Use `--scope user` or `--scope project` to narrow it down, or pass files and folders: `lurecheck scan ./skills .mcp.json`.
+Use `--scope user`, `--scope project`, `--scope system`, or `--scope plugin` to narrow it down (default: `all`), or pass files and folders: `lurecheck scan ./skills .mcp.json`.
 
 `scan` only reads files. It never starts an MCP server, and it leaves out `env` values, headers and any credentials in URLs.
 
@@ -253,7 +260,7 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"             show what a command would install
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio

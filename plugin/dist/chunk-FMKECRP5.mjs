@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-WKZ7FXXI.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -26,12 +26,12 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-RU6BXYTJ.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { homedir } from "os";
-import { basename, dirname, extname, join, resolve } from "path";
+import { basename, dirname, extname, join as join2, resolve } from "path";
 
 // src/config-parse.ts
 var ConfigSyntaxError = class extends Error {
@@ -241,6 +241,556 @@ function parseTomlConfig(content) {
   return new TomlReader(content.replace(/^\ufeff/, "")).read();
 }
 
+// src/scan-registry.ts
+import { join } from "path";
+function appConfigBase(home, platform, env) {
+  if (platform === "darwin") return join(home, "Library", "Application Support");
+  if (platform === "win32") return env.APPDATA || join(home, "AppData", "Roaming");
+  return env.XDG_CONFIG_HOME || join(home, ".config");
+}
+function xdgConfigBase(home, env) {
+  return env.XDG_CONFIG_HOME || join(home, ".config");
+}
+function systemAppSupportDir(ctx, ...segments) {
+  if (ctx.systemRoot) return join(ctx.systemRoot, "Library", "Application Support", ...segments);
+  return join("/Library", "Application Support", ...segments);
+}
+function systemEtcDir(ctx, ...segments) {
+  if (ctx.systemRoot) return join(ctx.systemRoot, "etc", ...segments);
+  return join("/etc", ...segments);
+}
+function systemProgramDataDir(ctx, ...segments) {
+  if (ctx.env.PROGRAMDATA) return join(ctx.env.PROGRAMDATA, ...segments);
+  if (ctx.systemRoot) return join(ctx.systemRoot, "ProgramData", ...segments);
+  return join("C:\\ProgramData", ...segments);
+}
+function mcp(path, agent) {
+  return { path, agent, kind: "mcp-config" };
+}
+function skills(path, agent) {
+  return { path, agent, kind: "skills-root" };
+}
+function plugins(path, agent) {
+  return { path, agent, kind: "plugin-root" };
+}
+var AGENT_REGISTRY = [
+  // 1. Claude Desktop
+  {
+    id: "claude-desktop",
+    name: "Claude Desktop",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        mcp(join(cfg, "Claude", "claude_desktop_config.json"), "Claude Desktop"),
+        skills(join(cfg, "Claude", "skills"), "Claude Desktop")
+      ];
+    },
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Claude", "managed-mcp.json"), "Claude Desktop")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Claude", "managed-mcp.json"), "Claude Desktop")];
+      }
+      return [mcp(systemEtcDir(ctx, "claude", "managed-mcp.json"), "Claude Desktop")];
+    },
+    plugin: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        plugins(join(cfg, "Claude", "plugins"), "Claude Desktop"),
+        plugins(join(cfg, "Claude", "Claude Extensions"), "Claude Desktop")
+      ];
+    },
+    matchesPath: (p) => p.includes("claude_desktop_config.json") || p.includes("/claude/managed-mcp.json") || p.includes("/claude/plugins/") || p.includes("/claude/claude extensions/") || p.includes("/claude/skills/")
+  },
+  // 2. Claude Code
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    isAgent: true,
+    user: ({ home }) => [
+      mcp(join(home, ".claude.json"), "Claude Code"),
+      mcp(join(home, ".claude", "mcp.json"), "Claude Code"),
+      skills(join(home, ".claude", "skills"), "Claude Code")
+    ],
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".mcp.json"), "Claude Code"),
+      mcp(join(cwd, ".claude", "mcp.json"), "Claude Code"),
+      skills(join(cwd, ".claude", "skills"), "Claude Code")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "ClaudeCode", "managed-mcp.json"), "Claude Code")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "ClaudeCode", "managed-mcp.json"), "Claude Code")];
+      }
+      return [mcp(systemEtcDir(ctx, "claude-code", "managed-mcp.json"), "Claude Code")];
+    },
+    plugin: ({ home }) => [plugins(join(home, ".claude", "plugins"), "Claude Code")],
+    matchesPath: (p) => p.includes("/.claude/") || p.endsWith("/.claude.json") || p.endsWith("/.mcp.json") || p.includes("/claudecode/managed-mcp.json") || p.includes("/claude-code/managed-mcp.json")
+  },
+  // 3. Cursor
+  {
+    id: "cursor",
+    name: "Cursor",
+    isAgent: true,
+    user: ({ home }) => [
+      mcp(join(home, ".cursor", "mcp.json"), "Cursor"),
+      skills(join(home, ".cursor", "skills"), "Cursor")
+    ],
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".cursor", "mcp.json"), "Cursor"),
+      skills(join(cwd, ".cursor", "skills"), "Cursor")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [
+          mcp(systemAppSupportDir(ctx, "Cursor", "managed-mcp.json"), "Cursor"),
+          mcp(systemEtcDir(ctx, "cursor", "mcp.json"), "Cursor")
+        ];
+      }
+      if (ctx.platform === "win32") {
+        return [
+          mcp(systemProgramDataDir(ctx, "Cursor", "managed-mcp.json"), "Cursor"),
+          mcp(systemProgramDataDir(ctx, "Cursor", "mcp.json"), "Cursor")
+        ];
+      }
+      return [
+        mcp(systemEtcDir(ctx, "cursor", "managed-mcp.json"), "Cursor"),
+        mcp(systemEtcDir(ctx, "cursor", "mcp.json"), "Cursor")
+      ];
+    },
+    matchesPath: (p) => p.includes("/.cursor/") || p.includes("/cursor/managed-mcp.json") || p.includes("/cursor/mcp.json")
+  },
+  // 4a. VS Code Insiders (matched before VS Code so Insiders paths resolve accurately)
+  {
+    id: "vscode-insiders",
+    name: "VS Code Insiders",
+    isAgent: false,
+    // Grouped under VS Code & VS Code Insiders in the 14-agent count
+    user: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        mcp(join(cfg, "Code - Insiders", "User", "mcp.json"), "VS Code Insiders"),
+        mcp(join(cfg, "Code - Insiders", "User", "settings.json"), "VS Code Insiders"),
+        skills(join(cfg, "Code - Insiders", "User", "skills"), "VS Code Insiders"),
+        skills(join(home, ".vscode-insiders", "skills"), "VS Code Insiders")
+      ];
+    },
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Code - Insiders", "managed-mcp.json"), "VS Code Insiders")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Code - Insiders", "managed-mcp.json"), "VS Code Insiders")];
+      }
+      return [mcp(systemEtcDir(ctx, "vscode-insiders", "managed-mcp.json"), "VS Code Insiders")];
+    },
+    matchesPath: (p) => p.includes("/code - insiders/") || p.includes("/.vscode-insiders/") || p.includes("/vscode-insiders/")
+  },
+  // 4b. VS Code
+  {
+    id: "vscode",
+    name: "VS Code",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        mcp(join(cfg, "Code", "User", "mcp.json"), "VS Code"),
+        mcp(join(cfg, "Code", "User", "settings.json"), "VS Code"),
+        skills(join(cfg, "Code", "User", "skills"), "VS Code"),
+        skills(join(home, ".vscode", "skills"), "VS Code")
+      ];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".vscode", "mcp.json"), "VS Code"),
+      skills(join(cwd, ".vscode", "skills"), "VS Code")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Code", "managed-mcp.json"), "VS Code")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Code", "managed-mcp.json"), "VS Code")];
+      }
+      return [
+        mcp(systemEtcDir(ctx, "vscode", "managed-mcp.json"), "VS Code"),
+        mcp(systemEtcDir(ctx, "code", "managed-mcp.json"), "VS Code")
+      ];
+    },
+    matchesPath: (p) => p.includes("/.vscode/") || p.includes("/code/user/") || p.includes("/code/managed-mcp.json") || p.includes("/vscode/managed-mcp.json")
+  },
+  // 5. GitHub Copilot
+  {
+    id: "github-copilot",
+    name: "GitHub Copilot",
+    isAgent: true,
+    user: ({ home, env }) => {
+      const copilotHome = env.COPILOT_HOME || join(home, ".copilot");
+      return [
+        mcp(join(copilotHome, "mcp-config.json"), "GitHub Copilot"),
+        mcp(join(copilotHome, "mcp.json"), "GitHub Copilot"),
+        skills(join(copilotHome, "skills"), "GitHub Copilot")
+      ];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".github", "mcp.json"), "GitHub Copilot"),
+      skills(join(cwd, ".github", "skills"), "GitHub Copilot")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "GitHub Copilot", "managed-mcp.json"), "GitHub Copilot")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "GitHub Copilot", "managed-mcp.json"), "GitHub Copilot")];
+      }
+      return [mcp(systemEtcDir(ctx, "github-copilot", "managed-mcp.json"), "GitHub Copilot")];
+    },
+    plugin: ({ home, env }) => {
+      const copilotHome = env.COPILOT_HOME || join(home, ".copilot");
+      return [plugins(join(copilotHome, "installed-plugins"), "GitHub Copilot")];
+    },
+    matchesPath: (p) => p.includes("/.copilot/") || p.includes("/copilot/") || p.endsWith("/.github/mcp.json") || p.includes("/.github/skills/") || p.includes("/github-copilot/") || p.includes("/github copilot/")
+  },
+  // 6. Windsurf
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    isAgent: true,
+    user: ({ home }) => [
+      mcp(join(home, ".codeium", "windsurf", "mcp_config.json"), "Windsurf"),
+      skills(join(home, ".codeium", "windsurf", "skills"), "Windsurf")
+    ],
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".windsurf", "mcp.json"), "Windsurf"),
+      skills(join(cwd, ".windsurf", "skills"), "Windsurf")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Windsurf", "managed-mcp.json"), "Windsurf")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Windsurf", "managed-mcp.json"), "Windsurf")];
+      }
+      return [mcp(systemEtcDir(ctx, "windsurf", "managed-mcp.json"), "Windsurf")];
+    },
+    matchesPath: (p) => p.includes("windsurf")
+  },
+  // 7. Antigravity (matched before Gemini CLI because `~/.gemini/antigravity/...` contains `/.gemini/`)
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        mcp(join(home, ".gemini", "antigravity", "mcp_config.json"), "Antigravity"),
+        mcp(join(cfg, "Antigravity", "User", "mcp.json"), "Antigravity"),
+        skills(join(home, ".gemini", "antigravity", "skills"), "Antigravity"),
+        skills(join(cfg, "Antigravity", "User", "skills"), "Antigravity")
+      ];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".antigravity", "mcp.json"), "Antigravity"),
+      skills(join(cwd, ".antigravity", "skills"), "Antigravity"),
+      skills(join(cwd, ".agent", "skills"), "Antigravity")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Antigravity", "managed-mcp.json"), "Antigravity")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Antigravity", "managed-mcp.json"), "Antigravity")];
+      }
+      return [mcp(systemEtcDir(ctx, "antigravity", "managed-mcp.json"), "Antigravity")];
+    },
+    matchesPath: (p) => p.includes("antigravity")
+  },
+  // 8. Gemini CLI
+  {
+    id: "gemini-cli",
+    name: "Gemini CLI",
+    isAgent: true,
+    user: ({ home }) => [
+      mcp(join(home, ".gemini", "settings.json"), "Gemini CLI"),
+      skills(join(home, ".gemini", "skills"), "Gemini CLI")
+    ],
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".gemini", "settings.json"), "Gemini CLI"),
+      skills(join(cwd, ".gemini", "skills"), "Gemini CLI")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [
+          mcp(systemAppSupportDir(ctx, "GeminiCli", "settings.json"), "Gemini CLI"),
+          mcp(systemAppSupportDir(ctx, "GeminiCli", "managed-mcp.json"), "Gemini CLI")
+        ];
+      }
+      if (ctx.platform === "win32") {
+        return [
+          mcp(systemProgramDataDir(ctx, "gemini-cli", "settings.json"), "Gemini CLI"),
+          mcp(systemProgramDataDir(ctx, "gemini-cli", "managed-mcp.json"), "Gemini CLI")
+        ];
+      }
+      return [
+        mcp(systemEtcDir(ctx, "gemini-cli", "settings.json"), "Gemini CLI"),
+        mcp(systemEtcDir(ctx, "gemini-cli", "managed-mcp.json"), "Gemini CLI")
+      ];
+    },
+    matchesPath: (p) => p.includes("/.gemini/") || p.includes("/gemini-cli/") || p.includes("/geminicli/")
+  },
+  // 9. OpenCode
+  {
+    id: "opencode",
+    name: "OpenCode",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const xdg = xdgConfigBase(home, env);
+      const list = [
+        mcp(join(xdg, "opencode", "opencode.json"), "OpenCode"),
+        mcp(join(xdg, "opencode", "opencode.jsonc"), "OpenCode"),
+        mcp(join(xdg, "opencode", "config.json"), "OpenCode"),
+        skills(join(xdg, "opencode", "skills"), "OpenCode"),
+        skills(join(home, ".opencode", "skills"), "OpenCode")
+      ];
+      if (platform === "win32") {
+        const cfg = appConfigBase(home, platform, env);
+        list.push(
+          mcp(join(cfg, "opencode", "opencode.json"), "OpenCode"),
+          mcp(join(cfg, "opencode", "opencode.jsonc"), "OpenCode"),
+          skills(join(cfg, "opencode", "skills"), "OpenCode")
+        );
+      }
+      return list;
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, "opencode.json"), "OpenCode"),
+      mcp(join(cwd, "opencode.jsonc"), "OpenCode"),
+      mcp(join(cwd, ".opencode", "opencode.json"), "OpenCode"),
+      skills(join(cwd, ".opencode", "skills"), "OpenCode")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [
+          mcp(systemAppSupportDir(ctx, "opencode", "opencode.json"), "OpenCode"),
+          mcp(systemEtcDir(ctx, "opencode", "opencode.json"), "OpenCode")
+        ];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "opencode", "opencode.json"), "OpenCode")];
+      }
+      return [mcp(systemEtcDir(ctx, "opencode", "opencode.json"), "OpenCode")];
+    },
+    matchesPath: (p) => p.includes("/opencode/") || p.includes("/.opencode/") || p.endsWith("/opencode.json") || p.endsWith("/opencode.jsonc")
+  },
+  // 10. Kiro
+  {
+    id: "kiro",
+    name: "Kiro",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const cfg = appConfigBase(home, platform, env);
+      return [
+        mcp(join(home, ".kiro", "settings", "mcp.json"), "Kiro"),
+        mcp(join(cfg, "Kiro", "User", "mcp.json"), "Kiro"),
+        skills(join(home, ".kiro", "skills"), "Kiro"),
+        skills(join(cfg, "Kiro", "User", "skills"), "Kiro")
+      ];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".kiro", "settings", "mcp.json"), "Kiro"),
+      skills(join(cwd, ".kiro", "skills"), "Kiro")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "Kiro", "managed-mcp.json"), "Kiro")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "Kiro", "managed-mcp.json"), "Kiro")];
+      }
+      return [mcp(systemEtcDir(ctx, "kiro", "managed-mcp.json"), "Kiro")];
+    },
+    matchesPath: (p) => p.includes("/.kiro/") || p.includes("/kiro/")
+  },
+  // 11. Amp
+  {
+    id: "amp",
+    name: "Amp",
+    isAgent: true,
+    user: ({ home, platform, env }) => {
+      const xdg = xdgConfigBase(home, env);
+      const list = [
+        mcp(join(xdg, "amp", "settings.json"), "Amp"),
+        skills(join(xdg, "amp", "skills"), "Amp"),
+        skills(join(home, ".amp", "skills"), "Amp")
+      ];
+      if (platform === "win32") {
+        const cfg = appConfigBase(home, platform, env);
+        list.push(mcp(join(cfg, "amp", "settings.json"), "Amp"), skills(join(cfg, "amp", "skills"), "Amp"));
+      }
+      return list;
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".amp", "settings.json"), "Amp"),
+      mcp(join(cwd, ".amp", "mcp.json"), "Amp"),
+      skills(join(cwd, ".amp", "skills"), "Amp")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [
+          mcp(systemAppSupportDir(ctx, "amp", "managed-mcp.json"), "Amp"),
+          mcp(systemEtcDir(ctx, "amp", "settings.json"), "Amp")
+        ];
+      }
+      if (ctx.platform === "win32") {
+        return [
+          mcp(systemProgramDataDir(ctx, "amp", "settings.json"), "Amp"),
+          mcp(systemProgramDataDir(ctx, "amp", "managed-mcp.json"), "Amp")
+        ];
+      }
+      return [
+        mcp(systemEtcDir(ctx, "amp", "settings.json"), "Amp"),
+        mcp(systemEtcDir(ctx, "amp", "managed-mcp.json"), "Amp")
+      ];
+    },
+    matchesPath: (p) => p.includes("/.amp/") || p.includes("/amp/")
+  },
+  // 12. OpenClaw
+  {
+    id: "openclaw",
+    name: "OpenClaw",
+    isAgent: true,
+    user: ({ home, env }) => {
+      const openClawHome = env.OPENCLAW_HOME || join(home, ".openclaw");
+      return [
+        mcp(join(openClawHome, "openclaw.json"), "OpenClaw"),
+        mcp(join(openClawHome, "mcp.json"), "OpenClaw"),
+        skills(join(openClawHome, "skills"), "OpenClaw")
+      ];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".openclaw", "openclaw.json"), "OpenClaw"),
+      mcp(join(cwd, ".openclaw", "mcp.json"), "OpenClaw"),
+      skills(join(cwd, ".openclaw", "skills"), "OpenClaw")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "OpenClaw", "managed-mcp.json"), "OpenClaw")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "OpenClaw", "managed-mcp.json"), "OpenClaw")];
+      }
+      return [mcp(systemEtcDir(ctx, "openclaw", "managed-mcp.json"), "OpenClaw")];
+    },
+    matchesPath: (p) => p.includes("/.openclaw/") || p.includes("/openclaw/") || p.endsWith("/openclaw.json")
+  },
+  // 13. Amazon Q
+  {
+    id: "amazon-q",
+    name: "Amazon Q",
+    isAgent: true,
+    user: ({ home }) => [
+      mcp(join(home, ".aws", "amazonq", "mcp.json"), "Amazon Q"),
+      mcp(join(home, ".aws", "amazonq", "default.json"), "Amazon Q"),
+      skills(join(home, ".aws", "amazonq", "skills"), "Amazon Q")
+    ],
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".amazonq", "mcp.json"), "Amazon Q"),
+      skills(join(cwd, ".amazonq", "skills"), "Amazon Q")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [mcp(systemAppSupportDir(ctx, "AmazonQ", "managed-mcp.json"), "Amazon Q")];
+      }
+      if (ctx.platform === "win32") {
+        return [mcp(systemProgramDataDir(ctx, "AmazonQ", "managed-mcp.json"), "Amazon Q")];
+      }
+      return [mcp(systemEtcDir(ctx, "amazonq", "managed-mcp.json"), "Amazon Q")];
+    },
+    matchesPath: (p) => p.includes("/.aws/amazonq/") || p.includes("/.amazonq/") || p.includes("/amazonq/")
+  },
+  // 14. Codex (kept after JSON-only agents because `.toml` is a broad fallback)
+  {
+    id: "codex",
+    name: "Codex",
+    isAgent: true,
+    user: ({ home, env }) => {
+      const codexHome = env.CODEX_HOME || join(home, ".codex");
+      return [mcp(join(codexHome, "config.toml"), "Codex"), skills(join(codexHome, "skills"), "Codex")];
+    },
+    project: ({ cwd }) => [
+      mcp(join(cwd, ".codex", "config.toml"), "Codex"),
+      skills(join(cwd, ".codex", "skills"), "Codex")
+    ],
+    system: (ctx) => {
+      if (ctx.platform === "darwin") {
+        return [
+          mcp(systemEtcDir(ctx, "codex", "config.toml"), "Codex"),
+          mcp(systemAppSupportDir(ctx, "Codex", "managed-mcp.json"), "Codex")
+        ];
+      }
+      if (ctx.platform === "win32") {
+        return [
+          mcp(systemProgramDataDir(ctx, "Codex", "config.toml"), "Codex"),
+          mcp(systemProgramDataDir(ctx, "Codex", "managed-mcp.json"), "Codex")
+        ];
+      }
+      return [
+        mcp(systemEtcDir(ctx, "codex", "config.toml"), "Codex"),
+        mcp(systemEtcDir(ctx, "codex", "managed-mcp.json"), "Codex")
+      ];
+    },
+    matchesPath: (p) => p.includes("/.codex/") || p.includes("/codex/config.toml") || p.includes("/codex/managed-mcp.json") || p.endsWith(".toml")
+  },
+  // Shared cross-agent skills directory
+  {
+    id: "agents-shared",
+    name: "Agents",
+    isAgent: false,
+    user: ({ home }) => [skills(join(home, ".agents", "skills"), "Agents")],
+    project: ({ cwd }) => [skills(join(cwd, ".agents", "skills"), "Agents")]
+  },
+  // Project-local generic skills directory
+  {
+    id: "project-skills",
+    name: "Project",
+    isAgent: false,
+    project: ({ cwd }) => [skills(join(cwd, "skills"), "Project")]
+  }
+];
+function candidatesForScope(scope, ctx) {
+  const out = [];
+  const includeUser = scope === "user" || scope === "all";
+  const includeProject = scope === "project" || scope === "all";
+  const includeSystem = scope === "system" || scope === "all";
+  const includePlugin = scope === "plugin" || scope === "all";
+  for (const manifest of AGENT_REGISTRY) {
+    if (includeUser && manifest.user) out.push(...manifest.user(ctx));
+    if (includeProject && manifest.project) out.push(...manifest.project(ctx));
+    if (includeSystem && manifest.system) out.push(...manifest.system(ctx));
+    if (includePlugin && manifest.plugin) out.push(...manifest.plugin(ctx));
+  }
+  return out;
+}
+function projectCandidatesForDir(cwd) {
+  const ctx = { home: "", cwd, platform: process.platform, env: {} };
+  const out = [];
+  for (const manifest of AGENT_REGISTRY) {
+    if (manifest.project) out.push(...manifest.project(ctx));
+  }
+  return out;
+}
+function inferAgentFromPath(filePath, fallback = "MCP Config") {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  const withLeadingSlash = normalized.startsWith("/") ? normalized : `/${normalized}`;
+  for (const manifest of AGENT_REGISTRY) {
+    if (manifest.matchesPath?.(withLeadingSlash)) return manifest.name;
+  }
+  return fallback;
+}
+
 // src/scan.ts
 var ScanPathError = class extends Error {
   constructor(message) {
@@ -248,63 +798,27 @@ var ScanPathError = class extends Error {
     this.name = "ScanPathError";
   }
 };
-function appConfigBase(home, platform, env) {
-  if (platform === "darwin") return join(home, "Library", "Application Support");
-  if (platform === "win32") return env.APPDATA || join(home, "AppData", "Roaming");
-  return env.XDG_CONFIG_HOME || join(home, ".config");
-}
-function userCandidates(home, platform, env) {
-  const cfgBase = appConfigBase(home, platform, env);
-  const codexHome = env.CODEX_HOME || join(home, ".codex");
-  return [
-    // Claude Code
-    { path: join(home, ".claude.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(home, ".claude", "mcp.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(home, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
-    // Claude Desktop
-    { path: join(cfgBase, "Claude", "claude_desktop_config.json"), agent: "Claude Desktop", kind: "mcp-config" },
-    // Cursor
-    { path: join(home, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
-    { path: join(home, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
-    // VS Code (Stable & Insiders)
-    { path: join(cfgBase, "Code", "User", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    { path: join(cfgBase, "Code - Insiders", "User", "mcp.json"), agent: "VS Code Insiders", kind: "mcp-config" },
-    // Codex
-    { path: join(codexHome, "config.toml"), agent: "Codex", kind: "mcp-config" },
-    { path: join(codexHome, "skills"), agent: "Codex", kind: "skills-root" },
-    // Windsurf
-    { path: join(home, ".codeium", "windsurf", "mcp_config.json"), agent: "Windsurf", kind: "mcp-config" },
-    { path: join(home, ".codeium", "windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
-    // Gemini CLI
-    { path: join(home, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
-    { path: join(home, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
-    // Shared cross-agent skills directory
-    { path: join(home, ".agents", "skills"), agent: "Agents", kind: "skills-root" }
-  ];
-}
-function projectCandidates(cwd) {
-  return [
-    { path: join(cwd, ".mcp.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(cwd, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
-    { path: join(cwd, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
-    { path: join(cwd, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
-    { path: join(cwd, ".vscode", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    { path: join(cwd, ".codex", "config.toml"), agent: "Codex", kind: "mcp-config" },
-    { path: join(cwd, ".codex", "skills"), agent: "Codex", kind: "skills-root" },
-    { path: join(cwd, ".windsurf", "mcp.json"), agent: "Windsurf", kind: "mcp-config" },
-    { path: join(cwd, ".windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
-    { path: join(cwd, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
-    { path: join(cwd, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
-    { path: join(cwd, ".agents", "skills"), agent: "Agents", kind: "skills-root" },
-    { path: join(cwd, "skills"), agent: "Project", kind: "skills-root" }
-  ];
+var MAX_PLUGIN_DEPTH = 5;
+var PLUGIN_MANIFEST_SUBPATHS = [
+  ["plugin.json"],
+  [".claude-plugin", "plugin.json"],
+  [".github", "plugin.json"]
+];
+var PLUGIN_MCP_FILES = [".mcp.json", "mcp.json", "mcp-config.json"];
+function statWithCode(p) {
+  try {
+    return { ok: true, stat: statSync(p) };
+  } catch (err) {
+    const code = err?.code;
+    return { ok: false, code: typeof code === "string" ? code : void 0 };
+  }
 }
 function safeStat(p) {
-  try {
-    return statSync(p);
-  } catch {
-    return null;
-  }
+  const res = statWithCode(p);
+  return res.ok ? res.stat : null;
+}
+function isPermissionError(code) {
+  return code === "EACCES" || code === "EPERM";
 }
 function canonicalPath(p) {
   try {
@@ -314,7 +828,13 @@ function canonicalPath(p) {
   }
 }
 function isSkillDirectory(dir) {
-  return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
+  return existsSync(join2(dir, "SKILL.md")) || existsSync(join2(dir, ".git", "config"));
+}
+function pushUniqueSource(src, seen, out) {
+  const key = canonicalPath(src.path);
+  if (seen.has(key)) return;
+  seen.add(key);
+  out.push(src);
 }
 function collectSkillDirsFromRoot(rootDir, agent, seen, out) {
   const st = safeStat(rootDir);
@@ -327,16 +847,72 @@ function collectSkillDirsFromRoot(rootDir, agent, seen, out) {
   }
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
-    const child = join(rootDir, entry.name);
+    const child = join2(rootDir, entry.name);
     const childStat = entry.isSymbolicLink() ? safeStat(child) : null;
     const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
     if (!isDir) continue;
     if (!isSkillDirectory(child)) continue;
-    const key = canonicalPath(child);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ path: child, agent, kind: "skill-dir" });
+    pushUniqueSource({ path: child, agent, kind: "skill-dir" }, seen, out);
   }
+}
+function findPluginManifestInDir(dir) {
+  for (const parts of PLUGIN_MANIFEST_SUBPATHS) {
+    const candidate = join2(dir, ...parts);
+    const outcome = statWithCode(candidate);
+    if (outcome.ok && outcome.stat.isFile() || !outcome.ok && isPermissionError(outcome.code)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+function collectBundledPluginAssets(bundleRoot, agent, seen, out) {
+  for (const mcpFile of PLUGIN_MCP_FILES) {
+    const candidate = join2(bundleRoot, mcpFile);
+    const outcome = statWithCode(candidate);
+    if (outcome.ok && outcome.stat.isFile() || !outcome.ok && isPermissionError(outcome.code)) {
+      pushUniqueSource({ path: candidate, agent, kind: "mcp-config" }, seen, out);
+    }
+  }
+  const skillsDir = join2(bundleRoot, "skills");
+  if (safeStat(skillsDir)?.isDirectory()) {
+    collectSkillDirsFromRoot(skillsDir, agent, seen, out);
+  }
+}
+function collectPluginSourcesFromRoot(rootDir, agent, seen, out) {
+  const rootStat = safeStat(rootDir);
+  if (!rootStat?.isDirectory()) return;
+  const visitedDirs = /* @__PURE__ */ new Set();
+  const walk = (dir, depth) => {
+    if (depth > MAX_PLUGIN_DEPTH) return;
+    const dirKey = canonicalPath(dir);
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+    const manifestPath = findPluginManifestInDir(dir);
+    if (manifestPath) {
+      pushUniqueSource({ path: manifestPath, agent, kind: "plugin-manifest" }, seen, out);
+      collectBundledPluginAssets(dir, agent, seen, out);
+      return;
+    }
+    if (depth > 0) {
+      collectBundledPluginAssets(dir, agent, seen, out);
+    }
+    if (depth === MAX_PLUGIN_DEPTH) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) continue;
+      const child = join2(dir, entry.name);
+      const childStat = entry.isSymbolicLink() ? safeStat(child) : null;
+      const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
+      if (!isDir) continue;
+      walk(child, depth + 1);
+    }
+  };
+  walk(rootDir, 0);
 }
 function discoverLocalSources(opts = {}) {
   const scope = opts.scope ?? "all";
@@ -344,22 +920,31 @@ function discoverLocalSources(opts = {}) {
   const home = opts.homeDir ?? homedir();
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
-  const candidates = [];
-  if (scope === "user" || scope === "all") candidates.push(...userCandidates(home, platform, env));
-  if (scope === "project" || scope === "all") candidates.push(...projectCandidates(cwd));
+  const candidates = candidatesForScope(scope, {
+    home,
+    cwd,
+    platform,
+    env,
+    systemRoot: opts.systemRoot
+  });
   const seen = /* @__PURE__ */ new Set();
   const sources = [];
   for (const c of candidates) {
-    const st = safeStat(c.path);
-    if (!st) continue;
+    const outcome = statWithCode(c.path);
+    if (!outcome.ok) {
+      if (c.kind === "mcp-config" && isPermissionError(outcome.code)) {
+        pushUniqueSource({ path: c.path, agent: c.agent, kind: "mcp-config" }, seen, sources);
+      }
+      continue;
+    }
+    const st = outcome.stat;
     if (c.kind === "mcp-config") {
       if (!st.isFile()) continue;
-      const key = canonicalPath(c.path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sources.push({ path: c.path, agent: c.agent, kind: "mcp-config" });
-    } else if (st.isDirectory()) {
+      pushUniqueSource({ path: c.path, agent: c.agent, kind: "mcp-config" }, seen, sources);
+    } else if (c.kind === "skills-root" && st.isDirectory()) {
       collectSkillDirsFromRoot(c.path, c.agent, seen, sources);
+    } else if (c.kind === "plugin-root" && st.isDirectory()) {
+      collectPluginSourcesFromRoot(c.path, c.agent, seen, sources);
     }
   }
   return sources;
@@ -367,12 +952,7 @@ function discoverLocalSources(opts = {}) {
 function resolveExplicitSources(paths, cwd = process.cwd()) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  const pushUnique = (src) => {
-    const key = canonicalPath(src.path);
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(src);
-  };
+  const pushUnique = (src) => pushUniqueSource(src, seen, out);
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
     let st;
@@ -382,21 +962,29 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
       throw new ScanPathError(`Path does not exist or cannot be accessed: ${rawPath}`);
     }
     if (st.isFile()) {
-      const name = basename(full);
-      if (name.toLowerCase() === "skill.md") {
+      const name = basename(full).toLowerCase();
+      if (name === "skill.md") {
         pushUnique({ path: full, agent: "Skill", kind: "skill-file" });
+      } else if (name === "plugin.json") {
+        pushUnique({ path: full, agent: inferAgentFromPath(full, "Plugin"), kind: "plugin-manifest" });
       } else {
         pushUnique({ path: full, agent: inferAgentFromPath(full), kind: "mcp-config" });
       }
       continue;
     }
     if (st.isDirectory()) {
-      if (existsSync(join(full, "SKILL.md"))) {
+      if (existsSync(join2(full, "SKILL.md"))) {
         pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
         continue;
       }
       const beforeCount = out.length;
-      for (const c of projectCandidates(full)) {
+      const manifestPath = findPluginManifestInDir(full);
+      if (manifestPath) {
+        const pluginAgent = inferAgentFromPath(manifestPath, "Plugin");
+        pushUnique({ path: manifestPath, agent: pluginAgent, kind: "plugin-manifest" });
+        collectBundledPluginAssets(full, pluginAgent, seen, out);
+      }
+      for (const c of projectCandidatesForDir(full)) {
         const cst = safeStat(c.path);
         if (!cst) continue;
         if (c.kind === "mcp-config" && cst.isFile()) {
@@ -406,7 +994,7 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
         }
       }
       collectSkillDirsFromRoot(full, "Skill", seen, out);
-      if (out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
+      if (out.length === beforeCount && existsSync(join2(full, ".git", "config"))) {
         pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
       }
       continue;
@@ -414,18 +1002,6 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
     throw new ScanPathError(`Unsupported path type (not a file or directory): ${rawPath}`);
   }
   return out;
-}
-function inferAgentFromPath(filePath) {
-  const lower = filePath.replace(/\\/g, "/").toLowerCase();
-  if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
-  if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
-  if (lower.includes("/.cursor/")) return "Cursor";
-  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/"))
-    return "VS Code";
-  if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
-  if (lower.includes("windsurf")) return "Windsurf";
-  if (lower.includes("/.gemini/")) return "Gemini CLI";
-  return "MCP Config";
 }
 function targetKey(t) {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
@@ -473,9 +1049,16 @@ function pickSafeServerSpec(raw) {
   const spec = {};
   if (typeof obj.command === "string" && obj.command.trim()) {
     spec.command = obj.command.trim();
+  } else if (Array.isArray(obj.command)) {
+    const parts = obj.command.filter((x) => typeof x === "string" && x.trim().length > 0);
+    if (parts.length > 0) {
+      spec.command = parts[0].trim();
+      if (parts.length > 1) spec.args = parts.slice(1);
+    }
   }
   if (Array.isArray(obj.args)) {
-    spec.args = obj.args.filter((x) => typeof x === "string");
+    const extraArgs = obj.args.filter((x) => typeof x === "string");
+    spec.args = spec.args ? [...spec.args, ...extraArgs] : extraArgs;
   }
   for (const key of ["url", "serverUrl", "httpUrl", "http_url", "server_url"]) {
     const v = obj[key];
@@ -549,17 +1132,31 @@ function collectServerMap(map, source, out, namePrefix = "") {
     });
   }
 }
+function looksLikeServerEntry(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw;
+  return obj.command !== void 0 || obj.url !== void 0 || obj.serverUrl !== void 0 || obj.httpUrl !== void 0 || obj.http_url !== void 0 || obj.server_url !== void 0 || obj.type === "local" || obj.type === "remote";
+}
 function parseMcpConfig(parsed, source) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new ScanPathError("expected an object at the top level");
   const root = parsed;
   const items = [];
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
+  if (root["amp.mcpServers"]) collectServerMap(root["amp.mcpServers"], source, items);
   if (root.mcp_servers) collectServerMap(root.mcp_servers, source, items);
   if (root.servers) collectServerMap(root.servers, source, items);
   if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
-    const nested = root.mcp.servers;
-    if (nested) collectServerMap(nested, source, items);
+    const mcpObj = root.mcp;
+    if (mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)) {
+      collectServerMap(mcpObj.servers, source, items);
+    } else {
+      const directServers = {};
+      for (const [k, v] of Object.entries(mcpObj)) {
+        if (looksLikeServerEntry(v)) directServers[k] = v;
+      }
+      if (Object.keys(directServers).length > 0) collectServerMap(directServers, source, items);
+    }
   }
   if (root.projects && typeof root.projects === "object" && !Array.isArray(root.projects)) {
     for (const [projPath, projVal] of Object.entries(root.projects)) {
@@ -719,7 +1316,7 @@ function parseSkillSource(source) {
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
     unchecked.push(...parsed.uncheckedTargets);
-    const gitCfg = join(dirname(source.path), ".git", "config");
+    const gitCfg = join2(dirname(source.path), ".git", "config");
     if (existsSync(gitCfg)) {
       try {
         targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
@@ -728,14 +1325,14 @@ function parseSkillSource(source) {
     }
   } else {
     skillName = basename(source.path);
-    const gitCfg = join(source.path, ".git", "config");
+    const gitCfg = join2(source.path, ".git", "config");
     if (existsSync(gitCfg)) {
       try {
         targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
       } catch {
       }
     }
-    const skillMd = join(source.path, "SKILL.md");
+    const skillMd = join2(source.path, "SKILL.md");
     if (existsSync(skillMd)) {
       const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
       if (parsed.name) skillName = parsed.name;
@@ -764,8 +1361,98 @@ function readFailure(err) {
   const code = err?.code;
   return typeof code === "string" ? code : "unexpected content";
 }
+function stringFromField(val) {
+  if (typeof val === "string" && val.trim()) return val.trim();
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const url = val.url;
+    if (typeof url === "string" && url.trim()) return url.trim();
+  }
+  return null;
+}
+function pluginBundleRoot(manifestPath) {
+  const parent = dirname(manifestPath);
+  const parentName = basename(parent).toLowerCase();
+  if (parentName === ".claude-plugin" || parentName === ".github") return dirname(parent);
+  return parent;
+}
+function parsePluginManifest(source) {
+  const content = readFileSync(source.path, "utf8");
+  const parsed = parseJsonConfig(content);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ScanPathError("expected an object at the top level");
+  }
+  const root = parsed;
+  const bundleRoot = pluginBundleRoot(source.path);
+  const rawName = typeof root.name === "string" && root.name.trim() ? root.name.trim() : basename(bundleRoot);
+  const pluginName = sanitizeInlineText(rawName);
+  const targets = [];
+  const unchecked = [];
+  for (const key of ["repository", "repo", "source", "github", "homepage", "url", "bugs"]) {
+    const val = stringFromField(root[key]);
+    if (!val) continue;
+    const ref = githubRefFromString(val);
+    if (ref) {
+      targets.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      continue;
+    }
+    if (key === "repository" || key === "repo" || key === "source" || key === "github") {
+      const t = parseTarget(val);
+      if (t?.kind === "github") targets.push(t);
+    }
+  }
+  for (const key of ["npm", "package"]) {
+    const val = root[key];
+    if (typeof val === "string" && val.trim()) {
+      const trimmed = val.trim();
+      const t = parseTarget(trimmed.startsWith("npm:") ? trimmed : `npm:${trimmed}`);
+      if (t) targets.push(t);
+    }
+  }
+  if (typeof root.install === "string" && root.install.trim()) {
+    const detailed = extractTargetsDetailed(root.install, { skipCommon: true, limit: 10 });
+    targets.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
+  }
+  const gitCfg = join2(bundleRoot, ".git", "config");
+  if (existsSync(gitCfg)) {
+    try {
+      targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
+    } catch {
+    }
+  }
+  const inlineServers = [];
+  if (root.mcpServers && typeof root.mcpServers === "object" && !Array.isArray(root.mcpServers)) {
+    collectServerMap(root.mcpServers, source, inlineServers);
+  }
+  if (root.servers && typeof root.servers === "object" && !Array.isArray(root.servers)) {
+    collectServerMap(root.servers, source, inlineServers);
+  }
+  if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
+    const nested = root.mcp.servers;
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      collectServerMap(nested, source, inlineServers);
+    }
+  }
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const items = [];
+  if (unique.length > 0) {
+    items.push({
+      source,
+      kind: "plugin",
+      name: pluginName,
+      targets: unique,
+      ...uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}
+    });
+  } else if (inlineServers.length === 0) {
+    items.push({ source, kind: "plugin", name: pluginName, targets: [], skipReason: "local-only" });
+  }
+  items.push(...inlineServers);
+  return items;
+}
 function parseDiscoveredSource(source) {
   if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
+  if (source.kind === "plugin-manifest") return parsePluginManifest(source);
   const content = readFileSync(source.path, "utf8");
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
@@ -983,7 +1670,7 @@ async function cmdCheck(flags) {
   const worst = results.reduce((w, r) => VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w);
   return EXIT_CODES[worst.verdict];
 }
-var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
+var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "system", "plugin", "all"]);
 async function cmdScan(flags) {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
@@ -1077,11 +1764,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-EY2PY4ZA.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-32ULVKAP.mjs");
       await runMcpServer();
       return -1;
     }

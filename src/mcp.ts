@@ -410,20 +410,23 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
   server.registerTool(
     "scan_local_config",
     {
-      title: "Scan local MCP configs and installed skill directories",
+      title: "Scan local MCP configs, skill directories and installed plugins",
       description:
-        "Audits locally configured MCP servers and installed agent skill directories across coding agents " +
-        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands " +
-        "or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit " +
-        "config files or skill directories. " +
+        "Audits locally configured MCP servers, installed agent skill directories, machine-wide system configs, " +
+        "and installed plugin bundles across 14 coding agents (Claude Code, Claude Desktop, Cursor, VS Code, " +
+        "Codex, Windsurf, Gemini CLI, GitHub Copilot, OpenCode, Kiro, Amp, OpenClaw, Antigravity, Amazon Q) " +
+        "without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover " +
+        "local configs, or pass explicit config files, plugin manifests, or skill directories. " +
         GUIDANCE,
       inputSchema: {
         paths: z
           .array(z.string())
           .optional()
-          .describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+          .describe(
+            "Optional config files, plugin manifests, or skill directories to scan; omit to auto-discover local agent configs",
+          ),
         scope: z
-          .enum(["user", "project", "all"])
+          .enum(["user", "project", "system", "plugin", "all"])
           .optional()
           .describe("Discovery scope when paths is omitted (default: all)"),
         lang: langSchema

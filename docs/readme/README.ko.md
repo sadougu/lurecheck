@@ -182,20 +182,27 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
   • pdf-tools (skill: anthropics/skills) — NO LURE SIGNALS FOUND (score 0/100)
 ```
 
-경로를 지정하지 않으면 `scan`은 다음 에이전트의 기본 위치를 찾습니다.
+경로를 지정하지 않으면 `scan`은 `user`, `project`, `system`, `plugin` 네 가지 범위에서 다음 14개 에이전트의 기본 위치를 찾습니다.
 
-| Agent | MCP 서버 | Skills |
-|---|:---:|:---:|
-| Claude Code | ✓ | ✓ |
-| Claude Desktop | ✓ | |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| VS Code, VS Code Insiders | ✓ | |
-| Windsurf | ✓ | ✓ |
-| 공용 `.agents/skills` | | ✓ |
+| Agent | MCP 서버 | Skills | System | Plugins |
+|---|:---:|:---:|:---:|:---:|
+| Amazon Q | ✓ | ✓ | ✓ | |
+| Amp | ✓ | ✓ | ✓ | |
+| Antigravity | ✓ | ✓ | ✓ | |
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Claude Desktop | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | |
+| Cursor | ✓ | ✓ | ✓ | |
+| Gemini CLI | ✓ | ✓ | ✓ | |
+| GitHub Copilot | ✓ | ✓ | ✓ | ✓ |
+| Kiro | ✓ | ✓ | ✓ | |
+| OpenClaw | ✓ | ✓ | ✓ | |
+| OpenCode | ✓ | ✓ | ✓ | |
+| VS Code, VS Code Insiders | ✓ | ✓ | ✓ | |
+| Windsurf | ✓ | ✓ | ✓ | |
+| 공용 `.agents/skills` | | ✓ | | |
 
-`--scope user`나 `--scope project`로 범위를 좁힐 수 있습니다. 파일과 폴더를 직접 지정할 수도 있습니다: `lurecheck scan ./skills .mcp.json`
+`--scope user`, `--scope project`, `--scope system`, `--scope plugin`으로 범위를 좁힐 수 있습니다(기본값: `all`). 파일과 폴더를 직접 지정할 수도 있습니다: `lurecheck scan ./skills .mcp.json`
 
 `scan`은 파일을 읽기만 하며 MCP 서버를 실행하지 않습니다. `env` 값, 헤더, URL에 포함된 인증 정보는 출력하지 않습니다.
 
@@ -253,7 +260,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"             명령이 무엇을 설치하는지 표시
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행

@@ -124,11 +124,11 @@ export interface CheckResult {
 
 // ---- local config & skill scan --------------------------------------------
 
-export type ScanScope = "user" | "project" | "all";
+export type ScanScope = "user" | "project" | "system" | "plugin" | "all";
 
-export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
+export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file" | "plugin-manifest";
 
-export type ScanEntryKind = "mcp-server" | "skill";
+export type ScanEntryKind = "mcp-server" | "skill" | "plugin";
 
 export type SkipReason = "local-only" | "non-github-url" | "unsupported-source" | "no-targets";
 

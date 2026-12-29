@@ -182,20 +182,27 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
   • pdf-tools (skill: anthropics/skills) — NO LURE SIGNALS FOUND (score 0/100)
 ```
 
-パスを指定しない場合、`scan` は次のエージェントの標準的な場所を調べます。
+パスを指定しない場合、`scan` は `user`、`project`、`system`、`plugin` の 4 つのスコープで次の 14 エージェントの標準的な場所を調べます。
 
-| Agent | MCP サーバー | Skills |
-|---|:---:|:---:|
-| Claude Code | ✓ | ✓ |
-| Claude Desktop | ✓ | |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| VS Code、VS Code Insiders | ✓ | |
-| Windsurf | ✓ | ✓ |
-| 共有の `.agents/skills` | | ✓ |
+| Agent | MCP サーバー | Skills | System | Plugins |
+|---|:---:|:---:|:---:|:---:|
+| Amazon Q | ✓ | ✓ | ✓ | |
+| Amp | ✓ | ✓ | ✓ | |
+| Antigravity | ✓ | ✓ | ✓ | |
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Claude Desktop | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | |
+| Cursor | ✓ | ✓ | ✓ | |
+| Gemini CLI | ✓ | ✓ | ✓ | |
+| GitHub Copilot | ✓ | ✓ | ✓ | ✓ |
+| Kiro | ✓ | ✓ | ✓ | |
+| OpenClaw | ✓ | ✓ | ✓ | |
+| OpenCode | ✓ | ✓ | ✓ | |
+| VS Code、VS Code Insiders | ✓ | ✓ | ✓ | |
+| Windsurf | ✓ | ✓ | ✓ | |
+| 共有の `.agents/skills` | | ✓ | | |
 
-`--scope user` や `--scope project` で範囲を絞れます。ファイルやフォルダーの指定も可能です：`lurecheck scan ./skills .mcp.json`
+`--scope user`、`--scope project`、`--scope system`、`--scope plugin` で範囲を絞れます（既定は `all`）。ファイルやフォルダーの指定も可能です：`lurecheck scan ./skills .mcp.json`
 
 `scan` はファイルを読むだけで、MCP サーバーを起動しません。`env` の値、ヘッダー、URL 内の認証情報は出力に含めません。
 
@@ -253,7 +260,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"             コマンドがインストールするものを表示
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動

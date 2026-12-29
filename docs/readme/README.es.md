@@ -182,20 +182,27 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
   • pdf-tools (skill: anthropics/skills) — NO LURE SIGNALS FOUND (score 0/100)
 ```
 
-Si no indicas una ruta, `scan` busca en las ubicaciones habituales de estos agentes:
+Si no indicas una ruta, `scan` busca en las ubicaciones habituales de estos 14 agentes en los ámbitos `user`, `project`, `system` y `plugin`:
 
-| Agent | Servidores MCP | Skills |
-|---|:---:|:---:|
-| Claude Code | ✓ | ✓ |
-| Claude Desktop | ✓ | |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| VS Code, VS Code Insiders | ✓ | |
-| Windsurf | ✓ | ✓ |
-| `.agents/skills` compartido | | ✓ |
+| Agent | Servidores MCP | Skills | System | Plugins |
+|---|:---:|:---:|:---:|:---:|
+| Amazon Q | ✓ | ✓ | ✓ | |
+| Amp | ✓ | ✓ | ✓ | |
+| Antigravity | ✓ | ✓ | ✓ | |
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Claude Desktop | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | |
+| Cursor | ✓ | ✓ | ✓ | |
+| Gemini CLI | ✓ | ✓ | ✓ | |
+| GitHub Copilot | ✓ | ✓ | ✓ | ✓ |
+| Kiro | ✓ | ✓ | ✓ | |
+| OpenClaw | ✓ | ✓ | ✓ | |
+| OpenCode | ✓ | ✓ | ✓ | |
+| VS Code, VS Code Insiders | ✓ | ✓ | ✓ | |
+| Windsurf | ✓ | ✓ | ✓ | |
+| `.agents/skills` compartido | | ✓ | | |
 
-Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archivos y carpetas: `lurecheck scan ./skills .mcp.json`.
+Usa `--scope user`, `--scope project`, `--scope system` o `--scope plugin` para acotar la búsqueda (por defecto: `all`), o indica archivos y carpetas: `lurecheck scan ./skills .mcp.json`.
 
 `scan` solo lee archivos. Nunca arranca un servidor MCP, y no muestra los valores de `env`, las cabeceras ni las credenciales incluidas en las URL.
 
@@ -253,7 +260,7 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell command>"             muestra qué instalaría un comando
 lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio

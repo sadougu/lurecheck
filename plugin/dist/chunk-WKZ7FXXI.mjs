@@ -4,7 +4,7 @@ import {
   localizeCheckError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-RU6BXYTJ.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -229,6 +229,16 @@ function skipReasonLabel(reason, lang) {
       return lang === "zh" ? "\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u76EE\u6807\uFF08\u5DF2\u8DF3\u8FC7\uFF09" : "no checkable targets (skipped)";
   }
 }
+function entryKindTag(kind, lang) {
+  switch (kind) {
+    case "skill":
+      return lang === "zh" ? "\u6280\u80FD" : "skill";
+    case "plugin":
+      return lang === "zh" ? "\u63D2\u4EF6" : "plugin";
+    case "mcp-server":
+      return "mcp";
+  }
+}
 function formatScanReport(report, lang, color = false) {
   const paint = painter(color);
   const lines = [];
@@ -275,7 +285,7 @@ function formatScanReport(report, lang, color = false) {
       const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
       const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
       const subject = resultSubject(r);
-      const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      const kindTag = entryKindTag(entry.kind, lang);
       lines.push(
         `  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`
       );
@@ -289,7 +299,7 @@ function formatScanReport(report, lang, color = false) {
       }
     }
     for (const sk of src.skipped) {
-      const kindTag = sk.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      const kindTag = entryKindTag(sk.kind, lang);
       lines.push(paint("dim", `  \xB7 ${sanitizeInlineText(sk.name)} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
     }
   }

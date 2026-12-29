@@ -695,8 +695,8 @@ function cliHelpText(version, lang) {
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
+      \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u3001skill \u76EE\u5F55\u4E0E\u5DF2\u5B89\u88C5\u63D2\u4EF6\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
@@ -711,8 +711,8 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck scan [path...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs, skill directories and installed plugins (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -773,7 +773,7 @@ function cliMissingTargetError(lang) {
   return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
 function cliInvalidScopeError(value, lang) {
-  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project\u3001system\u3001plugin \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, system, plugin, or all)`;
 }
 function cliLangError(command, value, lang) {
   if (value === null) {

@@ -2,13 +2,13 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-47SHTHWF.mjs";
+} from "./chunk-FMKECRP5.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-WKZ7FXXI.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -20,7 +20,7 @@ import {
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-RU6BXYTJ.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36973,11 +36973,13 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
   server.registerTool(
     "scan_local_config",
     {
-      title: "Scan local MCP configs and installed skill directories",
-      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " + GUIDANCE,
+      title: "Scan local MCP configs, skill directories and installed plugins",
+      description: "Audits locally configured MCP servers, installed agent skill directories, machine-wide system configs, and installed plugin bundles across 14 coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI, GitHub Copilot, OpenCode, Kiro, Amp, OpenClaw, Antigravity, Amazon Q) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files, plugin manifests, or skill directories. " + GUIDANCE,
       inputSchema: {
-        paths: external_exports.array(external_exports.string()).optional().describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
-        scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
+        paths: external_exports.array(external_exports.string()).optional().describe(
+          "Optional config files, plugin manifests, or skill directories to scan; omit to auto-discover local agent configs"
+        ),
+        scope: external_exports.enum(["user", "project", "system", "plugin", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: scanReportOutputShape,

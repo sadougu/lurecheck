@@ -130,7 +130,7 @@ async function cmdCheck(flags: Flags): Promise<number> {
   return EXIT_CODES[worst.verdict];
 }
 
-const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
+const VALID_SCOPES = new Set<ScanScope>(["user", "project", "system", "plugin", "all"]);
 
 async function cmdScan(flags: Flags): Promise<number> {
   const lang = flags.lang ?? detectLang(null);

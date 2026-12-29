@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
 import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
+import { AGENT_REGISTRY, candidatesForScope, inferAgentFromPath, projectCandidatesForDir } from "./scan-registry.js";
 import { VERDICT_RANK } from "./score.js";
 import { githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
@@ -30,12 +31,16 @@ export class ScanPathError extends Error {
   }
 }
 
+export { AGENT_REGISTRY, inferAgentFromPath };
+
 export interface DiscoverOptions {
   scope?: ScanScope;
   cwd?: string;
   homeDir?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  /** Optional root directory override for system-scope paths (primarily for cross-platform tests). */
+  systemRoot?: string;
 }
 
 export interface ScanOptions extends DiscoverOptions {
@@ -44,12 +49,6 @@ export interface ScanOptions extends DiscoverOptions {
   /** Maximum concurrent Checker.check calls across unique targets (default: 4). */
   concurrency?: number;
   now?: () => Date;
-}
-
-interface CandidatePath {
-  path: string;
-  agent: string;
-  kind: "mcp-config" | "skills-root";
 }
 
 interface ExtractedItem {
@@ -62,66 +61,32 @@ interface ExtractedItem {
   skipReason?: SkipReason;
 }
 
-function appConfigBase(home: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
-  if (platform === "darwin") return join(home, "Library", "Application Support");
-  if (platform === "win32") return env.APPDATA || join(home, "AppData", "Roaming");
-  return env.XDG_CONFIG_HOME || join(home, ".config");
-}
+const MAX_PLUGIN_DEPTH = 5;
+const PLUGIN_MANIFEST_SUBPATHS = [
+  ["plugin.json"],
+  [".claude-plugin", "plugin.json"],
+  [".github", "plugin.json"],
+] as const;
+const PLUGIN_MCP_FILES = [".mcp.json", "mcp.json", "mcp-config.json"] as const;
 
-function userCandidates(home: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): CandidatePath[] {
-  const cfgBase = appConfigBase(home, platform, env);
-  const codexHome = env.CODEX_HOME || join(home, ".codex");
-  return [
-    // Claude Code
-    { path: join(home, ".claude.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(home, ".claude", "mcp.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(home, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
-    // Claude Desktop
-    { path: join(cfgBase, "Claude", "claude_desktop_config.json"), agent: "Claude Desktop", kind: "mcp-config" },
-    // Cursor
-    { path: join(home, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
-    { path: join(home, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
-    // VS Code (Stable & Insiders)
-    { path: join(cfgBase, "Code", "User", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    { path: join(cfgBase, "Code - Insiders", "User", "mcp.json"), agent: "VS Code Insiders", kind: "mcp-config" },
-    // Codex
-    { path: join(codexHome, "config.toml"), agent: "Codex", kind: "mcp-config" },
-    { path: join(codexHome, "skills"), agent: "Codex", kind: "skills-root" },
-    // Windsurf
-    { path: join(home, ".codeium", "windsurf", "mcp_config.json"), agent: "Windsurf", kind: "mcp-config" },
-    { path: join(home, ".codeium", "windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
-    // Gemini CLI
-    { path: join(home, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
-    { path: join(home, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
-    // Shared cross-agent skills directory
-    { path: join(home, ".agents", "skills"), agent: "Agents", kind: "skills-root" },
-  ];
-}
+type StatOutcome = { ok: true; stat: Stats } | { ok: false; code?: string };
 
-function projectCandidates(cwd: string): CandidatePath[] {
-  return [
-    { path: join(cwd, ".mcp.json"), agent: "Claude Code", kind: "mcp-config" },
-    { path: join(cwd, ".claude", "skills"), agent: "Claude Code", kind: "skills-root" },
-    { path: join(cwd, ".cursor", "mcp.json"), agent: "Cursor", kind: "mcp-config" },
-    { path: join(cwd, ".cursor", "skills"), agent: "Cursor", kind: "skills-root" },
-    { path: join(cwd, ".vscode", "mcp.json"), agent: "VS Code", kind: "mcp-config" },
-    { path: join(cwd, ".codex", "config.toml"), agent: "Codex", kind: "mcp-config" },
-    { path: join(cwd, ".codex", "skills"), agent: "Codex", kind: "skills-root" },
-    { path: join(cwd, ".windsurf", "mcp.json"), agent: "Windsurf", kind: "mcp-config" },
-    { path: join(cwd, ".windsurf", "skills"), agent: "Windsurf", kind: "skills-root" },
-    { path: join(cwd, ".gemini", "settings.json"), agent: "Gemini CLI", kind: "mcp-config" },
-    { path: join(cwd, ".gemini", "skills"), agent: "Gemini CLI", kind: "skills-root" },
-    { path: join(cwd, ".agents", "skills"), agent: "Agents", kind: "skills-root" },
-    { path: join(cwd, "skills"), agent: "Project", kind: "skills-root" },
-  ];
-}
-
-function safeStat(p: string) {
+function statWithCode(p: string): StatOutcome {
   try {
-    return statSync(p);
-  } catch {
-    return null;
+    return { ok: true, stat: statSync(p) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return { ok: false, code: typeof code === "string" ? code : undefined };
   }
+}
+
+function safeStat(p: string): Stats | null {
+  const res = statWithCode(p);
+  return res.ok ? res.stat : null;
+}
+
+function isPermissionError(code?: string): boolean {
+  return code === "EACCES" || code === "EPERM";
 }
 
 function canonicalPath(p: string): string {
@@ -134,6 +99,13 @@ function canonicalPath(p: string): string {
 
 function isSkillDirectory(dir: string): boolean {
   return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
+}
+
+function pushUniqueSource(src: DiscoveredSource, seen: Set<string>, out: DiscoveredSource[]): void {
+  const key = canonicalPath(src.path);
+  if (seen.has(key)) return;
+  seen.add(key);
+  out.push(src);
 }
 
 function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<string>, out: DiscoveredSource[]): void {
@@ -152,14 +124,90 @@ function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<stri
     const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
     if (!isDir) continue;
     if (!isSkillDirectory(child)) continue;
-    const key = canonicalPath(child);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ path: child, agent, kind: "skill-dir" });
+    pushUniqueSource({ path: child, agent, kind: "skill-dir" }, seen, out);
   }
 }
 
-/** Auto-discovers existing local MCP config files and skill directories for the requested scope. */
+function findPluginManifestInDir(dir: string): string | null {
+  for (const parts of PLUGIN_MANIFEST_SUBPATHS) {
+    const candidate = join(dir, ...parts);
+    const outcome = statWithCode(candidate);
+    if ((outcome.ok && outcome.stat.isFile()) || (!outcome.ok && isPermissionError(outcome.code))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function collectBundledPluginAssets(
+  bundleRoot: string,
+  agent: string,
+  seen: Set<string>,
+  out: DiscoveredSource[],
+): void {
+  for (const mcpFile of PLUGIN_MCP_FILES) {
+    const candidate = join(bundleRoot, mcpFile);
+    const outcome = statWithCode(candidate);
+    if ((outcome.ok && outcome.stat.isFile()) || (!outcome.ok && isPermissionError(outcome.code))) {
+      pushUniqueSource({ path: candidate, agent, kind: "mcp-config" }, seen, out);
+    }
+  }
+  const skillsDir = join(bundleRoot, "skills");
+  if (safeStat(skillsDir)?.isDirectory()) {
+    collectSkillDirsFromRoot(skillsDir, agent, seen, out);
+  }
+}
+
+function collectPluginSourcesFromRoot(
+  rootDir: string,
+  agent: string,
+  seen: Set<string>,
+  out: DiscoveredSource[],
+): void {
+  const rootStat = safeStat(rootDir);
+  if (!rootStat?.isDirectory()) return;
+
+  const visitedDirs = new Set<string>();
+
+  const walk = (dir: string, depth: number): void => {
+    if (depth > MAX_PLUGIN_DEPTH) return;
+    const dirKey = canonicalPath(dir);
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+
+    const manifestPath = findPluginManifestInDir(dir);
+    if (manifestPath) {
+      pushUniqueSource({ path: manifestPath, agent, kind: "plugin-manifest" }, seen, out);
+      collectBundledPluginAssets(dir, agent, seen, out);
+      return;
+    }
+
+    if (depth > 0) {
+      collectBundledPluginAssets(dir, agent, seen, out);
+    }
+
+    if (depth === MAX_PLUGIN_DEPTH) return;
+
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) continue;
+      const child = join(dir, entry.name);
+      const childStat = entry.isSymbolicLink() ? safeStat(child) : null;
+      const isDir = entry.isDirectory() || Boolean(childStat?.isDirectory());
+      if (!isDir) continue;
+      walk(child, depth + 1);
+    }
+  };
+
+  walk(rootDir, 0);
+}
+
+/** Auto-discovers existing local MCP config files, skill directories, and plugin bundles for the requested scope. */
 export function discoverLocalSources(opts: DiscoverOptions = {}): DiscoveredSource[] {
   const scope: ScanScope = opts.scope ?? "all";
   const cwd = opts.cwd ?? process.cwd();
@@ -167,23 +215,33 @@ export function discoverLocalSources(opts: DiscoverOptions = {}): DiscoveredSour
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
 
-  const candidates: CandidatePath[] = [];
-  if (scope === "user" || scope === "all") candidates.push(...userCandidates(home, platform, env));
-  if (scope === "project" || scope === "all") candidates.push(...projectCandidates(cwd));
+  const candidates = candidatesForScope(scope, {
+    home,
+    cwd,
+    platform,
+    env,
+    systemRoot: opts.systemRoot,
+  });
 
   const seen = new Set<string>();
   const sources: DiscoveredSource[] = [];
   for (const c of candidates) {
-    const st = safeStat(c.path);
-    if (!st) continue;
+    const outcome = statWithCode(c.path);
+    if (!outcome.ok) {
+      // Surface permission errors (e.g. unreadable system configs) instead of silently skipping them.
+      if (c.kind === "mcp-config" && isPermissionError(outcome.code)) {
+        pushUniqueSource({ path: c.path, agent: c.agent, kind: "mcp-config" }, seen, sources);
+      }
+      continue;
+    }
+    const st = outcome.stat;
     if (c.kind === "mcp-config") {
       if (!st.isFile()) continue;
-      const key = canonicalPath(c.path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      sources.push({ path: c.path, agent: c.agent, kind: "mcp-config" });
-    } else if (st.isDirectory()) {
+      pushUniqueSource({ path: c.path, agent: c.agent, kind: "mcp-config" }, seen, sources);
+    } else if (c.kind === "skills-root" && st.isDirectory()) {
       collectSkillDirsFromRoot(c.path, c.agent, seen, sources);
+    } else if (c.kind === "plugin-root" && st.isDirectory()) {
+      collectPluginSourcesFromRoot(c.path, c.agent, seen, sources);
     }
   }
   return sources;
@@ -194,12 +252,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
   const seen = new Set<string>();
   const out: DiscoveredSource[] = [];
 
-  const pushUnique = (src: DiscoveredSource) => {
-    const key = canonicalPath(src.path);
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(src);
-  };
+  const pushUnique = (src: DiscoveredSource) => pushUniqueSource(src, seen, out);
 
   for (const rawPath of paths) {
     const full = resolve(cwd, rawPath);
@@ -211,9 +264,11 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
     }
 
     if (st.isFile()) {
-      const name = basename(full);
-      if (name.toLowerCase() === "skill.md") {
+      const name = basename(full).toLowerCase();
+      if (name === "skill.md") {
         pushUnique({ path: full, agent: "Skill", kind: "skill-file" });
+      } else if (name === "plugin.json") {
+        pushUnique({ path: full, agent: inferAgentFromPath(full, "Plugin"), kind: "plugin-manifest" });
       } else {
         pushUnique({ path: full, agent: inferAgentFromPath(full), kind: "mcp-config" });
       }
@@ -227,9 +282,18 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
         continue;
       }
 
-      // Check for known project MCP configs & skill roots inside the directory.
       const beforeCount = out.length;
-      for (const c of projectCandidates(full)) {
+
+      // If the directory is a plugin bundle, include its plugin.json and bundled assets.
+      const manifestPath = findPluginManifestInDir(full);
+      if (manifestPath) {
+        const pluginAgent = inferAgentFromPath(manifestPath, "Plugin");
+        pushUnique({ path: manifestPath, agent: pluginAgent, kind: "plugin-manifest" });
+        collectBundledPluginAssets(full, pluginAgent, seen, out);
+      }
+
+      // Check for known project MCP configs & skill roots inside the directory.
+      for (const c of projectCandidatesForDir(full)) {
         const cst = safeStat(c.path);
         if (!cst) continue;
         if (c.kind === "mcp-config" && cst.isFile()) {
@@ -253,19 +317,6 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
   }
 
   return out;
-}
-
-function inferAgentFromPath(filePath: string): string {
-  const lower = filePath.replace(/\\/g, "/").toLowerCase();
-  if (lower.includes("claude_desktop_config.json")) return "Claude Desktop";
-  if (lower.includes("/.claude") || lower.endsWith("/.mcp.json")) return "Claude Code";
-  if (lower.includes("/.cursor/")) return "Cursor";
-  if (lower.includes("/.vscode/") || lower.includes("/code/user/") || lower.includes("/code - insiders/user/"))
-    return "VS Code";
-  if (lower.includes("/.codex/") || lower.endsWith(".toml")) return "Codex";
-  if (lower.includes("windsurf")) return "Windsurf";
-  if (lower.includes("/.gemini/")) return "Gemini CLI";
-  return "MCP Config";
 }
 
 // ---- Target normalization & deduplication ----------------------------------
@@ -334,9 +385,16 @@ function pickSafeServerSpec(raw: unknown): SafeServerSpec | null {
   const spec: SafeServerSpec = {};
   if (typeof obj.command === "string" && obj.command.trim()) {
     spec.command = obj.command.trim();
+  } else if (Array.isArray(obj.command)) {
+    const parts = obj.command.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    if (parts.length > 0) {
+      spec.command = parts[0]!.trim();
+      if (parts.length > 1) spec.args = parts.slice(1);
+    }
   }
   if (Array.isArray(obj.args)) {
-    spec.args = obj.args.filter((x): x is string => typeof x === "string");
+    const extraArgs = obj.args.filter((x): x is string => typeof x === "string");
+    spec.args = spec.args ? [...spec.args, ...extraArgs] : extraArgs;
   }
   for (const key of ["url", "serverUrl", "httpUrl", "http_url", "server_url"]) {
     const v = obj[key];
@@ -422,6 +480,21 @@ function collectServerMap(map: unknown, source: DiscoveredSource, out: Extracted
   }
 }
 
+function looksLikeServerEntry(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.command !== undefined ||
+    obj.url !== undefined ||
+    obj.serverUrl !== undefined ||
+    obj.httpUrl !== undefined ||
+    obj.http_url !== undefined ||
+    obj.server_url !== undefined ||
+    obj.type === "local" ||
+    obj.type === "remote"
+  );
+}
+
 function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedItem[] {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new ScanPathError("expected an object at the top level");
@@ -430,11 +503,21 @@ function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedIte
   const items: ExtractedItem[] = [];
 
   if (root.mcpServers) collectServerMap(root.mcpServers, source, items);
+  if (root["amp.mcpServers"]) collectServerMap(root["amp.mcpServers"], source, items); // Amp
   if (root.mcp_servers) collectServerMap(root.mcp_servers, source, items); // Codex
   if (root.servers) collectServerMap(root.servers, source, items);
   if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
-    const nested = (root.mcp as Record<string, unknown>).servers;
-    if (nested) collectServerMap(nested, source, items);
+    const mcpObj = root.mcp as Record<string, unknown>;
+    if (mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)) {
+      collectServerMap(mcpObj.servers, source, items);
+    } else {
+      // OpenCode stores servers directly under `mcp.<serverName>`.
+      const directServers: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(mcpObj)) {
+        if (looksLikeServerEntry(v)) directServers[k] = v;
+      }
+      if (Object.keys(directServers).length > 0) collectServerMap(directServers, source, items);
+    }
   }
   // Claude Code ~/.claude.json stores per-project MCP servers under `projects["/path"].mcpServers`.
   if (root.projects && typeof root.projects === "object" && !Array.isArray(root.projects)) {
@@ -696,8 +779,116 @@ function readFailure(err: unknown): string {
   return typeof code === "string" ? code : "unexpected content";
 }
 
+function stringFromField(val: unknown): string | null {
+  if (typeof val === "string" && val.trim()) return val.trim();
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const url = (val as Record<string, unknown>).url;
+    if (typeof url === "string" && url.trim()) return url.trim();
+  }
+  return null;
+}
+
+function pluginBundleRoot(manifestPath: string): string {
+  const parent = dirname(manifestPath);
+  const parentName = basename(parent).toLowerCase();
+  if (parentName === ".claude-plugin" || parentName === ".github") return dirname(parent);
+  return parent;
+}
+
+/**
+ * Parses a `plugin.json` manifest using an allowlist of non-secret provenance fields
+ * and inline MCP server specs. Never reads `env`, `headers`, `httpHeaders`, or tokens.
+ */
+function parsePluginManifest(source: DiscoveredSource): ExtractedItem[] {
+  const content = readFileSync(source.path, "utf8");
+  const parsed = parseJsonConfig(content);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ScanPathError("expected an object at the top level");
+  }
+
+  const root = parsed as Record<string, unknown>;
+  const bundleRoot = pluginBundleRoot(source.path);
+  const rawName = typeof root.name === "string" && root.name.trim() ? root.name.trim() : basename(bundleRoot);
+  const pluginName = sanitizeInlineText(rawName);
+
+  const targets: Target[] = [];
+  const unchecked: Target[] = [];
+
+  for (const key of ["repository", "repo", "source", "github", "homepage", "url", "bugs"]) {
+    const val = stringFromField(root[key]);
+    if (!val) continue;
+    const ref = githubRefFromString(val);
+    if (ref) {
+      targets.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      continue;
+    }
+    if (key === "repository" || key === "repo" || key === "source" || key === "github") {
+      const t = parseTarget(val);
+      if (t?.kind === "github") targets.push(t);
+    }
+  }
+
+  for (const key of ["npm", "package"]) {
+    const val = root[key];
+    if (typeof val === "string" && val.trim()) {
+      const trimmed = val.trim();
+      const t = parseTarget(trimmed.startsWith("npm:") ? trimmed : `npm:${trimmed}`);
+      if (t) targets.push(t);
+    }
+  }
+
+  if (typeof root.install === "string" && root.install.trim()) {
+    const detailed = extractTargetsDetailed(root.install, { skipCommon: true, limit: 10 });
+    targets.push(...detailed.targets);
+    unchecked.push(...detailed.uncheckedTargets);
+  }
+
+  const gitCfg = join(bundleRoot, ".git", "config");
+  if (existsSync(gitCfg)) {
+    try {
+      targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
+    } catch {
+      /* ignore unreadable .git/config */
+    }
+  }
+
+  const inlineServers: ExtractedItem[] = [];
+  if (root.mcpServers && typeof root.mcpServers === "object" && !Array.isArray(root.mcpServers)) {
+    collectServerMap(root.mcpServers, source, inlineServers);
+  }
+  if (root.servers && typeof root.servers === "object" && !Array.isArray(root.servers)) {
+    collectServerMap(root.servers, source, inlineServers);
+  }
+  if (root.mcp && typeof root.mcp === "object" && !Array.isArray(root.mcp)) {
+    const nested = (root.mcp as Record<string, unknown>).servers;
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      collectServerMap(nested, source, inlineServers);
+    }
+  }
+
+  const unique = dedupeTargetList(targets);
+  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const items: ExtractedItem[] = [];
+
+  if (unique.length > 0) {
+    items.push({
+      source,
+      kind: "plugin",
+      name: pluginName,
+      targets: unique,
+      ...(uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}),
+    });
+  } else if (inlineServers.length === 0) {
+    items.push({ source, kind: "plugin", name: pluginName, targets: [], skipReason: "local-only" });
+  }
+
+  items.push(...inlineServers);
+  return items;
+}
+
 function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
   if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
+  if (source.kind === "plugin-manifest") return parsePluginManifest(source);
   const content = readFileSync(source.path, "utf8");
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);

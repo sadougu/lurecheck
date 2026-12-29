@@ -233,6 +233,19 @@ describe("cli", () => {
 
     expect(await main(["scan", "--scope", "bogus"])).toBe(1);
     expect(err).toHaveBeenCalledWith(expect.stringContaining("invalid --scope"));
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("system, plugin, or all"));
+
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    expect(await main(["scan", "--scope", "system", "--json", "--no-ioc"])).toBe(0);
+    expect((JSON.parse(out) as ScanReport).scope).toBe("system");
+
+    out = "";
+    expect(await main(["scan", "--scope", "plugin", "--json", "--no-ioc"])).toBe(0);
+    expect((JSON.parse(out) as ScanReport).scope).toBe("plugin");
 
     expect(await main(["scan", "--unknown-flag"])).toBe(1);
     expect(await main(["check", "--scope", "user", "owner/repo"])).toBe(1);

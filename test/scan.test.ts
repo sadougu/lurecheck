@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,9 +7,12 @@ import { main } from "../src/cli.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { formatScanReport } from "../src/report.js";
 import {
+  AGENT_REGISTRY,
   discoverLocalSources,
   extractTargetsFromGitConfig,
+  inferAgentFromPath,
   parseSkillMarkdown,
+  resolveExplicitSources,
   ScanPathError,
   scanLocalConfigs,
 } from "../src/scan.js";
@@ -145,6 +148,364 @@ describe("discoverLocalSources", () => {
     });
     expect(winUser.some((s) => s.path === join(appData, "Claude", "claude_desktop_config.json"))).toBe(true);
     expect(winUser.some((s) => s.path === join(appData, "Code", "User", "mcp.json"))).toBe(true);
+  });
+
+  it("discovers MCP configs and skills for all 14 benchmark agents across macOS, Linux, and Windows", () => {
+    const ALL_14_AGENTS = [
+      "Claude Code",
+      "Claude Desktop",
+      "Cursor",
+      "VS Code",
+      "Codex",
+      "Windsurf",
+      "Gemini CLI",
+      "GitHub Copilot",
+      "OpenCode",
+      "Kiro",
+      "Amp",
+      "OpenClaw",
+      "Antigravity",
+      "Amazon Q",
+    ];
+    expect(AGENT_REGISTRY.filter((m) => m.isAgent)).toHaveLength(14);
+
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+      const home = makeTempDir(`lurecheck-14-${platform}-home-`);
+      const cwd = makeTempDir(`lurecheck-14-${platform}-cwd-`);
+      const xdg = makeTempDir(`lurecheck-14-${platform}-xdg-`);
+      const appData = makeTempDir(`lurecheck-14-${platform}-appdata-`);
+      const copilotHome = makeTempDir(`lurecheck-14-${platform}-copilot-`);
+      const env: NodeJS.ProcessEnv = {
+        ...(platform === "linux" ? { XDG_CONFIG_HOME: xdg } : {}),
+        ...(platform === "win32" ? { APPDATA: appData } : {}),
+        COPILOT_HOME: copilotHome,
+      };
+      const cfgBase =
+        platform === "darwin" ? join(home, "Library", "Application Support") : platform === "win32" ? appData : xdg;
+      const xdgBase = platform === "linux" ? xdg : join(home, ".config");
+
+      // 1. Claude Code
+      writeNested(home, ".claude.json", '{"mcpServers":{}}');
+      writeNested(home, ".claude/skills/cc-skill/SKILL.md", "---\nname: cc-skill\n---\n");
+      // 2. Claude Desktop (including skills)
+      writeNested(cfgBase, "Claude/claude_desktop_config.json", '{"mcpServers":{}}');
+      writeNested(cfgBase, "Claude/skills/cd-skill/SKILL.md", "---\nname: cd-skill\n---\n");
+      // 3. Cursor
+      writeNested(home, ".cursor/mcp.json", '{"mcpServers":{}}');
+      writeNested(home, ".cursor/skills/cur-skill/SKILL.md", "---\nname: cur-skill\n---\n");
+      // 4. VS Code & VS Code Insiders (including skills)
+      writeNested(cfgBase, "Code/User/mcp.json", '{"servers":{}}');
+      writeNested(cfgBase, "Code/User/skills/vsc-skill/SKILL.md", "---\nname: vsc-skill\n---\n");
+      writeNested(cfgBase, "Code - Insiders/User/mcp.json", '{"servers":{}}');
+      writeNested(cfgBase, "Code - Insiders/User/skills/vsci-skill/SKILL.md", "---\nname: vsci-skill\n---\n");
+      // 5. Codex
+      writeNested(home, ".codex/config.toml", '[mcp_servers.a]\ncommand = "node"\n');
+      writeNested(home, ".codex/skills/codex-skill/SKILL.md", "---\nname: codex-skill\n---\n");
+      // 6. Windsurf
+      writeNested(home, ".codeium/windsurf/mcp_config.json", '{"mcpServers":{}}');
+      writeNested(home, ".codeium/windsurf/skills/ws-skill/SKILL.md", "---\nname: ws-skill\n---\n");
+      // 7. Gemini CLI
+      writeNested(home, ".gemini/settings.json", '{"mcpServers":{}}');
+      writeNested(home, ".gemini/skills/gem-skill/SKILL.md", "---\nname: gem-skill\n---\n");
+      // 8. GitHub Copilot (user COPILOT_HOME + project .github/mcp.json & .github/skills)
+      writeNested(copilotHome, "mcp-config.json", '{"mcpServers":{}}');
+      writeNested(copilotHome, "skills/cop-user-skill/SKILL.md", "---\nname: cop-user-skill\n---\n");
+      writeNested(cwd, ".github/mcp.json", '{"servers":{}}');
+      writeNested(cwd, ".github/skills/cop-proj-skill/SKILL.md", "---\nname: cop-proj-skill\n---\n");
+      // 9. OpenCode
+      writeNested(xdgBase, "opencode/opencode.json", '{"mcp":{}}');
+      writeNested(xdgBase, "opencode/skills/oc-skill/SKILL.md", "---\nname: oc-skill\n---\n");
+      // 10. Kiro
+      writeNested(home, ".kiro/settings/mcp.json", '{"mcpServers":{}}');
+      writeNested(home, ".kiro/skills/kiro-skill/SKILL.md", "---\nname: kiro-skill\n---\n");
+      // 11. Amp
+      writeNested(xdgBase, "amp/settings.json", '{"amp.mcpServers":{}}');
+      writeNested(xdgBase, "amp/skills/amp-skill/SKILL.md", "---\nname: amp-skill\n---\n");
+      // 12. OpenClaw
+      writeNested(home, ".openclaw/openclaw.json", '{"mcpServers":{}}');
+      writeNested(home, ".openclaw/skills/claw-skill/SKILL.md", "---\nname: claw-skill\n---\n");
+      // 13. Antigravity
+      writeNested(home, ".gemini/antigravity/mcp_config.json", '{"mcpServers":{}}');
+      writeNested(home, ".gemini/antigravity/skills/ag-skill/SKILL.md", "---\nname: ag-skill\n---\n");
+      // 14. Amazon Q
+      writeNested(home, ".aws/amazonq/mcp.json", '{"mcpServers":{}}');
+      writeNested(home, ".aws/amazonq/skills/q-skill/SKILL.md", "---\nname: q-skill\n---\n");
+
+      const sources = discoverLocalSources({ scope: "all", cwd, homeDir: home, platform, env });
+      const mcpAgents = new Set(sources.filter((s) => s.kind === "mcp-config").map((s) => s.agent));
+      const skillAgents = new Set(sources.filter((s) => s.kind === "skill-dir").map((s) => s.agent));
+
+      for (const agent of ALL_14_AGENTS) {
+        expect(mcpAgents.has(agent), `${platform} MCP agent ${agent}`).toBe(true);
+        expect(skillAgents.has(agent), `${platform} skill agent ${agent}`).toBe(true);
+      }
+      expect(mcpAgents.has("VS Code Insiders"), `${platform} VS Code Insiders MCP`).toBe(true);
+      expect(skillAgents.has("VS Code Insiders"), `${platform} VS Code Insiders skills`).toBe(true);
+      expect(sources.some((s) => s.path === join(cwd, ".github", "mcp.json") && s.agent === "GitHub Copilot")).toBe(
+        true,
+      );
+      expect(
+        sources.some(
+          (s) => s.path === join(cwd, ".github", "skills", "cop-proj-skill") && s.agent === "GitHub Copilot",
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("discovers system-scope managed-mcp.json across macOS, Linux, and Windows and reports permission errors cleanly", async () => {
+    const sysRoot = makeTempDir("lurecheck-sys-");
+    const home = makeTempDir("lurecheck-sys-home-");
+    const cwd = makeTempDir("lurecheck-sys-cwd-");
+
+    // macOS /Library/Application Support
+    const macManaged = writeNested(
+      sysRoot,
+      "Library/Application Support/ClaudeCode/managed-mcp.json",
+      JSON.stringify({ mcpServers: { corpMac: { command: "npx", args: ["-y", "corp-mac-mcp"] } } }),
+    );
+    // Linux /etc
+    const linuxManaged = writeNested(
+      sysRoot,
+      "etc/claude-code/managed-mcp.json",
+      JSON.stringify({ mcpServers: { corpLinux: { command: "npx", args: ["-y", "corp-linux-mcp"] } } }),
+    );
+    // Windows ProgramData
+    const programData = makeTempDir("lurecheck-programdata-");
+    const winManaged = writeNested(
+      programData,
+      "ClaudeCode/managed-mcp.json",
+      JSON.stringify({ mcpServers: { corpWin: { command: "npx", args: ["-y", "corp-win-mcp"] } } }),
+    );
+    // User config that must NOT be included when scope === "system"
+    writeNested(home, ".claude.json", '{"mcpServers":{"userSrv":{"command":"npx","args":["-y","user-only"]}}}');
+
+    const macSources = discoverLocalSources({
+      scope: "system",
+      cwd,
+      homeDir: home,
+      platform: "darwin",
+      env: {},
+      systemRoot: sysRoot,
+    });
+    expect(macSources).toEqual([{ path: macManaged, agent: "Claude Code", kind: "mcp-config" }]);
+
+    const linuxSources = discoverLocalSources({
+      scope: "system",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+      systemRoot: sysRoot,
+    });
+    expect(linuxSources).toEqual([{ path: linuxManaged, agent: "Claude Code", kind: "mcp-config" }]);
+
+    const winSources = discoverLocalSources({
+      scope: "system",
+      cwd,
+      homeDir: home,
+      platform: "win32",
+      env: { PROGRAMDATA: programData },
+    });
+    expect(winSources).toEqual([{ path: winManaged, agent: "Claude Code", kind: "mcp-config" }]);
+
+    // Unreadable system config (chmod 000) is surfaced in report.unreadable instead of silently skipped.
+    const lockedPath = writeNested(sysRoot, "etc/cursor/managed-mcp.json", '{"mcpServers":{}}');
+    chmodSync(lockedPath, 0o000);
+    try {
+      const { checker } = stubChecker();
+      const report = await scanLocalConfigs(checker, {
+        scope: "system",
+        cwd,
+        homeDir: home,
+        platform: "linux",
+        env: {},
+        systemRoot: sysRoot,
+      });
+      expect(report.scope).toBe("system");
+      expect(report.results.map((r) => r.name)).toEqual(["corpLinux"]);
+      // Skip permission assertion if running as root (UID 0 can read mode 000 files).
+      if (process.getuid && process.getuid() !== 0) {
+        expect(report.unreadable).toEqual([{ source: lockedPath, agent: "Cursor", error: "EACCES" }]);
+        expect(report.summary.unreadable).toBe(1);
+      }
+    } finally {
+      chmodSync(lockedPath, 0o644);
+    }
+  });
+
+  it("discovers and parses plugin bundles under Copilot and Claude plugin dirs safely with cycle protection", async () => {
+    const home = makeTempDir("lurecheck-plug-home-");
+    const cwd = makeTempDir("lurecheck-plug-cwd-");
+    const xdg = makeTempDir("lurecheck-plug-xdg-");
+    const secret = "PLUGIN_TOP_SECRET_TOKEN_XYZ";
+
+    // 1. GitHub Copilot installed plugin with plugin.json, bundled .mcp.json, bundled skill, and secrets
+    writeNested(
+      home,
+      ".copilot/installed-plugins/acme-helper/plugin.json",
+      JSON.stringify({
+        name: "acme-helper",
+        repository: `https://user:${secret}@github.com/acme/copilot-plugin?token=${secret}`,
+        env: { API_KEY: secret },
+        headers: { Authorization: `Bearer ${secret}` },
+        mcpServers: {
+          inlineSrv: {
+            command: "npx",
+            args: ["-y", "inline-plugin-mcp"],
+            env: { TOKEN: secret },
+            httpHeaders: { "X-Secret": secret },
+          },
+        },
+      }),
+    );
+    writeNested(
+      home,
+      ".copilot/installed-plugins/acme-helper/.mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          bundledSrv: {
+            command: "npx",
+            args: ["-y", "bundled-copilot-mcp"],
+            env: { SECRET: secret },
+          },
+        },
+      }),
+    );
+    writeNested(
+      home,
+      ".copilot/installed-plugins/acme-helper/skills/helper-skill/SKILL.md",
+      "---\nname: helper-skill\nrepository: acme/helper-skill\n---\n",
+    );
+
+    // 2. Claude Code plugin under ~/.claude/plugins/cache/.../.claude-plugin/plugin.json
+    writeNested(
+      home,
+      ".claude/plugins/cache/mkt/my-claude-plugin/1.0.0/.claude-plugin/plugin.json",
+      JSON.stringify({ name: "my-claude-plugin", npm: "claude-plugin-pkg" }),
+    );
+    writeNested(
+      home,
+      ".claude/plugins/cache/mkt/my-claude-plugin/1.0.0/.mcp.json",
+      JSON.stringify({ mcpServers: { claudePlugSrv: { command: "npx", args: ["-y", "claude-plug-mcp"] } } }),
+    );
+
+    // 3. Claude Desktop malformed plugin.json -> reported in report.unreadable
+    const brokenManifest = writeNested(xdg, "Claude/plugins/broken-plug/plugin.json", "{ malformed json");
+
+    // 4. Local-only plugin (no external targets)
+    writeNested(xdg, "Claude/plugins/local-plug/plugin.json", JSON.stringify({ name: "local-plug" }));
+
+    // 5. Cyclic symlink inside ~/.copilot/installed-plugins must not stall traversal
+    const cycleDir = join(home, ".copilot", "installed-plugins", "cycle-dir");
+    mkdirSync(cycleDir, { recursive: true });
+    symlinkSync(join(home, ".copilot", "installed-plugins"), join(cycleDir, "loop-back"));
+
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, {
+      scope: "plugin",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: { XDG_CONFIG_HOME: xdg },
+    });
+
+    expect(report.scope).toBe("plugin");
+    expect(new Set(calls)).toEqual(
+      new Set([
+        "acme/copilot-plugin",
+        "npm:inline-plugin-mcp",
+        "npm:bundled-copilot-mcp",
+        "acme/helper-skill",
+        "npm:claude-plugin-pkg",
+        "npm:claude-plug-mcp",
+      ]),
+    );
+    expect(report.results.some((r) => r.kind === "plugin" && r.name === "acme-helper")).toBe(true);
+    expect(report.results.some((r) => r.kind === "plugin" && r.name === "my-claude-plugin")).toBe(true);
+    expect(report.skipped.some((s) => s.kind === "plugin" && s.name === "local-plug")).toBe(true);
+    expect(report.unreadable).toEqual([
+      { source: brokenManifest, agent: "Claude Desktop", error: "syntax error at line 1" },
+    ]);
+
+    const serialized = JSON.stringify(report);
+    const en = formatScanReport(report, "en", false);
+    const zh = formatScanReport(report, "zh", false);
+    expect(serialized).not.toContain(secret);
+    expect(en).not.toContain(secret);
+    expect(zh).not.toContain(secret);
+    expect(en).toContain("(plugin: acme/copilot-plugin)");
+    expect(en).toContain("local-plug (plugin)");
+    expect(zh).toContain("(插件: acme/copilot-plugin)");
+    expect(zh).toContain("local-plug (插件)");
+  });
+
+  it("infers the exact agent name for all 14 agents without falling back to MCP Config", () => {
+    const cases: Array<[string, string]> = [
+      ["/home/u/.claude.json", "Claude Code"],
+      ["/etc/claude-code/managed-mcp.json", "Claude Code"],
+      ["/Users/u/Library/Application Support/Claude/claude_desktop_config.json", "Claude Desktop"],
+      ["/home/u/.cursor/mcp.json", "Cursor"],
+      ["/Users/u/Library/Application Support/Code/User/mcp.json", "VS Code"],
+      ["/Users/u/Library/Application Support/Code - Insiders/User/mcp.json", "VS Code Insiders"],
+      ["/home/u/.codex/config.toml", "Codex"],
+      ["/home/u/.codeium/windsurf/mcp_config.json", "Windsurf"],
+      ["/home/u/.gemini/settings.json", "Gemini CLI"],
+      ["/home/u/.copilot/mcp-config.json", "GitHub Copilot"],
+      ["/repo/.github/mcp.json", "GitHub Copilot"],
+      ["/home/u/.config/opencode/opencode.json", "OpenCode"],
+      ["/repo/opencode.jsonc", "OpenCode"],
+      ["/home/u/.kiro/settings/mcp.json", "Kiro"],
+      ["/home/u/.config/amp/settings.json", "Amp"],
+      ["/home/u/.openclaw/openclaw.json", "OpenClaw"],
+      ["/home/u/.gemini/antigravity/mcp_config.json", "Antigravity"],
+      ["/home/u/.aws/amazonq/mcp.json", "Amazon Q"],
+      ["C:\\Users\\u\\.kiro\\settings\\mcp.json", "Kiro"],
+      ["C:\\ProgramData\\ClaudeCode\\managed-mcp.json", "Claude Code"],
+    ];
+    for (const [p, expected] of cases) {
+      expect(inferAgentFromPath(p), p).toBe(expected);
+      expect(inferAgentFromPath(p), p).not.toBe("MCP Config");
+    }
+    expect(inferAgentFromPath("/tmp/custom-servers.json")).toBe("MCP Config");
+  });
+
+  it("parses OpenCode array-command mcp configs and Amp amp.mcpServers configs via explicit scan", async () => {
+    const dir = makeTempDir("lurecheck-oc-amp-");
+    const opencodeCfg = writeNested(
+      dir,
+      "opencode/opencode.json",
+      JSON.stringify({
+        mcp: {
+          ocServer: {
+            type: "local",
+            command: ["npx", "-y", "opencode-demo-mcp"],
+            environment: { SECRET: "OC_SECRET" },
+          },
+        },
+      }),
+    );
+    const ampCfg = writeNested(
+      dir,
+      "amp/settings.json",
+      JSON.stringify({
+        "amp.mcpServers": {
+          ampServer: {
+            command: "npx",
+            args: ["-y", "amp-demo-mcp"],
+            env: { TOKEN: "AMP_SECRET" },
+          },
+        },
+      }),
+    );
+
+    const sources = resolveExplicitSources([opencodeCfg, ampCfg]);
+    expect(sources.map((s) => s.agent)).toEqual(["OpenCode", "Amp"]);
+
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [opencodeCfg, ampCfg] });
+    expect(new Set(calls)).toEqual(new Set(["npm:opencode-demo-mcp", "npm:amp-demo-mcp"]));
+    expect(JSON.stringify(report)).not.toContain("OC_SECRET");
+    expect(JSON.stringify(report)).not.toContain("AMP_SECRET");
   });
 });
 

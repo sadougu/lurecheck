@@ -184,20 +184,27 @@ lurecheck scan · project
   • pdf-tools (技能: anthropics/skills) — 未发现诱饵信号 (0/100)
 ```
 
-不写路径时，`scan` 会到这些 agent 的常用位置查找：
+不写路径时，`scan` 会在 `user`、`project`、`system` 和 `plugin` 四个作用域下查找这 14 个 agent 的常用位置：
 
-| Agent | MCP server | Skill |
-|---|:---:|:---:|
-| Claude Code | ✓ | ✓ |
-| Claude Desktop | ✓ | |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| VS Code、VS Code Insiders | ✓ | |
-| Windsurf | ✓ | ✓ |
-| 共用的 `.agents/skills` | | ✓ |
+| Agent | MCP server | Skill | System | Plugin |
+|---|:---:|:---:|:---:|:---:|
+| Amazon Q | ✓ | ✓ | ✓ | |
+| Amp | ✓ | ✓ | ✓ | |
+| Antigravity | ✓ | ✓ | ✓ | |
+| Claude Code | ✓ | ✓ | ✓ | ✓ |
+| Claude Desktop | ✓ | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ | |
+| Cursor | ✓ | ✓ | ✓ | |
+| Gemini CLI | ✓ | ✓ | ✓ | |
+| GitHub Copilot | ✓ | ✓ | ✓ | ✓ |
+| Kiro | ✓ | ✓ | ✓ | |
+| OpenClaw | ✓ | ✓ | ✓ | |
+| OpenCode | ✓ | ✓ | ✓ | |
+| VS Code、VS Code Insiders | ✓ | ✓ | ✓ | |
+| Windsurf | ✓ | ✓ | ✓ | |
+| 共用的 `.agents/skills` | | ✓ | | |
 
-可以用 `--scope user` 或 `--scope project` 缩小范围，也可以直接给文件和文件夹：`lurecheck scan ./skills .mcp.json`。
+可以用 `--scope user`、`--scope project`、`--scope system` 或 `--scope plugin` 缩小范围（默认 `all`），也可以直接给文件和文件夹：`lurecheck scan ./skills .mcp.json`。
 
 `scan` 只读取文件，不会启动任何 MCP server，输出里也不含 `env` 的值、请求头和链接里的凭据。
 
@@ -255,7 +262,7 @@ lurecheck scan · project
 
 ```text
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
-lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck scan [路径...] [--scope user|project|system|plugin|all] [--json] [--lang en|zh] [--no-ioc]
 lurecheck parse "<shell 命令>"                显示一条命令会安装什么
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
