@@ -1,5 +1,11 @@
 # Repository Guidelines
 
+## Supported Node.js Versions
+
+`package.json` declares `"engines": { "node": ">=20" }` and `tsup.config.ts` targets `node20`. CI tests Node.js `20`, `22`, and `24` on every push and pull request.
+
+To preserve compatibility with Node.js 20.0–20.10, avoid `import.meta.dirname` and resolve module-relative paths with `dirname(fileURLToPath(import.meta.url))` instead.
+
 ## Plugin Bundle (`plugin/dist`)
 
 `plugin/dist` is intentionally committed to git because Claude Code marketplace installs execute `${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs` directly without running `npm install`.
@@ -22,6 +28,10 @@ node plugin/dist/cli.mjs --version
 ```
 
 `git status --porcelain plugin/dist` must produce no output and `git diff --exit-code -- plugin/dist` must exit `0`.
+
+## README Translations
+
+`README.md` is the source. Its translations live in `docs/readme/`; update them together with it. Do not put them next to `README.md`: npm packs every `README.*` file in the root, whatever `files` says, and may show one of them on the package page instead of the English one.
 
 ## Formatting and Linting
 
