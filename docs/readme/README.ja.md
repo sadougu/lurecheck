@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md)
 
 </div>
 
@@ -143,7 +143,7 @@ npx lurecheck scan
 
 **フックが確認しないもの：** 通常のプロジェクト依存関係（`npm install <pkg>`、`pip install <pkg>`、`uv add`。これは依存関係スキャナーの役割です）、`prettier` や `pytest` のような広く使われているツール、コンテナイメージ、他サイトのスクリプト（`curl https://example.com/install.sh | sh`）。何もインストールしないコマンドは、ネットワーク通信なしでスキップします。
 
-`npx lurecheck parse "<コマンド>"` で、lurecheck がコマンドから何を読み取るかを確認できます。
+`npx lurecheck parse "<コマンド>"` で、フックが何を検査するかをプレビューできます（`--all` を付けるとプロジェクト依存関係や一般的なツールを含むすべての対象を表示します）。
 
 ### MCP サーバー
 
@@ -254,7 +254,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             コマンドがインストールするものを表示
+lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
 lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
@@ -300,7 +300,7 @@ lurecheck は独自のサーバーを持たず、何も収集しません。次�
 
 GitHub がこれらのリポジトリを順次削除しているため、2 回の評価で使った 200 件は同一ではありません。初回の唯一の誤検知である `jellyfin-media-player` は、自身の nightly ビルドにリンクしていたものです。その後これを考慮してルールを変更したため、厳密に未知のデータでの評価と言えるのは初回だけです。この数値は FakeGit 型の誘導に対するもので、マルウェア全般に対する性能ではありません。
 
-すべての評価の集計は [`eval/summary/`](eval/summary) にあります。
+すべての評価の集計は [`eval/summary/`](../../eval/summary) にあります。
 
 <details>
 <summary>自分で評価を実行する（GitHub トークンが必要、所要時間は約 30 分）</summary>
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # dist/ をバンドルし、plugin/dist/ にコピー
 ```
 
-再ビルドした `plugin/dist/` も変更と一緒にコミットしてください。詳しいチェックリストは [AGENTS.md](AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
+再ビルドした `plugin/dist/` も変更と一緒にコミットしてください。詳しいチェックリストは [AGENTS.md](../../AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
 
 ## ライセンス
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)

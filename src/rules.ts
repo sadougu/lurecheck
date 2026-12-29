@@ -741,9 +741,9 @@ const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? []
 /**
  * Files to read from the claimed repository when its README and paths do not settle whether it publishes the npm
  * package: the root package.json, then the package.json (or, for a scoped package, the README) of the directories named
- * most like it. If its name does occur as a word, the package.json of the directory with that name is enough, or else
- * the first two of these. Only the package name picks them; what the package says about itself (`repository.directory`)
- * is not used.
+ * most like it. If its name does occur as a word, two files are enough: the package.json of the directory with that
+ * name and the root one, or else the first two of these. Only the package name picks them; what the package says about
+ * itself (`repository.directory`) is not used.
  */
 export function npmLinkFiles(data: RepoData): string[] {
   const { npm, meta, readme, tree } = data;
@@ -781,7 +781,9 @@ export function npmLinkFiles(data: RepoData): string[] {
   const files = [...(root ? [root] : []), ...nested.map((f) => f.path)];
   if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
   const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
-  return own ? [own] : files.slice(0, 2);
+  if (!own) return files.slice(0, 2);
+  // That directory can be private while the root is what the repository publishes, as `@x/foo`.
+  return root ? [own, root] : [own];
 }
 
 const NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;

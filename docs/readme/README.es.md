@@ -10,9 +10,9 @@ Comprueba de dónde viene el código *antes* de que tú o tu agente lo clonéis,
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español**
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español**
 
 </div>
 
@@ -143,7 +143,7 @@ Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras 
 
 **El hook no revisa:** las dependencias normales de un proyecto (`npm install <pkg>`, `pip install <pkg>`, `uv add`), que son tarea de un escáner de dependencias; herramientas muy conocidas como `prettier` o `pytest`; imágenes de contenedor; ni scripts de otros sitios (`curl https://example.com/install.sh | sh`). Los comandos que no instalan nada se omiten sin hacer ninguna petición de red.
 
-Ejecuta `npx lurecheck parse "<comando>"` para ver qué detecta lurecheck en un comando.
+Ejecuta `npx lurecheck parse "<comando>"` para previsualizar qué inspeccionaría el hook (añade `--all` para ver todos los objetivos, incluidas dependencias de proyecto y herramientas comunes).
 
 ### Servidor MCP
 
@@ -254,7 +254,7 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             muestra qué instalaría un comando
+lurecheck parse [--hook|--all] "<comando>"    previsualiza objetivos del hook (por defecto --hook; --all para todos)
 lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
 lurecheck update-ioc                          actualiza las listas de maliciosos conocidos
@@ -300,7 +300,7 @@ En estas pruebas la lista de maliciosos conocidos estaba **desactivada**, así q
 
 GitHub sigue eliminando estos repositorios, así que las dos pruebas no usaron los mismos 200 engaños. La única falsa alarma de la primera, `jellyfin-media-player`, enlazaba a sus propias compilaciones nocturnas; después se cambiaron las reglas para tenerlo en cuenta, así que solo la primera prueba es estrictamente independiente del ajuste. Las cifras se refieren a engaños del tipo FakeGit, no al malware en general.
 
-Los resúmenes de todas las pruebas están en [`eval/summary/`](eval/summary).
+Los resúmenes de todas las pruebas están en [`eval/summary/`](../../eval/summary).
 
 <details>
 <summary>Ejecuta tú la evaluación (necesita un token de GitHub y tarda una media hora)</summary>
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # empaqueta dist/ y lo copia en plugin/dist/
 ```
 
-Incluye en el commit el `plugin/dist/` recompilado; [AGENTS.md](AGENTS.md) tiene la lista completa de comprobaciones. Para probar el plugin desde el código, ejecuta `claude --plugin-dir ./plugin`.
+Incluye en el commit el `plugin/dist/` recompilado; [AGENTS.md](../../AGENTS.md) tiene la lista completa de comprobaciones. Para probar el plugin desde el código, ejecuta `claude --plugin-dir ./plugin`.
 
 ## Licencia
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)

@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
+[English](../../README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
 </div>
 
@@ -145,7 +145,7 @@ npx lurecheck scan
 
 **hook 不检查的：** 普通的项目依赖（`npm install <包>`、`pip install <包>`、`uv add`），那是依赖扫描器的工作；`prettier`、`pytest` 这类广泛使用的工具；容器镜像；以及来自其他网站的脚本（`curl https://example.com/install.sh | sh`）。不安装任何东西的命令会直接跳过，不产生网络请求。
 
-运行 `npx lurecheck parse "<命令>"`，可以查看 lurecheck 从一条命令里识别出了什么。
+运行 `npx lurecheck parse "<命令>"`，可以预览 hook 会检查哪些目标（加上 `--all` 可查看包括项目依赖和常见工具在内的全部目标）。
 
 ### MCP server
 
@@ -256,7 +256,7 @@ lurecheck scan · project
 ```text
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell 命令>"                显示一条命令会安装什么
+lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
 lurecheck update-ioc                          刷新已知恶意名单
@@ -302,7 +302,7 @@ lurecheck 没有自己的服务器，也不收集任何数据。它从你的电�
 
 GitHub 一直在清理这些仓库，所以两次用到的 200 个恶意仓库并不相同。首次评测唯一的误报是 `jellyfin-media-player`，它链接的是自己的每日构建；之后规则为此做了调整，所以严格来说只有首次评测完全没有受到调整的影响。这些数字只适用于 FakeGit 这类诱饵，不代表对所有恶意软件的效果。
 
-所有评测的汇总都在 [`eval/summary/`](eval/summary)。
+所有评测的汇总都在 [`eval/summary/`](../../eval/summary)。
 
 <details>
 <summary>自己运行评测（需要 GitHub token，大约半小时）</summary>
@@ -336,8 +336,8 @@ npm run typecheck
 npm run build     # 打包 dist/，并复制到 plugin/dist/
 ```
 
-请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
+请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](../../AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)

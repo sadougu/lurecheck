@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md)
 
 </div>
 
@@ -143,7 +143,7 @@ npx lurecheck scan
 
 **훅이 검사하지 않는 것:** 일반 프로젝트 의존성(`npm install <pkg>`, `pip install <pkg>`, `uv add`. 이는 의존성 스캐너의 역할입니다), `prettier`나 `pytest`처럼 널리 쓰이는 도구, 컨테이너 이미지, 다른 사이트의 스크립트(`curl https://example.com/install.sh | sh`). 아무것도 설치하지 않는 명령은 네트워크 요청 없이 건너뜁니다.
 
-`npx lurecheck parse "<명령>"`을 실행하면 lurecheck가 명령에서 무엇을 찾아내는지 볼 수 있습니다.
+`npx lurecheck parse "<명령>"`을 실행하면 훅이 어떤 대상을 검사할지 미리 볼 수 있습니다(`--all`을 붙이면 프로젝트 의존성과 일반 도구를 포함한 모든 대상을 표시합니다).
 
 ### MCP 서버
 
@@ -254,7 +254,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-lurecheck parse "<shell command>"             명령이 무엇을 설치하는지 표시
+lurecheck parse [--hook|--all] "<command>"    훅 검사 대상 미리보기(기본 --hook, --all로 전체 표시)
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
 lurecheck update-ioc                          알려진 악성 저장소 목록 갱신
@@ -300,7 +300,7 @@ lurecheck는 자체 서버가 없고 아무것도 수집하지 않습니다. 다
 
 GitHub가 이런 저장소를 계속 삭제하고 있어 두 평가에 쓰인 200개는 서로 같지 않습니다. 첫 평가의 유일한 오탐인 `jellyfin-media-player`는 자체 nightly 빌드로 연결된 경우였습니다. 이후 이를 반영해 규칙을 바꿨으므로, 엄밀한 의미의 표본 외 평가는 첫 평가뿐입니다. 이 수치는 FakeGit 유형의 유인에 대한 것이며 악성코드 전반에 대한 성능이 아닙니다.
 
-모든 평가의 요약은 [`eval/summary/`](eval/summary)에 있습니다.
+모든 평가의 요약은 [`eval/summary/`](../../eval/summary)에 있습니다.
 
 <details>
 <summary>직접 평가 실행하기(GitHub 토큰 필요, 약 30분 소요)</summary>
@@ -334,8 +334,8 @@ npm run typecheck
 npm run build     # dist/를 번들링해 plugin/dist/로 복사
 ```
 
-다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
+다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](../../AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
 
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)
