@@ -4,17 +4,22 @@ import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
+  cliMissingParseCommandError,
   cliMissingTargetError,
+  cliUnknownCommandError,
   cliUnknownOptionsError,
+  formatUpdateIocSummary,
   parseLang,
 } from "./i18n.js";
-import { extractTargets } from "./parse-command.js";
+import { extractTargets, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanReport, ScanScope } from "./types.js";
-import { mapLimited } from "./util.js";
+
+import { isTopLevelTargetShortcut } from "./target.js";
+import type { CheckResult, Lang, ScanReport, ScanScope } from "./types.js";
+import { levenshtein, mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
 
@@ -33,6 +38,20 @@ interface Flags {
 
 /** Looks like a BCP-47-ish language code (e.g. "en", "zh", "fr", "zh-CN"), not a repo/URL/flag. */
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
+
+function applyLangValue(f: Flags, raw: string | null): void {
+  if (raw === null || !raw.trim()) {
+    f.langError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseLang(raw);
+  if (parsed) {
+    f.lang = parsed;
+    f.langError = null;
+  } else {
+    f.langError = { kind: "unsupported", value: raw };
+  }
+}
 
 function parseFlags(args: string[]): Flags {
   const f: Flags = {
@@ -61,30 +80,13 @@ function parseFlags(args: string[]): Flags {
     } else if (a === "--lang") {
       const next = args[i + 1];
       if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
-        f.langError = { kind: "missing" };
+        applyLangValue(f, null);
       } else {
         i++;
-        const parsed = parseLang(next);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: next };
-        }
+        applyLangValue(f, next);
       }
     } else if (a.startsWith("--lang=")) {
-      const raw = a.slice(7);
-      if (!raw.trim()) {
-        f.langError = { kind: "missing" };
-      } else {
-        const parsed = parseLang(raw);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: raw };
-        }
-      }
+      applyLangValue(f, a.slice(7));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -98,27 +100,41 @@ function parseFlags(args: string[]): Flags {
   return f;
 }
 
-async function cmdCheck(flags: Flags): Promise<number> {
+type CommandGuardResult = { ok: true; lang: Lang } | { ok: false; exitCode: number };
+
+function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScope: boolean): CommandGuardResult {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
-    return 0;
+    return { ok: false, exitCode: 0 };
   }
   if (flags.langError) {
-    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return { ok: false, exitCode: 1 };
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError("check", unknown, lang));
-    return 1;
+    console.error(cliUnknownOptionsError(command, unknown, lang));
+    return { ok: false, exitCode: 1 };
   }
+  return { ok: true, lang };
+}
+
+async function cmdCheck(flags: Flags): Promise<number> {
+  const guard = validateCommandFlags("check", flags, false);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   if (flags.positional.length === 0) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  let results: CheckResult[];
+  try {
+    results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  } finally {
+    checker.dispose();
+  }
 
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}\n`);
@@ -133,19 +149,9 @@ async function cmdCheck(flags: Flags): Promise<number> {
 const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
 
 async function cmdScan(flags: Flags): Promise<number> {
-  const lang = flags.lang ?? detectLang(null);
-  if (flags.help) {
-    console.log(cliHelpText(VERSION, lang));
-    return 0;
-  }
-  if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
-  }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
-    return 1;
-  }
+  const guard = validateCommandFlags("scan", flags, true);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   let scope: ScanScope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
@@ -164,10 +170,12 @@ async function cmdScan(flags: Flags): Promise<number> {
     });
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck scan: ${err.localized[lang]}`);
       return 1;
     }
     throw err;
+  } finally {
+    checker.dispose();
   }
 
   if (flags.json || !process.stdout.isTTY) {
@@ -181,20 +189,69 @@ async function cmdScan(flags: Flags): Promise<number> {
 }
 
 function cmdParse(args: string[]): number {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
-    return 0;
+  let mode: "hook" | "all" = "hook";
+  let sawDoubleDash = false;
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i]!;
+    if (a === "--") {
+      sawDoubleDash = true;
+      i++;
+      break;
+    }
+    if (a === "--all") {
+      mode = "all";
+      i++;
+    } else if (a === "--hook") {
+      mode = "hook";
+      i++;
+    } else if (i === 0 && args.length === 1 && (a === "--help" || a === "-h")) {
+      console.log(cliHelpText(VERSION, detectLang(null)));
+      return 0;
+    } else {
+      break;
+    }
   }
-  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
-  const targets = extractTargets(cmdArgs.join(" "));
+  let cmdArgs = args.slice(i);
+  // Also allow trailing `--all` / `--hook` after a single quoted command string (e.g. `lurecheck parse "npm i x" --all`).
+  if (
+    !sawDoubleDash &&
+    cmdArgs.length >= 2 &&
+    /\s/.test(cmdArgs[0]!) &&
+    cmdArgs.slice(1).every((a) => a === "--all" || a === "--hook")
+  ) {
+    for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
+    cmdArgs = [cmdArgs[0]!];
+  }
+  if (cmdArgs.length === 0 || cmdArgs.every((a) => !a.trim())) {
+    console.error(cliMissingParseCommandError(detectLang(null)));
+    return 1;
+  }
+  const targets =
+    mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}\n`);
   return 0;
 }
 
-async function cmdUpdateIoc(args: string[]): Promise<number> {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
+async function cmdUpdateIoc(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(cliHelpText(VERSION, lang));
     return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...(flags.json ? ["--json"] : []),
+    ...(flags.noIoc ? ["--no-ioc"] : []),
+    ...(flags.scope !== null ? ["--scope"] : []),
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("update-ioc", unknown, lang));
+    return 1;
   }
   // ttl 0 forces revalidation against the source.
   const http = new Http({ cacheDir: defaultCacheDir() });
@@ -212,10 +269,29 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
     }
   }
   const store = await IocStore.load(http);
-  const sources = [...store.loaded, ...store.stale.map((id) => `${id} (stale)`)];
-  console.log(`IOC entries: ${store.size.toLocaleString("en")} from ${sources.join(", ") || "none"}`);
+  console.log(formatUpdateIocSummary(store.size, store.loaded, store.stale, lang));
   for (const src of IOC_SOURCES) console.log(`  · ${src.attribution}`);
   return failed ? 1 : 0;
+}
+
+const KNOWN_COMMANDS = ["check", "scan", "parse", "hook", "mcp", "update-ioc", "help", "--version", "--help"] as const;
+
+function suggestCommand(raw: string): string | null {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 3) {
+    const prefixMatch = KNOWN_COMMANDS.find((c) => c.startsWith(`${lower}-`));
+    if (prefixMatch) return prefixMatch;
+  }
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const candidate of KNOWN_COMMANDS) {
+    const d = levenshtein(lower, candidate);
+    if (d < bestDist) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -237,7 +313,7 @@ export async function main(argv: string[]): Promise<number> {
       return -1; // keep running
     }
     case "update-ioc":
-      return cmdUpdateIoc(rest);
+      return cmdUpdateIoc(parseFlags(rest));
     case "--version":
     case "-v":
       console.log(VERSION);
@@ -250,9 +326,15 @@ export async function main(argv: string[]): Promise<number> {
       console.log(cliHelpText(VERSION, helpFlags.lang ?? detectLang(null)));
       return 0;
     }
-    default:
-      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`.
-      return cmdCheck(parseFlags(argv));
+    default: {
+      // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`, gated on explicit target syntax.
+      // Options may come first: `lurecheck --json owner/repo`.
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === undefined || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
+      return 1;
+    }
   }
 }
 
