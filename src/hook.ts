@@ -3,7 +3,7 @@ import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
-import { githubWebUrlRef, parseTarget, refKey } from "./target.js";
+import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
@@ -47,6 +47,7 @@ export interface HookTargetsResult {
   targets: Target[];
   mode: "gate" | "context";
   truncated: boolean;
+  depthExceeded: boolean;
   totalCount: number;
   uncheckedTargets: Target[];
 }
@@ -58,11 +59,25 @@ export function hookTargets(input: HookInput): HookTargetsResult {
     // Only repository pages, not raw files or API calls.
     const ref = githubWebUrlRef(url);
     const targets: Target[] = ref ? [{ kind: "github", ref, raw: url }] : [];
-    return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
+    return {
+      targets,
+      mode: "context",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: targets.length,
+      uncheckedTargets: [],
+    };
   }
   const cmd = rawCommandOf(input);
   if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) {
-    return { targets: [], mode: "gate", truncated: false, totalCount: 0, uncheckedTargets: [] };
+    return {
+      targets: [],
+      mode: "gate",
+      truncated: false,
+      depthExceeded: false,
+      totalCount: 0,
+      uncheckedTargets: [],
+    };
   }
   const extracted = Array.isArray(cmd)
     ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS)
@@ -74,10 +89,6 @@ function inspectTarget(r: CheckResult): string {
   if (r.npmPackage) return `npm:${sanitizeInlineText(r.npmPackage)}`;
   if (r.pypiPackage) return `pypi:${sanitizeInlineText(r.pypiPackage)}`;
   return sanitizeInlineText(r.repo ?? r.target);
-}
-
-function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
 }
 
 function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
@@ -93,7 +104,7 @@ function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
 
 function truncationLine(checkedCount: number, uncheckedTargets: Target[], lang: Lang): string {
   const total = checkedCount + uncheckedTargets.length;
-  const shown = uncheckedTargets.slice(0, 5).map(formatTargetId);
+  const shown = uncheckedTargets.slice(0, 5).map(formatTargetLabel);
   const extra = uncheckedTargets.length - shown.length;
   const list =
     extra > 0
@@ -106,15 +117,29 @@ function truncationLine(checkedCount: number, uncheckedTargets: Target[], lang: 
     : `Command contains ${total} unique targets; only the first ${checkedCount} were checked. Unchecked targets (${uncheckedTargets.length}): ${list}.`;
 }
 
+function depthExceededLine(lang: Lang): string {
+  return lang === "zh"
+    ? "命令的 shell 嵌套层数超出了检查深度限制，部分嵌套子命令未能检查。"
+    : "Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
+}
+
 function truncationReasonText(
   checkedCount: number,
   uncheckedTargets: Target[],
   lang: Lang,
-  opts: { plugin?: boolean } = {},
+  opts: { plugin?: boolean; depthExceeded?: boolean } = {},
 ): string {
-  const line = truncationLine(checkedCount, uncheckedTargets, lang);
-  const tail = inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetId), lang, opts.plugin);
-  return `[lurecheck]\n${line}\n${tail}`;
+  const lines: string[] = [];
+  if (uncheckedTargets.length > 0) {
+    lines.push(truncationLine(checkedCount, uncheckedTargets, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
+  }
+  if (uncheckedTargets.length > 0) {
+    lines.push(inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin));
+  }
+  return `[lurecheck]\n${lines.join("\n")}`;
 }
 
 function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -124,7 +149,7 @@ function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 function reasonText(
   results: CheckResult[],
   lang: Lang,
-  opts: { plugin?: boolean; uncheckedTargets?: Target[]; checkedCount?: number } = {},
+  opts: { plugin?: boolean; uncheckedTargets?: Target[]; checkedCount?: number; depthExceeded?: boolean } = {},
 ): string {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
@@ -137,6 +162,9 @@ function reasonText(
   const unchecked = opts.uncheckedTargets ?? [];
   if (unchecked.length > 0) {
     lines.push(truncationLine(opts.checkedCount ?? results.length, unchecked, lang));
+  }
+  if (opts.depthExceeded) {
+    lines.push(depthExceededLine(lang));
   }
   const targets = bad.map(inspectTarget);
   const tail = inspectTail(targets, lang, opts.plugin);
@@ -194,6 +222,39 @@ function overrideHint(allowTargets: string, lang: Lang): string {
   return lang === "zh"
     ? `[lurecheck] 已拦截高风险目标。如需仅放行此目标，请设置 LURECHECK_ALLOW=${allowTargets}；如需改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。`
     : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
+}
+
+function serializeGateDecision(opts: {
+  agent: Agent;
+  action: "deny" | "ask";
+  reason: string;
+  userHint?: string | null;
+  codexDeny: boolean;
+}): string | null {
+  const { agent, action, reason, userHint, codexDeny } = opts;
+  if (agent === "cursor") {
+    // Cursor reads the snake_case names only; anything else is dropped without a warning.
+    const userMessage = userHint ? `${reason}\n${userHint}` : reason;
+    return JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason });
+  }
+  if (agent === "codex") {
+    // Codex hooks only support deny; a review result is left to Codex's own approval flow
+    // unless targets were truncated and remain unchecked.
+    return codexDeny
+      ? JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: reason,
+          },
+        })
+      : null;
+  }
+  // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
+  return JSON.stringify({
+    ...(userHint ? { systemMessage: userHint } : {}),
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: action, permissionDecisionReason: reason },
+  });
 }
 
 /** Shared bilingual fail-open notice for `incomplete` verdicts with cause-specific remediation. */
@@ -260,12 +321,14 @@ export interface DecideHookOptions {
   plugin?: boolean;
   allow?: ReadonlySet<string>;
   uncheckedTargets?: Target[];
+  depthExceeded?: boolean;
 }
 
 /** Pure decision logic returning both stdout and optional stderr warning (e.g. Codex incomplete notices). */
 export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOptions): HookOutput {
   const unchecked = opts.uncheckedTargets ?? [];
-  const isTruncated = unchecked.length > 0;
+  const depthExceeded = opts.depthExceeded ?? false;
+  const isTruncated = unchecked.length > 0 || depthExceeded;
   const allow = opts.allow;
   const effective =
     opts.mode === "gate" && allow && allow.size > 0
@@ -280,7 +343,12 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       ? effective.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w))
       : null;
   const v = worst?.verdict;
-  const reasonOpts = { plugin: opts.plugin, uncheckedTargets: unchecked, checkedCount: results.length };
+  const reasonOpts = {
+    plugin: opts.plugin,
+    uncheckedTargets: unchecked,
+    checkedCount: results.length,
+    depthExceeded,
+  };
   const lang = opts.lang;
   const isKnownMalicious = v === "known-malicious";
   const isHeuristicHigh = v === "high";
@@ -291,7 +359,7 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     const ctx =
       isKnownMalicious || isHeuristicHigh || isReview
         ? reasonText(effective, lang, reasonOpts)
-        : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
+        : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     return {
       stdout:
         opts.agent === "claude"
@@ -308,72 +376,26 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
-    if (opts.agent === "cursor") {
-      // Cursor reads the snake_case names only; anything else is dropped without a warning.
-      const userMessage = userHint ? `${reason}\n${userHint}` : reason;
-      return {
-        stdout: JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      // Codex hooks only support deny; a review result is left to Codex's own approval flow
-      // unless targets were truncated and remain unchecked.
-      return {
-        stdout:
-          isKnownMalicious || isHeuristicHigh || isTruncated
-            ? JSON.stringify({
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason: reason,
-                },
-              })
-            : null,
-        stderr: null,
-      };
-    }
-    // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
     return {
-      stdout: JSON.stringify({
-        ...(userHint ? { systemMessage: userHint } : {}),
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: action,
-          permissionDecisionReason: reason,
-        },
+      stdout: serializeGateDecision({
+        agent: opts.agent,
+        action,
+        reason,
+        userHint,
+        codexDeny: isKnownMalicious || isHeuristicHigh || isTruncated,
       }),
       stderr: null,
     };
   }
 
   if (isTruncated) {
-    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
-    if (opts.agent === "cursor") {
-      return {
-        stdout: JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      return {
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: reason,
-          },
-        }),
-        stderr: null,
-      };
-    }
+    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
     return {
-      stdout: JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: reason,
-        },
+      stdout: serializeGateDecision({
+        agent: opts.agent,
+        action: "ask",
+        reason,
+        codexDeny: true,
       }),
       stderr: null,
     };
@@ -444,9 +466,20 @@ export async function runHookOnInput(
   const agent: Agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
-  const { targets, mode, uncheckedTargets } = hookTargets(input);
-  if (targets.length === 0 && uncheckedTargets.length === 0) {
+  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
+  if (targets.length === 0 && uncheckedTargets.length === 0 && !depthExceeded) {
     const { stdout, stderr } = decideHookWithStderr([], { agent, mode, lang, plugin });
+    return { stdout, ...(stderr ? { stderr } : {}), results: [] };
+  }
+  if (targets.length === 0) {
+    const { stdout, stderr } = decideHookWithStderr([], {
+      agent,
+      mode,
+      lang,
+      plugin,
+      uncheckedTargets,
+      depthExceeded,
+    });
     return { stdout, ...(stderr ? { stderr } : {}), results: [] };
   }
 
@@ -487,7 +520,14 @@ export async function runHookOnInput(
       apiCalls: 0,
       checkedAt: new Date().toISOString(),
     }));
-    const { stdout, stderr } = decideHookWithStderr(timedOut, { agent, mode, lang, plugin, uncheckedTargets });
+    const { stdout, stderr } = decideHookWithStderr(timedOut, {
+      agent,
+      mode,
+      lang,
+      plugin,
+      uncheckedTargets,
+      depthExceeded,
+    });
     return { stdout, ...(stderr ? { stderr } : {}), results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
@@ -500,6 +540,7 @@ export async function runHookOnInput(
     plugin,
     allow,
     uncheckedTargets,
+    depthExceeded,
   });
   return { stdout, ...(stderr ? { stderr } : {}), results };
 }
