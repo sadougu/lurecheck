@@ -161,7 +161,7 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
   return allow;
 }
 
-function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
+export function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
   if (allow.size === 0) return false;
   if (r.npmPackage) {
     // Go by the package that was checked, not by the command's text: `good@npm:evil` installs `evil`.
@@ -430,7 +430,7 @@ async function readStdin(timeoutMs = 3000): Promise<string> {
   });
 }
 
-function parsePositiveMs(raw: string | undefined, fallback: number): number {
+export function parsePositiveMs(raw: string | undefined, fallback: number): number {
   if (!raw?.trim()) return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;

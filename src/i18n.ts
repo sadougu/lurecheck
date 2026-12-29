@@ -181,6 +181,10 @@ export function cliHelpText(version: string, lang: Lang): string {
 用法
   lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <命令...>
+      在执行安装命令前检查目标来源（高风险拦截，需核实交互确认）
+  lurecheck shell <setup|teardown|verify> [--shell bash|zsh|fish|pwsh] [--dry-run] [--offline]
+      安装、卸载或验证终端 Shell 透明包装器
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
@@ -197,6 +201,10 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <command...>
+      check target provenance before executing a command (blocks high risk, prompts on review)
+  lurecheck shell <setup|teardown|verify> [--shell bash|zsh|fish|pwsh] [--dry-run] [--offline]
+      install, remove, or verify interactive shell wrappers
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -207,6 +215,82 @@ Usage
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
+}
+
+export function runHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <命令...>
+
+说明
+  在执行命令前提取并检查其中的 GitHub、npm 或 PyPI 安装目标。
+  若命令不包含安装目标，则立即执行并透传退出码与终止信号。
+  命中已知恶意或高风险时默认拦截；需要核实时在交互终端提示确认；超时或数据不全时 fail-open 并输出警告。
+
+选项
+  --no-ioc         跳过公开恶意仓库列表匹配
+  --lang en|zh     指定输出语言
+  -h, --help       显示此帮助信息
+
+环境变量
+  GITHUB_TOKEN / GH_TOKEN     提高 GitHub API 额度（60 → 5,000 次/小时）
+  LURECHECK_HOOK_TIMEOUT_MS   检查超时毫秒数（默认 15000）
+  LURECHECK_HIGH_ACTION       高风险处理方式：deny（默认）或 ask
+  LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式风险生效）`;
+  }
+  return `Usage
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <command...>
+
+Description
+  Extracts and checks GitHub, npm, or PyPI install targets before executing the command.
+  Commands with no install targets execute immediately with inherited stdio and forwarded exit codes.
+  Blocks known-malicious and high risk by default, prompts on TTY for review, and fails open with a warning on timeout or incomplete data.
+
+Options
+  --no-ioc         Skip matching against public known-malicious lists
+  --lang en|zh     Set output language
+  -h, --help       Show this help message
+
+Environment
+  GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 → 5,000 requests/hour)
+  LURECHECK_HOOK_TIMEOUT_MS   Check timeout in milliseconds (default: 15000)
+  LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
+  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high/review targets`;
+}
+
+export function shellHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck shell setup [--shell bash|zsh|fish|pwsh] [--dry-run] [--lang en|zh]
+  lurecheck shell teardown [--shell bash|zsh|fish|pwsh] [--lang en|zh]
+  lurecheck shell verify [--shell bash|zsh|fish|pwsh] [--offline] [--lang en|zh]
+
+说明
+  管理 Bash、Zsh、Fish 和 PowerShell 启动文件中的 lurecheck 包装函数。
+  setup 会写入幂等的标记区块；teardown 仅移除该标记区块并保留其余配置；verify 验证当前终端是否已生效。
+
+选项
+  --shell <name>   指定 Shell：bash、zsh、fish 或 pwsh（默认自动检测）
+  --dry-run        仅打印将要写入的包装代码，不修改磁盘（用于 setup）
+  --offline        使用本地合成检查验证拦截流程，不发起网络请求（用于 verify）
+  --lang en|zh     指定输出语言
+  -h, --help       显示此帮助信息`;
+  }
+  return `Usage
+  lurecheck shell setup [--shell bash|zsh|fish|pwsh] [--dry-run] [--lang en|zh]
+  lurecheck shell teardown [--shell bash|zsh|fish|pwsh] [--lang en|zh]
+  lurecheck shell verify [--shell bash|zsh|fish|pwsh] [--offline] [--lang en|zh]
+
+Description
+  Manages lurecheck shell wrapper functions for Bash, Zsh, Fish, and PowerShell startup files.
+  setup writes an idempotent marker-delimited block; teardown removes only that block; verify checks active interception.
+
+Options
+  --shell <name>   Target shell: bash, zsh, fish, or pwsh (auto-detected by default)
+  --dry-run        Print generated wrapper definitions without modifying disk (setup)
+  --offline        Run a synthetic offline verification check without network access (verify)
+  --lang en|zh     Set output language
+  -h, --help       Show this help message`;
 }
 
 export function hookHelpText(lang: Lang): string {

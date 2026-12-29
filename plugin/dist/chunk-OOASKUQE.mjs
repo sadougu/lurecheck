@@ -695,6 +695,10 @@ function cliHelpText(version, lang) {
 \u7528\u6CD5
   lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc]
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <\u547D\u4EE4...>
+      \u5728\u6267\u884C\u5B89\u88C5\u547D\u4EE4\u524D\u68C0\u67E5\u76EE\u6807\u6765\u6E90\uFF08\u9AD8\u98CE\u9669\u62E6\u622A\uFF0C\u9700\u6838\u5B9E\u4EA4\u4E92\u786E\u8BA4\uFF09
+  lurecheck shell <setup|teardown|verify> [--shell bash|zsh|fish|pwsh] [--dry-run] [--offline]
+      \u5B89\u88C5\u3001\u5378\u8F7D\u6216\u9A8C\u8BC1\u7EC8\u7AEF Shell \u900F\u660E\u5305\u88C5\u5668
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
@@ -711,6 +715,10 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <command...>
+      check target provenance before executing a command (blocks high risk, prompts on review)
+  lurecheck shell <setup|teardown|verify> [--shell bash|zsh|fish|pwsh] [--dry-run] [--offline]
+      install, remove, or verify interactive shell wrappers
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
@@ -721,6 +729,80 @@ Usage
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function runHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <\u547D\u4EE4...>
+
+\u8BF4\u660E
+  \u5728\u6267\u884C\u547D\u4EE4\u524D\u63D0\u53D6\u5E76\u68C0\u67E5\u5176\u4E2D\u7684 GitHub\u3001npm \u6216 PyPI \u5B89\u88C5\u76EE\u6807\u3002
+  \u82E5\u547D\u4EE4\u4E0D\u5305\u542B\u5B89\u88C5\u76EE\u6807\uFF0C\u5219\u7ACB\u5373\u6267\u884C\u5E76\u900F\u4F20\u9000\u51FA\u7801\u4E0E\u7EC8\u6B62\u4FE1\u53F7\u3002
+  \u547D\u4E2D\u5DF2\u77E5\u6076\u610F\u6216\u9AD8\u98CE\u9669\u65F6\u9ED8\u8BA4\u62E6\u622A\uFF1B\u9700\u8981\u6838\u5B9E\u65F6\u5728\u4EA4\u4E92\u7EC8\u7AEF\u63D0\u793A\u786E\u8BA4\uFF1B\u8D85\u65F6\u6216\u6570\u636E\u4E0D\u5168\u65F6 fail-open \u5E76\u8F93\u51FA\u8B66\u544A\u3002
+
+\u9009\u9879
+  --no-ioc         \u8DF3\u8FC7\u516C\u5F00\u6076\u610F\u4ED3\u5E93\u5217\u8868\u5339\u914D
+  --lang en|zh     \u6307\u5B9A\u8F93\u51FA\u8BED\u8A00
+  -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
+
+\u73AF\u5883\u53D8\u91CF
+  GITHUB_TOKEN / GH_TOKEN     \u63D0\u9AD8 GitHub API \u989D\u5EA6\uFF0860 \u2192 5,000 \u6B21/\u5C0F\u65F6\uFF09
+  LURECHECK_HOOK_TIMEOUT_MS   \u68C0\u67E5\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 15000\uFF09
+  LURECHECK_HIGH_ACTION       \u9AD8\u98CE\u9669\u5904\u7406\u65B9\u5F0F\uFF1Adeny\uFF08\u9ED8\u8BA4\uFF09\u6216 ask
+  LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u98CE\u9669\u751F\u6548\uFF09`;
+  }
+  return `Usage
+  lurecheck run [--no-ioc] [--lang en|zh] [--] <command...>
+
+Description
+  Extracts and checks GitHub, npm, or PyPI install targets before executing the command.
+  Commands with no install targets execute immediately with inherited stdio and forwarded exit codes.
+  Blocks known-malicious and high risk by default, prompts on TTY for review, and fails open with a warning on timeout or incomplete data.
+
+Options
+  --no-ioc         Skip matching against public known-malicious lists
+  --lang en|zh     Set output language
+  -h, --help       Show this help message
+
+Environment
+  GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 \u2192 5,000 requests/hour)
+  LURECHECK_HOOK_TIMEOUT_MS   Check timeout in milliseconds (default: 15000)
+  LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
+  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high/review targets`;
+}
+function shellHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck shell setup [--shell bash|zsh|fish|pwsh] [--dry-run] [--lang en|zh]
+  lurecheck shell teardown [--shell bash|zsh|fish|pwsh] [--lang en|zh]
+  lurecheck shell verify [--shell bash|zsh|fish|pwsh] [--offline] [--lang en|zh]
+
+\u8BF4\u660E
+  \u7BA1\u7406 Bash\u3001Zsh\u3001Fish \u548C PowerShell \u542F\u52A8\u6587\u4EF6\u4E2D\u7684 lurecheck \u5305\u88C5\u51FD\u6570\u3002
+  setup \u4F1A\u5199\u5165\u5E42\u7B49\u7684\u6807\u8BB0\u533A\u5757\uFF1Bteardown \u4EC5\u79FB\u9664\u8BE5\u6807\u8BB0\u533A\u5757\u5E76\u4FDD\u7559\u5176\u4F59\u914D\u7F6E\uFF1Bverify \u9A8C\u8BC1\u5F53\u524D\u7EC8\u7AEF\u662F\u5426\u5DF2\u751F\u6548\u3002
+
+\u9009\u9879
+  --shell <name>   \u6307\u5B9A Shell\uFF1Abash\u3001zsh\u3001fish \u6216 pwsh\uFF08\u9ED8\u8BA4\u81EA\u52A8\u68C0\u6D4B\uFF09
+  --dry-run        \u4EC5\u6253\u5370\u5C06\u8981\u5199\u5165\u7684\u5305\u88C5\u4EE3\u7801\uFF0C\u4E0D\u4FEE\u6539\u78C1\u76D8\uFF08\u7528\u4E8E setup\uFF09
+  --offline        \u4F7F\u7528\u672C\u5730\u5408\u6210\u68C0\u67E5\u9A8C\u8BC1\u62E6\u622A\u6D41\u7A0B\uFF0C\u4E0D\u53D1\u8D77\u7F51\u7EDC\u8BF7\u6C42\uFF08\u7528\u4E8E verify\uFF09
+  --lang en|zh     \u6307\u5B9A\u8F93\u51FA\u8BED\u8A00
+  -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F`;
+  }
+  return `Usage
+  lurecheck shell setup [--shell bash|zsh|fish|pwsh] [--dry-run] [--lang en|zh]
+  lurecheck shell teardown [--shell bash|zsh|fish|pwsh] [--lang en|zh]
+  lurecheck shell verify [--shell bash|zsh|fish|pwsh] [--offline] [--lang en|zh]
+
+Description
+  Manages lurecheck shell wrapper functions for Bash, Zsh, Fish, and PowerShell startup files.
+  setup writes an idempotent marker-delimited block; teardown removes only that block; verify checks active interception.
+
+Options
+  --shell <name>   Target shell: bash, zsh, fish, or pwsh (auto-detected by default)
+  --dry-run        Print generated wrapper definitions without modifying disk (setup)
+  --offline        Run a synthetic offline verification check without network access (verify)
+  --lang en|zh     Set output language
+  -h, --help       Show this help message`;
 }
 function hookHelpText(lang) {
   if (lang === "zh") {
@@ -4634,6 +4716,8 @@ export {
   formatCollectorName,
   localizeCheckError,
   cliHelpText,
+  runHelpText,
+  shellHelpText,
   hookHelpText,
   cliInvalidAgentError,
   cliUnknownOptionsError,

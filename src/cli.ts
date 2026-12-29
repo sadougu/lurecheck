@@ -223,6 +223,14 @@ export async function main(argv: string[]): Promise<number> {
   switch (cmd) {
     case "check":
       return cmdCheck(parseFlags(rest));
+    case "run": {
+      const { runCommand } = await import("./run.js");
+      return runCommand(rest);
+    }
+    case "shell": {
+      const { runShell } = await import("./shell.js");
+      return runShell(rest);
+    }
     case "scan":
       return cmdScan(parseFlags(rest));
     case "parse":

@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-TQCBWOKF.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,7 +17,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-OOASKUQE.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -444,13 +444,16 @@ async function runHook(argv = process.argv.slice(3)) {
   }
   return 0;
 }
+
 export {
   VALID_AGENTS,
-  decideHook,
-  decideHookWithStderr,
   hookTargets,
-  incompleteNotice,
   parseAllowlist,
-  runHook,
-  runHookOnInput
+  isAllowlisted,
+  incompleteNotice,
+  decideHookWithStderr,
+  decideHook,
+  parsePositiveMs,
+  runHookOnInput,
+  runHook
 };
