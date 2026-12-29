@@ -1518,7 +1518,6 @@ var RUNNER_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--libc",
   "--env-file"
 ]);
-var PM_RUNNER_LOOKUP_FLAGS = /* @__PURE__ */ new Set([...RUNNER_VALUE_FLAGS, "-p", "--package"]);
 var RUNNER_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
   "-y",
   "--yes",
@@ -1608,6 +1607,8 @@ var RUNNER_TOOL_DESCRIPTORS = {
   giget: { valueFlags: GIGET_VALUE_FLAGS, booleanFlags: GIGET_BOOLEAN_FLAGS }
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
+var RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+var RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...RUNNER_VALUE_FLAGS,
   ...words(
@@ -1617,24 +1618,33 @@ var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
 var PACKAGE_MANAGER_DESCRIPTORS = {
   npm: {
     runnerSubcommands: words("exec x"),
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    allowPreShortPackageFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS
   },
   pnpm: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   yarn: {
     runnerSubcommands: words("dlx"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
   },
   bun: {
     runnerSubcommands: words("x"),
+    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
+    allowPreShortPackageFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
@@ -2193,19 +2203,22 @@ function extractPipx(subcmd, args, out, opts) {
   }
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
-function extractPackageFlags(args) {
+function preSubcommandPackages(args, valueFlags, allowShortValue) {
   const explicit = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "-p" || a === "--package") {
+    if (a === "--") break;
+    if (a === "--package" || allowShortValue && a === "-p") {
       if (args[i + 1]) explicit.push(args[++i]);
     } else if (a.startsWith("--package=")) {
-      explicit.push(a.slice(10));
+      const val = a.slice(10);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p=")) {
-      explicit.push(a.slice(3));
+      const val = a.slice(3);
+      if (val) explicit.push(val);
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
-    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+    } else if (a === "<<<" || valueFlags.has(a)) {
       i++;
     }
   }
@@ -2749,10 +2762,10 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     }
   }
   const pm = PACKAGE_MANAGER_DESCRIPTORS[verb];
-  const runnerSub = pm ? findFirstPositional(args, PM_RUNNER_LOOKUP_FLAGS, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
+  const runnerSub = pm ? findFirstPositional(args, pm.runnerPreValueFlags, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
   const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const preExplicit = runnerSub ? extractPackageFlags(args.slice(0, runnerSub.index)) : [];
+    const preExplicit = pm && runnerSub ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag) : [];
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
