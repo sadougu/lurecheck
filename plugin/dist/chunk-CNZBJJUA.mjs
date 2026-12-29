@@ -3540,20 +3540,72 @@ function treeArchives(ctx) {
 function hasManifest(ctx) {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
+var CHECKSUM_OR_SIG_ASSET = /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i;
+function isBotUploader(uploader) {
+  return uploader !== null && /\[bot\]$/.test(uploader);
+}
+function isCiBuiltRelease(rel) {
+  if (rel.draft || rel.assets.length === 0) return false;
+  let hasChecksum = false;
+  let hasPayload = false;
+  for (const a of rel.assets) {
+    if (!isBotUploader(a.uploader)) return false;
+    if (CHECKSUM_OR_SIG_ASSET.test(a.name)) hasChecksum = true;
+    else hasPayload = true;
+  }
+  return hasChecksum && hasPayload;
+}
 function ciBuiltReleases(ctx) {
   if (ctx._ciBuiltReleases === void 0) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
   return ctx._ciBuiltReleases;
 }
 function computeCiBuiltReleases(ctx) {
-  const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
-  const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some(
-    (a) => /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
-      a.name
-    )
+  const published = (ctx.data.releases ?? []).filter((r) => !r.draft && r.assets.length > 0);
+  if (published.length === 0) return { ci: false, checksums: false };
+  const ci = published.every(
+    (r) => r.assets.every((a) => isBotUploader(a.uploader)) && r.assets.some((a) => !CHECKSUM_OR_SIG_ASSET.test(a.name))
   );
+  const checksums = ci && published.every((r) => isCiBuiltRelease(r));
   return { ci, checksums };
+}
+function isVerifiedCiReleaseLink(ctx, link) {
+  if (link.location !== "repo-release") return false;
+  let u;
+  try {
+    u = new URL(link.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+  const segments = u.pathname.split("/");
+  if (segments.length < 7 || segments[3]?.toLowerCase() !== "releases") return false;
+  const fourth = segments[4]?.toLowerCase();
+  let rel;
+  let assetName;
+  try {
+    if (fourth === "download") {
+      const rawTagParts = segments.slice(5, -1);
+      const rawAsset = segments[segments.length - 1] ?? "";
+      if (rawTagParts.length === 0 || !rawAsset) return false;
+      const tag = rawTagParts.map((part) => decodeURIComponent(part)).join("/");
+      assetName = decodeURIComponent(rawAsset);
+      if (!tag || !assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && r.tagName === tag);
+    } else if (fourth === "latest" && segments[5]?.toLowerCase() === "download" && segments.length === 7) {
+      const rawAsset = segments[6] ?? "";
+      if (!rawAsset) return false;
+      assetName = decodeURIComponent(rawAsset);
+      if (!assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && !r.prerelease);
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!rel || !isCiBuiltRelease(rel)) return false;
+  return rel.assets.some((a) => a.name === assetName && isBotUploader(a.uploader));
 }
 function ownerCommits(ctx) {
   const owner = ctx.meta.owner.toLowerCase();
@@ -3596,12 +3648,11 @@ function cachedRunAnywayHits(ctx) {
 }
 function suspiciousArchiveLinks(ctx) {
   if (ctx._suspiciousArchiveLinks !== void 0) return ctx._suspiciousArchiveLinks;
-  const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
-    if (l.location === "repo-release" && ci && checksums) return false;
+    if (l.location === "repo-release" && isVerifiedCiReleaseLink(ctx, l)) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner)) return false;
     if (l.location === "other-github" && l.linkOwner !== void 0 && selfOwners.includes(l.linkOwner) && established && /\/releases\/(latest\/)?download\//i.test(l.url))
       return false;
@@ -4520,7 +4571,9 @@ function parseCommits(list) {
 }
 function parseReleases(list) {
   return list.map((r) => ({
+    tagName: typeof r.tag_name === "string" ? r.tag_name : "",
     draft: Boolean(r.draft),
+    prerelease: Boolean(r.prerelease),
     assets: (r.assets ?? []).map((a) => ({
       name: a.name,
       uploader: a.uploader?.login ?? null
