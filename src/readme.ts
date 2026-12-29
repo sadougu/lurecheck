@@ -346,14 +346,36 @@ export function maxSameUrlCount(links: ReadmeLink[]): number {
   return Math.max(0, ...counts.values());
 }
 
-export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeStats {
+const BADGE_URL_HINT = /img\.shields\.io\/(?:badge\/|static\/v1\?)|badgen\.net\/badge\//i;
+
+export function analyzeReadme(
+  markdown: string,
+  ref: RepoRef,
+  aliases: RepoRef[] = [],
+): { stats: ReadmeStats; badgeUrls: string[] } {
   const links = extractLinks(markdown, ref, aliases);
-  const clickable = links.filter((l) => l.kind !== "image");
-  const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
+  const clickable: ReadmeLink[] = [];
+  const lureArchiveLinks: ReadmeLink[] = [];
+  const badgeUrls: string[] = [];
+  for (const l of links) {
+    if (l.kind === "image") {
+      if (BADGE_URL_HINT.test(l.url)) badgeUrls.push(l.url);
+    } else {
+      clickable.push(l);
+      if (l.kind === "archive") lureArchiveLinks.push(l);
+    }
+  }
   return {
-    clickable,
-    lureArchiveLinks,
+    stats: {
+      clickable,
+      lureArchiveLinks,
+    },
+    badgeUrls,
   };
+}
+
+export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeStats {
+  return analyzeReadme(markdown, ref, aliases).stats;
 }
 
 /** Phrases that walk a non-technical user past OS and antivirus warnings. */
@@ -373,7 +395,10 @@ export const RUN_ANYWAY_PATTERNS: { id: string; re: RegExp }[] = [
   { id: "double-click-exe", re: /double[- ]click\s+(the\s+)?[\w.-]*\.(exe|cmd|bat|msi|scr)\b/i },
 ];
 
+const RUN_ANYWAY_ANY = new RegExp(RUN_ANYWAY_PATTERNS.map((p) => `(?:${p.re.source})`).join("|"), "i");
+
 export function runAnywayHits(markdown: string): string[] {
+  if (!RUN_ANYWAY_ANY.test(markdown)) return [];
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
 
@@ -424,30 +449,55 @@ export function obfuscatedInstallHits(markdown: string): string[] {
 
 const FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
 
-/** Static shields.io / badgen.net badges that claim metrics a static image cannot know. */
-export function fakeMetricBadges(markdown: string): string[] {
-  const out: string[] = [];
-  for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? ""));
+const FAKE_METRIC_BADGE_SOURCE =
+  "img\\.shields\\.io\\/badge\\/([^?)\\s\"']+)|img\\.shields\\.io\\/static\\/v1\\?([^)\\s\"']+)|badgen\\.net\\/badge\\/([^/)\\s\"']+)\\/([^/)\\s\"']+)";
+const FAKE_METRIC_BADGE_RE = new RegExp(FAKE_METRIC_BADGE_SOURCE, "gi");
+const FAKE_METRIC_BADGE_URL_RE = new RegExp(FAKE_METRIC_BADGE_SOURCE, "i");
+
+function pushFakeMetricMatch(
+  m: RegExpMatchArray,
+  shieldsBadge: string[],
+  shieldsStatic: string[],
+  badgen: string[],
+): void {
+  if (m[1] !== undefined) {
+    const spec = sanitizeInlineText(safeDecodeURIComponent(m[1]));
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
-    if (FAKE_METRIC_LABEL.test(label) && spec) out.push(spec);
-  }
-  for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
-    const params = new URLSearchParams(m[1] ?? "");
+    if (FAKE_METRIC_LABEL.test(label) && spec) shieldsBadge.push(spec);
+  } else if (m[2] !== undefined) {
+    const params = new URLSearchParams(m[2]);
     const label = sanitizeInlineText(params.get("label") ?? "")
       .toLowerCase()
       .replace(/_/g, " ")
       .trim();
     const message = sanitizeInlineText(params.get("message") ?? "");
-    if (FAKE_METRIC_LABEL.test(label) && message) out.push(sanitizeInlineText(`${label}-${message}`));
+    if (FAKE_METRIC_LABEL.test(label) && message) shieldsStatic.push(sanitizeInlineText(`${label}-${message}`));
+  } else if (m[3] !== undefined && m[4] !== undefined) {
+    const label = sanitizeInlineText(safeDecodeURIComponent(m[3])).toLowerCase().replace(/_/g, " ").trim();
+    const value = sanitizeInlineText(safeDecodeURIComponent(m[4]));
+    if (FAKE_METRIC_LABEL.test(label) && value) badgen.push(sanitizeInlineText(`${label}/${value}`));
   }
-  for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? ""))
-      .toLowerCase()
-      .replace(/_/g, " ")
-      .trim();
-    const value = sanitizeInlineText(safeDecodeURIComponent(m[2] ?? ""));
-    if (FAKE_METRIC_LABEL.test(label) && value) out.push(sanitizeInlineText(`${label}/${value}`));
+}
+
+/** Static shields.io / badgen.net badges parsed from pre-extracted URLs, in three-group order. */
+export function fakeMetricBadgesFromUrls(urls: readonly string[]): string[] {
+  const shieldsBadge: string[] = [];
+  const shieldsStatic: string[] = [];
+  const badgen: string[] = [];
+  for (const url of urls) {
+    const m = FAKE_METRIC_BADGE_URL_RE.exec(url);
+    if (m) pushFakeMetricMatch(m, shieldsBadge, shieldsStatic, badgen);
   }
-  return out;
+  return [...shieldsBadge, ...shieldsStatic, ...badgen];
+}
+
+/** Static shields.io / badgen.net badges that claim metrics a static image cannot know. */
+export function fakeMetricBadges(markdown: string): string[] {
+  const shieldsBadge: string[] = [];
+  const shieldsStatic: string[] = [];
+  const badgen: string[] = [];
+  for (const m of markdown.matchAll(FAKE_METRIC_BADGE_RE)) {
+    pushFakeMetricMatch(m, shieldsBadge, shieldsStatic, badgen);
+  }
+  return [...shieldsBadge, ...shieldsStatic, ...badgen];
 }

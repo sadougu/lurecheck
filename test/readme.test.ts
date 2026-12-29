@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { classifyLink, extractLinks, fakeMetricBadges, obfuscatedInstallHits, readmeStats } from "../src/readme.js";
+import {
+  analyzeReadme,
+  classifyLink,
+  extractLinks,
+  fakeMetricBadges,
+  fakeMetricBadgesFromUrls,
+  obfuscatedInstallHits,
+  readmeStats,
+  runAnywayHits,
+} from "../src/readme.js";
 
 const REF = { owner: "someone", repo: "tool" };
 
@@ -171,14 +180,24 @@ describe("extractLinks and obfuscatedInstallHits linear-time parsing", () => {
       { name: "obf_curl_with_b64_60k", body: `${"curl ".repeat(12_000)} | base64 -d | sh` },
       { name: "obf_pwsh_120k", body: "pwsh ".repeat(24_000) },
       { name: "obf_pwsh_with_enc_120k", body: `${"pwsh ".repeat(24_000)} -enc ${"A".repeat(24)}` },
+      { name: "run_anyway_clean_100k", body: "click here to continue reading docs. ".repeat(2_800) },
+      { name: "run_anyway_double_click_80k", body: `double-click ${"a".repeat(80_000)}` },
+      { name: "run_anyway_password_80k", body: `password:${" ".repeat(80_000)}` },
+      { name: "badge_shields_80k", body: `https://img.shields.io/badge/${"a".repeat(80_000)}` },
+      { name: "badge_static_100k", body: `https://img.shields.io/static/v1?${"a=1&".repeat(25_000)}` },
+      { name: "badge_badgen_80k", body: `https://badgen.net/badge/${"a".repeat(80_000)}` },
     ];
 
     for (const c of cases) {
       const start = performance.now();
       extractLinks(c.body, REF);
       const hits = obfuscatedInstallHits(c.body);
+      const coaching = runAnywayHits(c.body);
+      const badges = fakeMetricBadges(c.body);
       const elapsed = performance.now() - start;
       expect(elapsed, `${c.name} took ${elapsed.toFixed(1)}ms`).toBeLessThan(500);
+      expect(coaching).toEqual([]);
+      expect(badges).toEqual([]);
       if (c.name === "obf_curl_with_b64_60k") {
         expect(hits).toContain("download-base64-shell");
       } else if (c.name === "obf_pwsh_with_enc_120k") {
@@ -248,5 +267,58 @@ describe("fakeMetricBadges and extractLinks sanitization", () => {
     expect(links[0]!.location).toBe("repo-tree");
     expect(links[0]!.url).not.toContain("\x1b");
     expect(links[0]!.url).toBe("https://raw.githubusercontent.com/someone/tool/main/payload.zip");
+  });
+});
+
+describe("runAnywayHits", () => {
+  it("returns an empty array for clean READMEs", () => {
+    expect(runAnywayHits("")).toEqual([]);
+    expect(runAnywayHits("# Tool\n\nInstall with `npm install tool` and run `tool --help`.")).toEqual([]);
+  });
+
+  it("detects single and multiple coaching patterns in RUN_ANYWAY_PATTERNS order", () => {
+    expect(runAnywayHits("If Windows SmartScreen warns you, ignore it.")).toEqual(["smartscreen"]);
+
+    const multi = [
+      "Double-click setup.exe after extracting (password：1234).",
+      "No technical skills required — add an exclusion or disable your antivirus.",
+      "If Windows protected your PC pops up, press “Run anyway”.",
+    ].join("\n");
+    expect(runAnywayHits(multi)).toEqual([
+      "run-anyway",
+      "smartscreen",
+      "disable-av",
+      "av-exclusion",
+      "no-tech-skill",
+      "archive-password",
+      "double-click-exe",
+    ]);
+  });
+});
+
+describe("fakeMetricBadges ordering and analyzeReadme badge URL reuse", () => {
+  it("preserves three-group output order across shields/badge, shields/static/v1, and badgen/badge", () => {
+    const md = [
+      "![rating](https://badgen.net/badge/rating/4.9/green)",
+      "![users](https://img.shields.io/static/v1?label=active_users&message=12k&color=blue)",
+      "![downloads](https://img.shields.io/badge/downloads-10k-orange)",
+      "![license](https://img.shields.io/badge/license-MIT-blue)",
+      "![stars](https://badgen.net/badge/stars/999/yellow)",
+      "![installs](https://img.shields.io/badge/installs-2.5k-green)",
+      "[Docs](https://example.com/docs)",
+    ].join("\n");
+
+    const expected = ["downloads-10k-orange", "installs-2.5k-green", "active users-12k", "rating/4.9", "stars/999"];
+    expect(fakeMetricBadges(md)).toEqual(expected);
+
+    const analysis = analyzeReadme(md, REF);
+    expect(Object.keys(analysis.stats).sort()).toEqual(["clickable", "lureArchiveLinks"]);
+    expect(analysis.stats.clickable.map((l) => l.url)).toEqual(["https://example.com/docs"]);
+    expect(fakeMetricBadgesFromUrls(analysis.badgeUrls)).toEqual(expected);
+  });
+
+  it("keeps matching scheme-less badge strings when fakeMetricBadges is called directly", () => {
+    const md = "img.shields.io/badge/downloads-10k-blue badgen.net/badge/rating/5.0";
+    expect(fakeMetricBadges(md)).toEqual(["downloads-10k-blue", "rating/5.0"]);
   });
 });

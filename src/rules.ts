@@ -1,15 +1,16 @@
 import { formatPatternList, OBFUSCATED_INSTALL_LABELS, RUN_ANYWAY_LABELS } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
 import {
+  analyzeReadme,
   dominantOtherRepo,
   fakeMetricBadges,
+  fakeMetricBadgesFromUrls,
   LURE_ARCHIVE_NAME,
   LURE_EXT,
   maxSameUrlCount,
   obfuscatedInstallHits,
   type ReadmeLink,
   type ReadmeStats,
-  readmeStats,
   runAnywayHits,
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
@@ -25,6 +26,7 @@ export interface RuleContext {
   /** Lower-cased canonical owner plus any GitHub-confirmed redirect alias owner (from data.ref). */
   selfOwners?: string[];
   /** Lazy per-context caches for derived helpers (internal). */
+  _badgeUrls?: string[];
   _runAnywayHits?: string[];
   _suspiciousArchiveLinks?: ReadmeLink[];
   _treeArchives?: { path: string; size: number }[];
@@ -488,7 +490,8 @@ const piracyTerms: Rule = ({ meta }) => {
 };
 
 const fakeBadges: Rule = (ctx) => {
-  const badges = fakeMetricBadges(ctx.data.readme ?? "");
+  const badges =
+    ctx._badgeUrls !== undefined ? fakeMetricBadgesFromUrls(ctx._badgeUrls) : fakeMetricBadges(ctx.data.readme ?? "");
   if (badges.length === 0) return null;
   return ev(
     "FAKE_METRIC_BADGES",
@@ -1163,12 +1166,14 @@ export function runRules(data: RepoData, now = new Date()): Evidence[] {
     data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
   const aliases = sameAsCanonical ? [] : [data.ref];
   const selfOwners = [...new Set([canonicalRef.owner.toLowerCase(), ...aliases.map((a) => a.owner.toLowerCase())])];
+  const readmeAnalysis = data.readme !== undefined ? analyzeReadme(data.readme, canonicalRef, aliases) : null;
   const ctx: RuleContext = {
     data,
     meta: data.meta,
-    readme: data.readme !== undefined ? readmeStats(data.readme, canonicalRef, aliases) : null,
+    readme: readmeAnalysis?.stats ?? null,
     now,
     selfOwners,
+    _badgeUrls: readmeAnalysis?.badgeUrls ?? [],
   };
   const out: Evidence[] = [];
   for (const rule of RULES) {

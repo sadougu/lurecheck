@@ -2837,13 +2837,26 @@ function maxSameUrlCount(links) {
   }
   return Math.max(0, ...counts.values());
 }
-function readmeStats(markdown, ref, aliases = []) {
+var BADGE_URL_HINT = /img\.shields\.io\/(?:badge\/|static\/v1\?)|badgen\.net\/badge\//i;
+function analyzeReadme(markdown, ref, aliases = []) {
   const links = extractLinks(markdown, ref, aliases);
-  const clickable = links.filter((l) => l.kind !== "image");
-  const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
+  const clickable = [];
+  const lureArchiveLinks = [];
+  const badgeUrls = [];
+  for (const l of links) {
+    if (l.kind === "image") {
+      if (BADGE_URL_HINT.test(l.url)) badgeUrls.push(l.url);
+    } else {
+      clickable.push(l);
+      if (l.kind === "archive") lureArchiveLinks.push(l);
+    }
+  }
   return {
-    clickable,
-    lureArchiveLinks
+    stats: {
+      clickable,
+      lureArchiveLinks
+    },
+    badgeUrls
   };
 }
 var RUN_ANYWAY_PATTERNS = [
@@ -2861,7 +2874,9 @@ var RUN_ANYWAY_PATTERNS = [
   { id: "archive-password", re: /\b(archive|zip|rar)\s+password\b|\bpassword\s*[:：]\s*\S{3,}/i },
   { id: "double-click-exe", re: /double[- ]click\s+(the\s+)?[\w.-]*\.(exe|cmd|bat|msi|scr)\b/i }
 ];
+var RUN_ANYWAY_ANY = new RegExp(RUN_ANYWAY_PATTERNS.map((p) => `(?:${p.re.source})`).join("|"), "i");
 function runAnywayHits(markdown) {
+  if (!RUN_ANYWAY_ANY.test(markdown)) return [];
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
 function downloadsBase64IntoShell(markdown) {
@@ -2901,25 +2916,43 @@ function obfuscatedInstallHits(markdown) {
   return OBFUSCATED_INSTALL_PATTERNS.filter((p) => p.test(markdown)).map((p) => p.id);
 }
 var FAKE_METRIC_LABEL = /^(installs?|downloads?|users?|rating|stars?|active users|reviews?|trusted by)$/;
-function fakeMetricBadges(markdown) {
-  const out = [];
-  for (const m of markdown.matchAll(/img\.shields\.io\/badge\/([^?)\s"']+)/gi)) {
-    const spec = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? ""));
+var FAKE_METRIC_BADGE_SOURCE = `img\\.shields\\.io\\/badge\\/([^?)\\s"']+)|img\\.shields\\.io\\/static\\/v1\\?([^)\\s"']+)|badgen\\.net\\/badge\\/([^/)\\s"']+)\\/([^/)\\s"']+)`;
+var FAKE_METRIC_BADGE_RE = new RegExp(FAKE_METRIC_BADGE_SOURCE, "gi");
+var FAKE_METRIC_BADGE_URL_RE = new RegExp(FAKE_METRIC_BADGE_SOURCE, "i");
+function pushFakeMetricMatch(m, shieldsBadge, shieldsStatic, badgen) {
+  if (m[1] !== void 0) {
+    const spec = sanitizeInlineText(safeDecodeURIComponent(m[1]));
     const label = spec.split("-")[0]?.toLowerCase().replace(/_/g, " ") ?? "";
-    if (FAKE_METRIC_LABEL.test(label) && spec) out.push(spec);
-  }
-  for (const m of markdown.matchAll(/img\.shields\.io\/static\/v1\?([^)\s"']+)/gi)) {
-    const params = new URLSearchParams(m[1] ?? "");
+    if (FAKE_METRIC_LABEL.test(label) && spec) shieldsBadge.push(spec);
+  } else if (m[2] !== void 0) {
+    const params = new URLSearchParams(m[2]);
     const label = sanitizeInlineText(params.get("label") ?? "").toLowerCase().replace(/_/g, " ").trim();
     const message = sanitizeInlineText(params.get("message") ?? "");
-    if (FAKE_METRIC_LABEL.test(label) && message) out.push(sanitizeInlineText(`${label}-${message}`));
+    if (FAKE_METRIC_LABEL.test(label) && message) shieldsStatic.push(sanitizeInlineText(`${label}-${message}`));
+  } else if (m[3] !== void 0 && m[4] !== void 0) {
+    const label = sanitizeInlineText(safeDecodeURIComponent(m[3])).toLowerCase().replace(/_/g, " ").trim();
+    const value = sanitizeInlineText(safeDecodeURIComponent(m[4]));
+    if (FAKE_METRIC_LABEL.test(label) && value) badgen.push(sanitizeInlineText(`${label}/${value}`));
   }
-  for (const m of markdown.matchAll(/badgen\.net\/badge\/([^/)\s"']+)\/([^/)\s"']+)/gi)) {
-    const label = sanitizeInlineText(safeDecodeURIComponent(m[1] ?? "")).toLowerCase().replace(/_/g, " ").trim();
-    const value = sanitizeInlineText(safeDecodeURIComponent(m[2] ?? ""));
-    if (FAKE_METRIC_LABEL.test(label) && value) out.push(sanitizeInlineText(`${label}/${value}`));
+}
+function fakeMetricBadgesFromUrls(urls) {
+  const shieldsBadge = [];
+  const shieldsStatic = [];
+  const badgen = [];
+  for (const url of urls) {
+    const m = FAKE_METRIC_BADGE_URL_RE.exec(url);
+    if (m) pushFakeMetricMatch(m, shieldsBadge, shieldsStatic, badgen);
   }
-  return out;
+  return [...shieldsBadge, ...shieldsStatic, ...badgen];
+}
+function fakeMetricBadges(markdown) {
+  const shieldsBadge = [];
+  const shieldsStatic = [];
+  const badgen = [];
+  for (const m of markdown.matchAll(FAKE_METRIC_BADGE_RE)) {
+    pushFakeMetricMatch(m, shieldsBadge, shieldsStatic, badgen);
+  }
+  return [...shieldsBadge, ...shieldsStatic, ...badgen];
 }
 
 // src/sources/registries.ts
@@ -3470,7 +3503,7 @@ var piracyTerms = ({ meta }) => {
   );
 };
 var fakeBadges = (ctx) => {
-  const badges = fakeMetricBadges(ctx.data.readme ?? "");
+  const badges = ctx._badgeUrls !== void 0 ? fakeMetricBadgesFromUrls(ctx._badgeUrls) : fakeMetricBadges(ctx.data.readme ?? "");
   if (badges.length === 0) return null;
   return ev(
     "FAKE_METRIC_BADGES",
@@ -4034,12 +4067,14 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
   const sameAsCanonical = data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() && data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
   const aliases = sameAsCanonical ? [] : [data.ref];
   const selfOwners = [.../* @__PURE__ */ new Set([canonicalRef.owner.toLowerCase(), ...aliases.map((a) => a.owner.toLowerCase())])];
+  const readmeAnalysis = data.readme !== void 0 ? analyzeReadme(data.readme, canonicalRef, aliases) : null;
   const ctx = {
     data,
     meta: data.meta,
-    readme: data.readme !== void 0 ? readmeStats(data.readme, canonicalRef, aliases) : null,
+    readme: readmeAnalysis?.stats ?? null,
     now,
-    selfOwners
+    selfOwners,
+    _badgeUrls: readmeAnalysis?.badgeUrls ?? []
   };
   const out = [];
   for (const rule of RULES) {

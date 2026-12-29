@@ -1259,7 +1259,7 @@ describe("hardening rules & evasion fixes", () => {
 describe("RuleContext memoization", () => {
   const zip = "https://raw.githubusercontent.com/someone/tool/main/figures/Software_3.2.zip";
 
-  it("scans RUN_ANYWAY_PATTERNS only once per runRules call across readmeArchiveLure, archiveCta, and runAnyway", () => {
+  it("scans RUN_ANYWAY_PATTERNS at most once per runRules call and skips per-pattern scans on clean READMEs", () => {
     const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
     try {
       // Decisive lure + coaching: readmeArchiveLure, archiveCta, and runAnyway all run.
@@ -1273,13 +1273,25 @@ describe("RuleContext memoization", () => {
 
       spy.mockClear();
 
-      // Non-decisive single archive link (readmeArchiveLure returns null, archiveCta fires, runAnyway runs).
+      // Non-decisive single archive link with clean README: combined gate exits early without per-pattern scans.
       const nonDecisive = data({
         readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
       });
       const nonDecisiveIds = runRules(nonDecisive, NOW).map((e) => e.ruleId);
       expect(nonDecisiveIds).toContain("ARCHIVE_DOWNLOAD_LINK");
       expect(nonDecisiveIds).not.toContain("README_ARCHIVE_LURE");
+      expect(spy).toHaveBeenCalledTimes(0);
+
+      spy.mockClear();
+
+      // Non-decisive release archive + coaching: readmeArchiveLure returns null, archiveCta and runAnyway still reuse cached hits.
+      const releaseZip = "https://github.com/someone/tool/releases/download/v1.0/tool.zip";
+      const nonDecisiveCoached = data({
+        readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${releaseZip})\nSmartScreen may warn on unsigned builds.`,
+      });
+      const coachedIds = runRules(nonDecisiveCoached, NOW).map((e) => e.ruleId);
+      expect(coachedIds).toEqual(expect.arrayContaining(["ARCHIVE_DOWNLOAD_LINK", "BYPASS_WARNINGS_COACHING"]));
+      expect(coachedIds).not.toContain("README_ARCHIVE_LURE");
       expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
@@ -1289,10 +1301,12 @@ describe("RuleContext memoization", () => {
   it("caches both Evidence and null results for readmeArchiveLure and supports lazy direct rule calls", () => {
     const readmeArchiveLureRule = RULES.find((r) => r.name === "readmeArchiveLure")!;
     const archiveCtaRule = RULES.find((r) => r.name === "archiveCta")!;
+    const runAnywayRule = RULES.find((r) => r.name === "runAnyway")!;
     expect(readmeArchiveLureRule).toBeDefined();
     expect(archiveCtaRule).toBeDefined();
+    expect(runAnywayRule).toBeDefined();
 
-    // 1. Cached null outcome: archiveCta reuses cached null without recomputing.
+    // 1. Cached null outcome: archiveCta and runAnyway reuse cached null and _runAnywayHits without recomputing.
     const nonDecisiveData = data({
       readme: `[docs](https://example.com/docs) [api](https://example.com/api) [chat](https://discord.gg/x) [demo](https://example.com) [zip](${zip})`,
     });
@@ -1304,13 +1318,18 @@ describe("RuleContext memoization", () => {
     };
     const spy = vi.spyOn(RUN_ANYWAY_PATTERNS[0]!.re, "test");
     try {
+      expect(nonDecisiveCtx._runAnywayHits).toBeUndefined();
       expect(readmeArchiveLureRule(nonDecisiveCtx)).toBeNull();
       expect(nonDecisiveCtx._readmeArchiveLure).toBeNull();
-      expect(spy).toHaveBeenCalledTimes(1);
+      const cachedHits = nonDecisiveCtx._runAnywayHits;
+      expect(cachedHits).toEqual([]);
+      expect(spy).toHaveBeenCalledTimes(0);
 
       const cta = archiveCtaRule(nonDecisiveCtx);
       expect(cta?.ruleId).toBe("ARCHIVE_DOWNLOAD_LINK");
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(runAnywayRule(nonDecisiveCtx)).toBeNull();
+      expect(nonDecisiveCtx._runAnywayHits).toBe(cachedHits);
+      expect(spy).toHaveBeenCalledTimes(0);
     } finally {
       spy.mockRestore();
     }
@@ -1339,6 +1358,23 @@ describe("RuleContext memoization", () => {
     };
     expect(archiveCtaRule(freshDecisiveCtx)).toBeNull();
     expect(freshDecisiveCtx._readmeArchiveLure?.ruleId).toBe("README_ARCHIVE_LURE");
+
+    // 4. Direct call to fakeBadges uses _badgeUrls when present and falls back to raw README otherwise.
+    const fakeBadgesRule = RULES.find((r) => r.name === "fakeBadges")!;
+    expect(fakeBadgesRule).toBeDefined();
+    const fallbackData = data({ readme: "img.shields.io/badge/downloads-10k-blue" });
+    const fallbackCtx: RuleContext = {
+      data: fallbackData,
+      meta: fallbackData.meta!,
+      readme: readmeStats(fallbackData.readme!, fallbackData.ref),
+      now: NOW,
+    };
+    expect(fakeBadgesRule(fallbackCtx)?.data?.badges).toEqual(["downloads-10k-blue"]);
+    const preExtractedCtx: RuleContext = {
+      ...fallbackCtx,
+      _badgeUrls: ["https://badgen.net/badge/rating/5.0/green"],
+    };
+    expect(fakeBadgesRule(preExtractedCtx)?.data?.badges).toEqual(["rating/5.0"]);
   });
 });
 
