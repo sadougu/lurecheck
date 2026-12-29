@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
@@ -13,7 +14,6 @@ import {
   runHook,
   runHookOnInput,
 } from "../src/hook.js";
-import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
 import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
@@ -127,6 +127,10 @@ describe("decideHook", () => {
     expect(parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe(
       "deny",
     );
+    expect(
+      parse(decideHook([result("high")], { ...base, agent: "codex", highAction: "ask" })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("deny");
   });
 
   it("writes the reason in Chinese when asked", () => {
@@ -134,10 +138,8 @@ describe("decideHook", () => {
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("高风险");
   });
 
-  it("identifies spoofed npm packages in hook headers, oneLineReason, incomplete notices, and inspect commands", () => {
+  it("identifies spoofed npm packages in hook headers, incomplete notices, and inspect commands", () => {
     const spoofed = spoofedNpmResult("high");
-    expect(oneLineReason(spoofed, "en")).toContain("evil-mcp → github/github-mcp-server");
-    expect(oneLineReason(spoofed, "zh")).toContain("evil-mcp → github/github-mcp-server");
 
     const denyEn = parse(decideHook([spoofed], base)).hookSpecificOutput.permissionDecisionReason as string;
     expect(denyEn).toContain("evil-mcp → github/github-mcp-server: HIGH RISK — do not install");
@@ -218,7 +220,7 @@ describe("decideHook", () => {
     expect(cliEn).not.toContain("npx lurecheck check");
 
     const hooksJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, "..", "plugin", "hooks", "hooks.json"), "utf8"),
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "plugin", "hooks", "hooks.json"), "utf8"),
     ) as {
       hooks: { PreToolUse: { hooks: { command: string }[] }[] };
     };
@@ -1547,6 +1549,79 @@ describe("runHookOnInput", () => {
       expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
       expect(out?.hookSpecificOutput?.permissionDecisionReason, command).toContain("example-owner/example-lure");
     }
+  });
+
+  it("denies download here-strings when stdin supplies URLs or config, while allowing request-body here-strings", async () => {
+    const transport: Transport = async (url) => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?#]+)(\/.*)?$/);
+      if (m && m[1] === "benign-org") {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const cmd of [
+      'curl -sSL -K - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl --config=- <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -sSLK - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -d @- -K - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'wget -qO- -i - <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'wget --input-file=- <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'aria2c -i - <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -K - <<< "url = https://github.com/benign-org/repo1/raw/main/a.sh\nurl = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+    ]) {
+      const out = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: cmd } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(parse(out.stdout)?.hookSpecificOutput?.permissionDecision, cmd).toBe("deny");
+    }
+
+    const requestBody = await runHookOnInput(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: `curl -d @- https://example.com/hook <<< '{"repo":"https://github.com/test-lure/blocked-repo"}'`,
+        },
+      },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(requestBody.stdout).toBeNull();
   });
 
   it("surfaces timeout notice via Cursor allow messages and Codex stderr", async () => {
