@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-DWHJW36T.mjs";
+} from "./chunk-H4RNJPDQ.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -20,7 +20,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-A546U5MH.mjs";
+} from "./chunk-3PNHPDBI.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
