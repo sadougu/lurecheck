@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,11 +8,15 @@ import type { HttpResponse, Transport } from "../src/github/http.js";
 import {
   decideHook,
   decideHookWithStderr,
+  detectHookAgent,
+  HOOK_ADAPTERS,
   hookTargets,
   incompleteNotice,
+  isValidAgent,
   parseAllowlist,
   runHook,
   runHookOnInput,
+  VALID_AGENTS,
 } from "../src/hook.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
@@ -1623,17 +1628,19 @@ describe("runHook CLI and Cursor fail-open contract", () => {
 
     process.env.LURECHECK_LANG = "en";
     expect(await runHook(["--help"])).toBe(0);
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");
     expect(stdout).toContain("claude");
     expect(stdout).toContain("codex");
     expect(stdout).toContain("cursor");
+    expect(stdout).toContain("copilot");
+    expect(stdout).toContain("gemini");
     expect(stderr).toBe("");
 
     stdout = "";
     process.env.LURECHECK_LANG = "zh";
     expect(await runHook(["-h"])).toBe(0);
     expect(stdout).toContain("用法");
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");
   });
 
   it("warns about an invalid or missing --agent value and still checks the command", async () => {
@@ -1653,7 +1660,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     mockStdin(benign);
     expect(await runHook(["--agent=cursr"])).toBe(0);
     expect(stderr).toContain('invalid --agent "cursr"');
-    expect(stderr).toContain("claude, codex, cursor");
+    expect(stderr).toContain("claude, codex, cursor, copilot, gemini");
     // The agent is detected from the input instead.
     expect(stdout).toBe('{"permission":"allow"}\n');
 
@@ -1667,7 +1674,385 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     mockStdin(benign);
     expect(await runHook(["--agent", "invalid"])).toBe(0);
     expect(stderr).toContain('不支持的 --agent "invalid"');
-    expect(stderr).toContain("claude、codex、cursor");
+    expect(stderr).toContain("claude、codex、cursor、copilot、gemini");
+  });
+
+  it("accepts --agent copilot and --agent gemini and fails open with valid allow JSON", async () => {
+    let stdout = "";
+    let stderr = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout += String(chunk);
+      return true;
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+
+    // Empty stdin for copilot
+    mockStdin("");
+    expect(await runHook(["--agent", "copilot"])).toBe(0);
+    expect(stdout).toBe('{"permissionDecision":"allow"}\n');
+    expect(stderr).toBe("");
+
+    // Malformed JSON for copilot
+    stdout = "";
+    stderr = "";
+    mockStdin("{bad json");
+    expect(await runHook(["--agent=copilot"])).toBe(0);
+    expect(stdout).toBe('{"permissionDecision":"allow"}\n');
+    expect(stderr).toContain("lurecheck hook:");
+    expect(stderr).not.toContain("invalid --agent");
+
+    // Empty stdin for gemini
+    stdout = "";
+    stderr = "";
+    mockStdin("");
+    expect(await runHook(["--agent", "gemini"])).toBe(0);
+    expect(stdout).toBe('{"decision":"allow"}\n');
+    expect(stderr).toBe("");
+
+    // Malformed JSON for gemini
+    stdout = "";
+    stderr = "";
+    mockStdin("{bad json");
+    expect(await runHook(["--agent=gemini"])).toBe(0);
+    expect(stdout).toBe('{"decision":"allow"}\n');
+    expect(stderr).toContain("lurecheck hook:");
+    expect(stderr).not.toContain("invalid --agent");
+
+    // Auto-detected copilot via COPILOT_CLI env on empty stdin
+    stdout = "";
+    stderr = "";
+    process.env.COPILOT_CLI = "1";
+    try {
+      mockStdin("");
+      expect(await runHook([])).toBe(0);
+      expect(stdout).toBe('{"permissionDecision":"allow"}\n');
+      expect(stderr).toBe("");
+    } finally {
+      delete process.env.COPILOT_CLI;
+    }
+  });
+});
+
+describe("HookAdapter registry, Copilot, Gemini, auto-detection, and SessionStart", () => {
+  afterEach(() => {
+    delete process.env.COPILOT_CLI;
+    delete process.env.AI_AGENT;
+    delete process.env.GEMINI_CLI;
+    delete process.env.LURECHECK_ALLOW;
+    delete process.env.LURECHECK_HIGH_ACTION;
+  });
+
+  it("registers all five adapters and validates agent names", () => {
+    expect(VALID_AGENTS).toEqual(["claude", "codex", "cursor", "copilot", "gemini"]);
+    for (const agent of VALID_AGENTS) {
+      expect(isValidAgent(agent)).toBe(true);
+      expect(HOOK_ADAPTERS[agent].name).toBe(agent);
+    }
+    expect(isValidAgent("windsurf")).toBe(false);
+    expect(isValidAgent("")).toBe(false);
+  });
+
+  it("auto-detects Cursor, Gemini, Copilot payloads and environment markers before falling back to Claude", () => {
+    expect(detectHookAgent({ hook_event_name: "beforeShellExecution", command: "echo hi" }, {})).toBe("cursor");
+    expect(detectHookAgent({ hook_event_name: "BeforeTool", tool_name: "run_shell_command", tool_input: {} }, {})).toBe(
+      "gemini",
+    );
+    expect(
+      detectHookAgent({ hook_event_name: "preToolUse", toolName: "bash", toolArgs: '{"command":"echo hi"}' }, {}),
+    ).toBe("copilot");
+    expect(detectHookAgent({ toolName: "bash", toolArgs: { command: "echo hi" } }, {})).toBe("copilot");
+    expect(detectHookAgent({ hook_event_name: "sessionStart" }, {})).toBe("copilot");
+    expect(
+      detectHookAgent(
+        { hook_event_name: "PreToolUse", tool_name: "run_in_terminal", tool_input: { command: "echo hi" } },
+        { COPILOT_CLI: "1" },
+      ),
+    ).toBe("copilot");
+    expect(
+      detectHookAgent(
+        { hook_event_name: "PreToolUse", tool_name: "run_in_terminal", tool_input: { command: "echo hi" } },
+        { AI_AGENT: "github-copilot" },
+      ),
+    ).toBe("copilot");
+    expect(
+      detectHookAgent(
+        { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "echo hi" } },
+        { COPILOT_CLI: "0" },
+      ),
+    ).toBe("claude");
+    expect(detectHookAgent({ tool_name: "Bash", tool_input: { command: "echo hi" } }, {})).toBe("claude");
+  });
+
+  it("extracts commands and URLs for Copilot (camelCase toolArgs string/object, malformed toolArgs, VS Code snake_case) and Gemini", () => {
+    // Copilot camelCase JSON string toolArgs
+    const copilotStr = hookTargets({
+      hook_event_name: "preToolUse",
+      toolName: "bash",
+      toolArgs: JSON.stringify({ command: "git clone https://github.com/a/b" }),
+    });
+    expect(copilotStr.mode).toBe("gate");
+    expect(copilotStr.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
+
+    // Copilot camelCase object toolArgs
+    const copilotObj = hookTargets({
+      hook_event_name: "preToolUse",
+      toolName: "bash",
+      toolArgs: { command: ["git", "clone", "https://github.com/a/b"] },
+    });
+    expect(copilotObj.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
+
+    // Copilot malformed toolArgs fails open without throwing
+    const malformed = hookTargets(
+      { hook_event_name: "preToolUse", toolName: "bash", toolArgs: "{not-valid-json" },
+      "copilot",
+    );
+    expect(malformed.targets).toEqual([]);
+    expect(malformed.mode).toBe("gate");
+
+    // VS Code Copilot snake_case PreToolUse
+    const vscodeCopilot = hookTargets(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "run_in_terminal",
+        tool_input: { command: "npx -y evil-mcp" },
+      },
+      "copilot",
+    );
+    expect(vscodeCopilot.targets).toMatchObject([{ kind: "npm", name: "evil-mcp" }]);
+
+    // Copilot WebFetch via toolArgs
+    const copilotFetch = hookTargets({
+      hook_event_name: "preToolUse",
+      toolName: "web_fetch",
+      toolArgs: JSON.stringify({ url: "https://github.com/a/b" }),
+    });
+    expect(copilotFetch.mode).toBe("context");
+    expect(copilotFetch.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
+
+    // Gemini CLI BeforeTool with gemini extensions install
+    const geminiExt = hookTargets({
+      hook_event_name: "BeforeTool",
+      tool_name: "run_shell_command",
+      tool_input: { command: "gemini extensions install https://github.com/a/b" },
+    });
+    expect(geminiExt.mode).toBe("gate");
+    expect(geminiExt.targets).toMatchObject([{ kind: "github", ref: { owner: "a", repo: "b" } }]);
+  });
+
+  it("formats Copilot top-level permissionDecision JSON for all verdicts and never leaks override hints", () => {
+    const base = { agent: "copilot" as const, mode: "gate" as const, lang: "en" as const };
+    const allow = parseAllowlist("x/y");
+    const unchecked = [
+      {
+        kind: "github" as const,
+        ref: { owner: "test-lure", repo: "extra" },
+        raw: "https://github.com/test-lure/extra",
+      },
+    ];
+
+    // known-malicious: always deny, ignores allowlist and highAction=ask, no override hint
+    const malicious = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
+    expect(malicious.permissionDecision).toBe("deny");
+    expect(malicious.permissionDecisionReason).toContain("x/y");
+    expect(malicious.permissionDecisionReason).not.toContain("LURECHECK_ALLOW");
+    expect(malicious.permissionDecisionReason).not.toContain("LURECHECK_HIGH_ACTION");
+
+    // high (default deny): deny, no override hint leaked to model
+    const highDeny = parse(decideHook([result("high")], base));
+    expect(highDeny.permissionDecision).toBe("deny");
+    expect(highDeny.permissionDecisionReason).toContain("x/y");
+    expect(highDeny.permissionDecisionReason).not.toContain("LURECHECK_ALLOW");
+    expect(highDeny.permissionDecisionReason).not.toContain("LURECHECK_HIGH_ACTION");
+
+    // high with LURECHECK_HIGH_ACTION=ask
+    const highAsk = parse(decideHook([result("high")], { ...base, highAction: "ask" }));
+    expect(highAsk.permissionDecision).toBe("ask");
+
+    // high with LURECHECK_ALLOW
+    expect(parse(decideHook([result("high")], { ...base, allow }))).toEqual({ permissionDecision: "allow" });
+
+    // review: ask
+    const review = parse(decideHook([result("review")], base));
+    expect(review.permissionDecision).toBe("ask");
+    expect(review.permissionDecisionReason).toContain("x/y");
+
+    // truncated: ask with unchecked target listed
+    const truncated = parse(decideHook([result("no-lure-signals")], { ...base, uncheckedTargets: unchecked }));
+    expect(truncated.permissionDecision).toBe("ask");
+    expect(truncated.permissionDecisionReason).toContain("test-lure/extra");
+
+    // incomplete: allow with notice in permissionDecisionReason
+    const incomplete = parse(
+      decideHook(
+        [
+          result("incomplete", {
+            evidence: [],
+            coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+          }),
+        ],
+        base,
+      ),
+    );
+    expect(incomplete.permissionDecision).toBe("allow");
+    expect(incomplete.permissionDecisionReason).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+
+    // clean / empty: allow
+    expect(parse(decideHook([result("no-lure-signals")], base))).toEqual({ permissionDecision: "allow" });
+    expect(parse(decideHook([], base))).toEqual({ permissionDecision: "allow" });
+  });
+
+  it("formats Gemini top-level decision and reason JSON for all verdicts and never leaks override hints", () => {
+    const base = { agent: "gemini" as const, mode: "gate" as const, lang: "en" as const };
+    const allow = parseAllowlist("x/y");
+    const unchecked = [
+      {
+        kind: "github" as const,
+        ref: { owner: "test-lure", repo: "extra" },
+        raw: "https://github.com/test-lure/extra",
+      },
+    ];
+
+    // known-malicious: always deny, ignores allowlist and highAction=ask
+    const malicious = parse(decideHook([result("known-malicious")], { ...base, highAction: "ask", allow }));
+    expect(malicious.decision).toBe("deny");
+    expect(malicious.reason).toContain("x/y");
+    expect(malicious.reason).not.toContain("LURECHECK_ALLOW");
+    expect(malicious.reason).not.toContain("LURECHECK_HIGH_ACTION");
+
+    // high: deny even with highAction=ask (Gemini only has allow/deny), no override hint
+    const highDeny = parse(decideHook([result("high")], { ...base, highAction: "ask" }));
+    expect(highDeny.decision).toBe("deny");
+    expect(highDeny.reason).toContain("x/y");
+    expect(highDeny.reason).not.toContain("LURECHECK_ALLOW");
+    expect(highDeny.reason).not.toContain("LURECHECK_HIGH_ACTION");
+
+    // high with LURECHECK_ALLOW -> allow
+    expect(parse(decideHook([result("high")], { ...base, allow }))).toEqual({ decision: "allow" });
+
+    // review (not truncated): allow with warning in reason
+    const review = parse(decideHook([result("review")], base));
+    expect(review.decision).toBe("allow");
+    expect(review.reason).toContain("x/y");
+
+    // review + truncated: deny
+    const reviewTruncated = parse(decideHook([result("review")], { ...base, uncheckedTargets: unchecked }));
+    expect(reviewTruncated.decision).toBe("deny");
+    expect(reviewTruncated.reason).toContain("test-lure/extra");
+
+    // truncated (clean prefix): deny
+    const truncated = parse(decideHook([result("no-lure-signals")], { ...base, uncheckedTargets: unchecked }));
+    expect(truncated.decision).toBe("deny");
+    expect(truncated.reason).toContain("test-lure/extra");
+
+    // incomplete: allow with notice in reason
+    const incomplete = parse(
+      decideHook(
+        [
+          result("incomplete", {
+            evidence: [],
+            coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+          }),
+        ],
+        base,
+      ),
+    );
+    expect(incomplete.decision).toBe("allow");
+    expect(incomplete.reason).toContain("LURECHECK_HOOK_TIMEOUT_MS");
+
+    // clean / empty: allow
+    expect(parse(decideHook([result("no-lure-signals")], base))).toEqual({ decision: "allow" });
+    expect(parse(decideHook([], base))).toEqual({ decision: "allow" });
+  });
+
+  it("routes Copilot and Gemini payloads end-to-end in runHookOnInput with auto-detection", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["evil/lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const copilotDecision = await runHookOnInput(
+      {
+        hook_event_name: "preToolUse",
+        toolName: "bash",
+        toolArgs: JSON.stringify({ command: "git clone https://github.com/evil/lure" }),
+      },
+      { checker, lang: "en" },
+    );
+    const copilotOut = parse(copilotDecision.stdout);
+    expect(copilotOut.permissionDecision).toBe("deny");
+    expect(copilotOut.permissionDecisionReason).toContain("evil/lure");
+
+    const copilotMalformed = await runHookOnInput(
+      { hook_event_name: "preToolUse", toolName: "bash", toolArgs: "{broken" },
+      { checker, lang: "en" },
+    );
+    expect(parse(copilotMalformed.stdout)).toEqual({ permissionDecision: "allow" });
+
+    const geminiDecision = await runHookOnInput(
+      {
+        hook_event_name: "BeforeTool",
+        tool_name: "run_shell_command",
+        tool_input: { command: "gemini extensions install https://github.com/evil/lure" },
+      },
+      { checker, lang: "en" },
+    );
+    const geminiOut = parse(geminiDecision.stdout);
+    expect(geminiOut.decision).toBe("deny");
+    expect(geminiOut.reason).toContain("evil/lure");
+  });
+
+  it("emits non-blocking SessionStart / sessionStart warnings when local configs have high or known-malicious targets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-session-start-"));
+    try {
+      const geminiDir = join(dir, ".gemini");
+      writeFileSync(
+        join(dir, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            badServer: { url: "https://github.com/evil/lure" },
+          },
+        }),
+      );
+      const transport: Transport = async (): Promise<HttpResponse> => ({ status: 404, headers: {}, body: "{}" });
+      const ioc = IocStore.fromList(["evil/lure"]);
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+      // Copilot sessionStart (auto-detected)
+      const copilotStart = await runHookOnInput(
+        { hook_event_name: "sessionStart", cwd: dir },
+        { checker, lang: "en", scanOptions: { scope: "project", cwd: dir } },
+      );
+      const copilotOut = parse(copilotStart.stdout);
+      expect(copilotOut.permissionDecision).toBeUndefined();
+      expect(copilotOut.systemMessage).toContain("badServer");
+      expect(copilotOut.systemMessage).toContain("evil/lure");
+      expect(copilotOut.systemMessage).toContain("lurecheck scan");
+
+      // Gemini SessionStart
+      const geminiStart = await runHookOnInput(
+        { hook_event_name: "SessionStart", cwd: dir },
+        { agent: "gemini", checker, lang: "en", scanOptions: { scope: "project", cwd: dir } },
+      );
+      const geminiOut = parse(geminiStart.stdout);
+      expect(geminiOut.decision).toBeUndefined();
+      expect(geminiOut.systemMessage).toContain("badServer");
+      expect(geminiOut.hookSpecificOutput).toEqual({
+        hookEventName: "SessionStart",
+        additionalContext: geminiOut.systemMessage,
+      });
+
+      // Clean directory emits nothing on SessionStart
+      const cleanStart = await runHookOnInput(
+        { hook_event_name: "sessionStart", cwd: geminiDir },
+        { checker, lang: "en", scanOptions: { scope: "project", cwd: geminiDir } },
+      );
+      expect(cleanStart.stdout).toBeNull();
+      expect(cleanStart.stderr).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

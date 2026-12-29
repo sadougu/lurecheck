@@ -1,33 +1,27 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
+import {
+  type Agent,
+  detectHookAgent,
+  detectHookAgentFromEnv,
+  getHookAdapter,
+  HOOK_ADAPTERS,
+  type HookAdapter,
+  type HookInput,
+  type HookOutput,
+  isValidAgent,
+  VALID_AGENTS,
+} from "./hook-adapters.js";
 import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
+import { type ScanOptions, scanLocalConfigs } from "./scan.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
 import { githubWebUrlRef, parseTarget, refKey } from "./target.js";
-import type { CheckResult, Lang, Target } from "./types.js";
+import type { CheckResult, Lang, ScannedEntry, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
-export type Agent = "claude" | "codex" | "cursor";
-
-export const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor"];
-
-const CURSOR_ALLOW_JSON = JSON.stringify({ permission: "allow" });
-
-export interface HookInput {
-  hook_event_name?: string;
-  tool_name?: string;
-  tool_input?: { command?: string | string[]; url?: string; [k: string]: unknown };
-  /** Cursor beforeShellExecution */
-  command?: string;
-  [k: string]: unknown;
-}
-
-export interface HookOutput {
-  /** What to print on stdout (nothing when null). */
-  stdout: string | null;
-  /** Optional warning to print on stderr (nothing when null). */
-  stderr: string | null;
-}
+export type { Agent, HookAdapter, HookInput, HookOutput };
+export { detectHookAgent, getHookAdapter, HOOK_ADAPTERS, isValidAgent, VALID_AGENTS };
 
 export interface HookDecision {
   /** What to print on stdout (nothing when null). */
@@ -35,12 +29,6 @@ export interface HookDecision {
   /** Optional warning to print on stderr (e.g. Codex incomplete notice). */
   stderr?: string | null;
   results: CheckResult[];
-}
-
-function rawCommandOf(input: HookInput): string | string[] | null {
-  const c = input.tool_input?.command ?? input.command;
-  if (Array.isArray(c)) return c.filter((x): x is string => typeof x === "string");
-  return typeof c === "string" ? c : null;
 }
 
 export interface HookTargetsResult {
@@ -51,16 +39,16 @@ export interface HookTargetsResult {
   uncheckedTargets: Target[];
 }
 
-export function hookTargets(input: HookInput): HookTargetsResult {
-  const tool = input.tool_name ?? "";
-  if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
-    const url = input.tool_input.url;
+export function hookTargets(input: HookInput, agent?: Agent): HookTargetsResult {
+  const adapter = getHookAdapter(agent ?? detectHookAgent(input));
+  const fetchUrl = adapter.extractFetchUrl(input);
+  if (fetchUrl !== null) {
     // Only repository pages, not raw files or API calls.
-    const ref = githubWebUrlRef(url);
-    const targets: Target[] = ref ? [{ kind: "github", ref, raw: url }] : [];
+    const ref = githubWebUrlRef(fetchUrl);
+    const targets: Target[] = ref ? [{ kind: "github", ref, raw: fetchUrl }] : [];
     return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
   }
-  const cmd = rawCommandOf(input);
+  const cmd = adapter.extractCommand(input);
   if (!cmd || (Array.isArray(cmd) && cmd.length === 0)) {
     return { targets: [], mode: "gate", truncated: false, totalCount: 0, uncheckedTargets: [] };
   }
@@ -263,6 +251,7 @@ export interface DecideHookOptions {
 
 /** Pure decision logic returning both stdout and optional stderr warning (e.g. Codex incomplete notices). */
 export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOptions): HookOutput {
+  const adapter = getHookAdapter(opts.agent);
   const unchecked = opts.uncheckedTargets ?? [];
   const isTruncated = unchecked.length > 0;
   const allow = opts.allow;
@@ -272,7 +261,7 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       : results;
   // An allowed target clears only itself: targets nobody checked still need an answer.
   if (effective.length === 0 && !isTruncated) {
-    return { stdout: opts.agent === "cursor" ? CURSOR_ALLOW_JSON : null, stderr: null };
+    return adapter.formatAllow();
   }
   const worst =
     effective.length > 0
@@ -286,18 +275,14 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
   const isReview = v === "review";
 
   if (opts.mode === "context") {
-    if (!isKnownMalicious && !isHeuristicHigh && !isReview && !isTruncated) return { stdout: null, stderr: null };
+    if (!isKnownMalicious && !isHeuristicHigh && !isReview && !isTruncated) {
+      return adapter.formatContext(null);
+    }
     const ctx =
       isKnownMalicious || isHeuristicHigh || isReview
         ? reasonText(effective, lang, reasonOpts)
         : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
-    return {
-      stdout:
-        opts.agent === "claude"
-          ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: ctx } })
-          : null,
-      stderr: null,
-    };
+    return adapter.formatContext(ctx);
   }
 
   if (isKnownMalicious || isHeuristicHigh || isReview) {
@@ -307,95 +292,27 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
-    if (opts.agent === "cursor") {
-      // Cursor reads the snake_case names only; anything else is dropped without a warning.
-      const userMessage = userHint ? `${reason}\n${userHint}` : reason;
-      return {
-        stdout: JSON.stringify({ permission: action, user_message: userMessage, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      // Codex hooks only support deny; a review result is left to Codex's own approval flow
-      // unless targets were truncated and remain unchecked.
-      return {
-        stdout:
-          isKnownMalicious || isHeuristicHigh || isTruncated
-            ? JSON.stringify({
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason: reason,
-                },
-              })
-            : null,
-        stderr: null,
-      };
-    }
-    // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
-    return {
-      stdout: JSON.stringify({
-        ...(userHint ? { systemMessage: userHint } : {}),
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: action,
-          permissionDecisionReason: reason,
-        },
-      }),
-      stderr: null,
-    };
+    return adapter.formatGate({
+      action,
+      reason,
+      userHint,
+      isKnownMalicious,
+      isHeuristicHigh,
+      isReview,
+      isTruncated,
+    });
   }
 
   if (isTruncated) {
     const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin });
-    if (opts.agent === "cursor") {
-      return {
-        stdout: JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "codex") {
-      return {
-        stdout: JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: "PreToolUse",
-            permissionDecision: "deny",
-            permissionDecisionReason: reason,
-          },
-        }),
-        stderr: null,
-      };
-    }
-    return {
-      stdout: JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "ask",
-          permissionDecisionReason: reason,
-        },
-      }),
-      stderr: null,
-    };
+    return adapter.formatTruncated(reason);
   }
 
   if (v === "incomplete" && worst) {
     const note = incompleteNotice(worst, lang);
-    if (opts.agent === "claude") {
-      return {
-        stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } }),
-        stderr: null,
-      };
-    }
-    if (opts.agent === "cursor") {
-      return {
-        stdout: JSON.stringify({ permission: "allow", user_message: note, agent_message: note }),
-        stderr: null,
-      };
-    }
-    // Codex PreToolUse stdout is deny-only; emit the fail-open warning on stderr instead.
-    return { stdout: null, stderr: note };
+    return adapter.formatIncomplete(note);
   }
-  return { stdout: opts.agent === "cursor" ? CURSOR_ALLOW_JSON : null, stderr: null };
+  return adapter.formatAllow();
 }
 
 /** Pure decision logic, shared by the hook entry point and tests. */
@@ -436,21 +353,97 @@ function parsePositiveMs(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+function sessionStartWarning(entries: ScannedEntry[], lang: Lang): string {
+  const shown = entries.slice(0, 5).map((e) => {
+    const name = sanitizeInlineText(e.name, 80);
+    const subject = resultSubject(e.result);
+    const label = VERDICT_LABEL[e.verdict][lang];
+    return lang === "zh" ? `${name}（${subject}，${label}）` : `${name} (${subject}, ${label})`;
+  });
+  const extra = entries.length - shown.length;
+  const list =
+    extra > 0
+      ? lang === "zh"
+        ? `${shown.join("、")} 等 ${entries.length} 个`
+        : `${shown.join(", ")} (+${extra} more)`
+      : shown.join(lang === "zh" ? "、" : ", ");
+  return lang === "zh"
+    ? `[lurecheck] 本地配置警告：在 MCP 配置或 skill 中发现 ${entries.length} 个高风险目标：${list}。运行 \`lurecheck scan\` 查看详情。`
+    : `[lurecheck] Local config warning: found ${entries.length} high-risk target(s) in MCP configs/skills: ${list}. Run \`lurecheck scan\` for details.`;
+}
+
+async function runSessionStartHook(
+  adapter: HookAdapter,
+  input: HookInput,
+  opts: { checker?: Checker; lang: Lang; timeoutMs: number; scanOptions?: ScanOptions },
+): Promise<HookDecision> {
+  const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
+  const scanOpts: ScanOptions = {
+    ...(typeof input.cwd === "string" && input.cwd.trim() ? { cwd: input.cwd } : {}),
+    ...opts.scanOptions,
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = scanLocalConfigs(checker, scanOpts);
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), opts.timeoutMs);
+    timer.unref();
+  });
+  try {
+    const report = await Promise.race([run, timeout]);
+    if (!report) {
+      run.catch(() => {});
+      if (!opts.checker) checker.dispose();
+      return { stdout: null, results: [] };
+    }
+    const risky = report.results.filter((e) => e.verdict === "high" || e.verdict === "known-malicious");
+    const warning = risky.length > 0 ? sessionStartWarning(risky, opts.lang) : null;
+    const { stdout, stderr } = adapter.formatSessionStart(warning);
+    return {
+      stdout,
+      ...(stderr ? { stderr } : {}),
+      results: report.results.map((e) => e.result),
+    };
+  } catch {
+    return { stdout: null, results: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runHookOnInput(
   input: HookInput,
-  opts: { agent?: Agent; checker?: Checker; lang?: Lang; timeoutMs?: number; plugin?: boolean } = {},
+  opts: {
+    agent?: Agent;
+    checker?: Checker;
+    lang?: Lang;
+    timeoutMs?: number;
+    plugin?: boolean;
+    env?: NodeJS.ProcessEnv;
+    scanOptions?: ScanOptions;
+  } = {},
 ): Promise<HookDecision> {
-  const agent: Agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
+  const agent: Agent = opts.agent ?? detectHookAgent(input, opts.env);
+  const adapter = getHookAdapter(agent);
   const lang = opts.lang ?? detectLang(null);
-  const plugin = opts.plugin ?? isPluginEnv();
-  const { targets, mode, uncheckedTargets } = hookTargets(input);
+  const plugin = opts.plugin ?? isPluginEnv(opts.env);
+  const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15000);
+
+  if (adapter.isSessionStart(input)) {
+    return runSessionStartHook(adapter, input, {
+      checker: opts.checker,
+      lang,
+      timeoutMs,
+      scanOptions: opts.scanOptions,
+    });
+  }
+
+  const { targets, mode, uncheckedTargets } = hookTargets(input, agent);
   if (targets.length === 0 && uncheckedTargets.length === 0) {
     const { stdout, stderr } = decideHookWithStderr([], { agent, mode, lang, plugin });
     return { stdout, ...(stderr ? { stderr } : {}), results: [] };
   }
 
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
-  const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15000);
   const ac = new AbortController();
   const run = Promise.all(targets.map((t) => checker.check(t, { signal: ac.signal })));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -512,10 +505,6 @@ interface ParsedHookArgs {
   help: boolean;
 }
 
-function isValidAgent(value: string): value is Agent {
-  return value === "claude" || value === "codex" || value === "cursor";
-}
-
 function parseHookArgs(argv: string[]): ParsedHookArgs {
   const parsed: ParsedHookArgs = { plugin: false, help: false };
   for (let i = 0; i < argv.length; i++) {
@@ -552,7 +541,7 @@ function parseHookArgs(argv: string[]): ParsedHookArgs {
   return parsed;
 }
 
-/** `lurecheck hook [--agent claude|codex|cursor] [--plugin]`. Never blocks a command because lurecheck itself failed. */
+/** `lurecheck hook [--agent claude|codex|cursor|copilot|gemini] [--plugin]`. Never blocks a command because lurecheck itself failed. */
 export async function runHook(argv: string[] = process.argv.slice(3)): Promise<number> {
   const args = parseHookArgs(argv);
   const lang = detectLang(null);
@@ -570,13 +559,18 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
     process.stderr.write(`${msg}\n`);
   }
 
-  const agent = args.agent;
   const plugin = args.plugin || isPluginEnv();
-  let effectiveAgent: Agent | undefined = agent;
+  const envAgent = args.agent ?? detectHookAgentFromEnv();
+  let effectiveAgent: Agent | undefined = args.agent;
+  const writeFailOpenAllow = (agent: Agent | undefined) => {
+    if (!agent) return;
+    const allow = getHookAdapter(agent).formatAllow().stdout;
+    if (allow) process.stdout.write(`${allow}\n`);
+  };
   try {
     const raw = await readStdin();
     if (!raw.trim()) {
-      if (effectiveAgent === "cursor") process.stdout.write(`${CURSOR_ALLOW_JSON}\n`);
+      writeFailOpenAllow(envAgent);
       return 0;
     }
     const parsed: unknown = JSON.parse(raw);
@@ -584,16 +578,13 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
       throw new Error("expected a JSON object on stdin");
     }
     const input = parsed as HookInput;
-    if (!effectiveAgent && input.hook_event_name === "beforeShellExecution") {
-      effectiveAgent = "cursor";
-    }
+    effectiveAgent = args.agent ?? detectHookAgent(input);
     const { stdout, stderr } = await runHookOnInput(input, { agent: effectiveAgent, plugin });
     if (stderr) process.stderr.write(`${stderr}\n`);
-    const out = stdout ?? (effectiveAgent === "cursor" ? CURSOR_ALLOW_JSON : null);
-    if (out) process.stdout.write(`${out}\n`);
+    if (stdout) process.stdout.write(`${stdout}\n`);
   } catch (err) {
     process.stderr.write(`lurecheck hook: ${err instanceof Error ? err.message : String(err)}\n`);
-    if (effectiveAgent === "cursor") process.stdout.write(`${CURSOR_ALLOW_JSON}\n`);
+    writeFailOpenAllow(effectiveAgent ?? envAgent);
   }
   return 0;
 }

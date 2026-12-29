@@ -698,7 +698,7 @@ function cliHelpText(version, lang) {
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
-  lurecheck hook [--agent claude|codex|cursor]
+  lurecheck hook [--agent claude|codex|cursor|copilot|gemini]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
   lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
@@ -714,7 +714,7 @@ Usage
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
-  lurecheck hook [--agent claude|codex|cursor]
+  lurecheck hook [--agent claude|codex|cursor|copilot|gemini]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc                  refresh the public malicious-repo lists
@@ -725,14 +725,14 @@ GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 reque
 function hookHelpText(lang) {
   if (lang === "zh") {
     return `\u7528\u6CD5
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot|gemini] [--plugin]
 
 \u8BF4\u660E
-  \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 Agent \u7684 PreToolUse / beforeShellExecution hook JSON\uFF0C\u68C0\u67E5\u547D\u4EE4\u6216 URL \u4E2D\u7684\u76EE\u6807\u6765\u6E90\u3002
+  \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 Agent \u7684 PreToolUse / preToolUse / BeforeTool / beforeShellExecution / SessionStart hook JSON\uFF0C\u68C0\u67E5\u547D\u4EE4\u3001URL \u6216\u672C\u5730\u914D\u7F6E\u4E2D\u7684\u76EE\u6807\u6765\u6E90\u3002
   \u68C0\u67E5\u51FA\u9519\u3001\u8D85\u65F6\u6216\u6570\u636E\u4E0D\u5168\u65F6\u4FDD\u6301 fail-open\uFF08\u4E0D\u963B\u585E\u547D\u4EE4\uFF09\u3002
 
 \u9009\u9879
-  --agent <name>   \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex \u6216 cursor\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
+  --agent <name>   \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex\u3001cursor\u3001copilot \u6216 gemini\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
   --plugin         \u4EE5 Claude Code \u63D2\u4EF6\u6A21\u5F0F\u8F93\u51FA\u6392\u67E5\u5EFA\u8BAE
   -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
 
@@ -743,14 +743,14 @@ function hookHelpText(lang) {
   LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u9AD8\u98CE\u9669\u751F\u6548\uFF09`;
   }
   return `Usage
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot|gemini] [--plugin]
 
 Description
-  Reads agent PreToolUse / beforeShellExecution hook JSON from stdin and checks target provenance.
+  Reads agent PreToolUse / preToolUse / BeforeTool / beforeShellExecution / SessionStart hook JSON from stdin and checks target provenance.
   Stays fail-open on runtime errors, timeouts, or incomplete checks.
 
 Options
-  --agent <name>   Agent protocol: claude, codex, or cursor (auto-detected by default)
+  --agent <name>   Agent protocol: claude, codex, cursor, copilot, or gemini (auto-detected by default)
   --plugin         Format inspection hints for Claude Code plugin mode
   -h, --help       Show this help message
 

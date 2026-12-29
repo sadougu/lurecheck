@@ -157,13 +157,17 @@ describe("cli", () => {
     });
 
     expect(await main(["--help", "--lang", "en"])).toBe(0);
-    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]"),
+    );
 
     expect(await main(["--help", "--lang", "zh"])).toBe(0);
-    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]"),
+    );
 
     expect(await main(["hook", "--help"])).toBe(0);
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot|gemini]");
   });
 
   it("scans explicit MCP config files with recorded fixtures and returns worst exit code", async () => {
