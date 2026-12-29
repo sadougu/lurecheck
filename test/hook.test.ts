@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
@@ -13,7 +14,6 @@ import {
   runHook,
   runHookOnInput,
 } from "../src/hook.js";
-import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
 import {
   githubRefFromString,
@@ -133,6 +133,10 @@ describe("decideHook", () => {
     expect(parse(decideHook([result("high")], { ...base, agent: "codex" })).hookSpecificOutput.permissionDecision).toBe(
       "deny",
     );
+    expect(
+      parse(decideHook([result("high")], { ...base, agent: "codex", highAction: "ask" })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("deny");
   });
 
   it("writes the reason in Chinese when asked", () => {
@@ -140,10 +144,8 @@ describe("decideHook", () => {
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("高风险");
   });
 
-  it("identifies spoofed npm packages in hook headers, oneLineReason, incomplete notices, and inspect commands", () => {
+  it("identifies spoofed npm packages in hook headers, incomplete notices, and inspect commands", () => {
     const spoofed = spoofedNpmResult("high");
-    expect(oneLineReason(spoofed, "en")).toContain("evil-mcp → github/github-mcp-server");
-    expect(oneLineReason(spoofed, "zh")).toContain("evil-mcp → github/github-mcp-server");
 
     const denyEn = parse(decideHook([spoofed], base)).hookSpecificOutput.permissionDecisionReason as string;
     expect(denyEn).toContain("evil-mcp → github/github-mcp-server: HIGH RISK — do not install");
@@ -224,7 +226,7 @@ describe("decideHook", () => {
     expect(cliEn).not.toContain("npx lurecheck check");
 
     const hooksJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, "..", "plugin", "hooks", "hooks.json"), "utf8"),
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "plugin", "hooks", "hooks.json"), "utf8"),
     ) as {
       hooks: { PreToolUse: { hooks: { command: string }[] }[] };
     };
@@ -632,6 +634,40 @@ describe("decideHook", () => {
       }
     }
   });
+
+  it("escalates depth-truncated commands without empty target lists across Claude, Cursor, and Codex", () => {
+    const claude = parse(decideHook([], { ...base, depthExceeded: true }));
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).not.toContain("Unchecked targets");
+    expect(claude.hookSpecificOutput.permissionDecisionReason).not.toContain("Details: lurecheck check");
+
+    const claudeZh = parse(decideHook([], { ...base, lang: "zh", depthExceeded: true }));
+    expect(claudeZh.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).toContain("深度限制");
+    expect(claudeZh.hookSpecificOutput.permissionDecisionReason).not.toContain("未检查的目标");
+
+    const cursor = parse(decideHook([], { ...base, agent: "cursor", depthExceeded: true }));
+    expect(cursor.permission).toBe("ask");
+    expect(cursor.user_message).toContain("depth limit");
+    expect(cursor.agent_message).toContain("depth limit");
+
+    const codex = parse(decideHook([], { ...base, agent: "codex", depthExceeded: true }));
+    expect(codex.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codex.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    // Codex also denies when a review verdict is combined with depthExceeded.
+    const codexReview = parse(decideHook([result("review")], { ...base, agent: "codex", depthExceeded: true }));
+    expect(codexReview.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexReview.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    // Allowlisting the checked target still escalates when depth was exceeded.
+    const allowlisted = parse(
+      decideHook([result("high")], { ...base, allow: parseAllowlist("x/y"), depthExceeded: true }),
+    );
+    expect(allowlisted.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(allowlisted.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+  });
 });
 
 describe("hookTargets", () => {
@@ -724,6 +760,8 @@ describe("hookTargets", () => {
       "npm install -g typescript@npm:test-lure-pkg",
       "npm i -fg test-lure-pkg",
       "npx -ptest-lure-pkg tsc",
+      "npx --loglevel silent test-lure-pkg",
+      "npm --loglevel silent install -g test-lure-pkg",
     ];
     for (const command of npmCases) {
       const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
@@ -736,6 +774,8 @@ describe("hookTargets", () => {
       'bash -o errexit -c "git clone https://github.com/test-lure/blocked-repo"',
       'eval "git clone https://github.com/test-lure/blocked-repo"',
       'bash <<< "git clone https://github.com/test-lure/blocked-repo"',
+      "npx skills add -a claude-code test-lure/blocked-repo",
+      "gh repo clone -u upstream test-lure/blocked-repo",
     ];
     for (const command of ghCases) {
       const { targets, mode } = hookTargets({ tool_name: "Bash", tool_input: { command } });
@@ -762,9 +802,29 @@ describe("hookTargets", () => {
       "git clone https://github.com/benign-org/repo1";
     const repeatedRes = hookTargets({ tool_name: "Bash", tool_input: { command: repeatedCmd } });
     expect(repeatedRes.truncated).toBe(false);
+    expect(repeatedRes.depthExceeded).toBe(false);
     expect(repeatedRes.totalCount).toBe(1);
     expect(repeatedRes.targets).toHaveLength(1);
     expect(repeatedRes.uncheckedTargets).toEqual([]);
+  });
+
+  it("propagates depthExceeded and truncated for deeply nested shell wrappers", () => {
+    const deep = hookTargets({
+      tool_name: "Bash",
+      tool_input: { command: "eval eval eval eval git clone https://github.com/example-lure/malicious-repo" },
+    });
+    expect(deep.mode).toBe("gate");
+    expect(deep.targets).toEqual([]);
+    expect(deep.uncheckedTargets).toEqual([]);
+    expect(deep.truncated).toBe(true);
+    expect(deep.depthExceeded).toBe(true);
+
+    const benign = hookTargets({
+      tool_name: "Bash",
+      tool_input: { command: "eval eval eval sh --version" },
+    });
+    expect(benign.truncated).toBe(false);
+    expect(benign.depthExceeded).toBe(false);
   });
 
   it("extracts targets from scaffolding, flag-prefixed skills add, python -m pip, and gh ext install commands", () => {
@@ -798,6 +858,42 @@ describe("runHookOnInput", () => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
     delete process.env.LURECHECK_ALLOW;
     delete process.env.LURECHECK_HIGH_ACTION;
+  });
+
+  it("escalates four-layer nested shell wrappers in Claude, Cursor, and Codex modes", async () => {
+    const cmd = "eval eval eval eval git clone https://github.com/example-lure/malicious-repo";
+
+    const claude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: cmd } },
+      { agent: "claude", lang: "en" },
+    );
+    expect(claude.results).toEqual([]);
+    const claudeOut = parse(claude.stdout);
+    expect(claudeOut.hookSpecificOutput.permissionDecision).toBe("ask");
+    expect(claudeOut.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
+
+    const cursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: cmd },
+      { agent: "cursor", lang: "en" },
+    );
+    expect(cursor.results).toEqual([]);
+    const cursorOut = parse(cursor.stdout);
+    expect(cursorOut.permission).toBe("ask");
+    expect(cursorOut.user_message).toContain("depth limit");
+
+    const codex = await runHookOnInput(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: ["bash", "-lc", "eval eval eval git clone https://github.com/example-lure/malicious-repo"],
+        },
+      },
+      { agent: "codex", lang: "en" },
+    );
+    expect(codex.results).toEqual([]);
+    const codexOut = parse(codex.stdout);
+    expect(codexOut.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(codexOut.hookSpecificOutput.permissionDecisionReason).toContain("depth limit");
   });
 
   it("detects plugin execution via CLAUDE_PLUGIN_ROOT and preserves npmPackage on timeout", async () => {
@@ -1424,6 +1520,29 @@ describe("runHookOnInput", () => {
     expect(parse(cursorClean.stdout).permission).toBe("allow");
   });
 
+  it("denies IOC-listed repositories even when option-value flags precede the target", async () => {
+    const transport: Transport = async () => ({ status: 404, headers: {}, body: "{}" });
+    const ioc = IocStore.fromList(["example-owner/example-lure"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    const commands = [
+      "npx --loglevel silent example-owner/example-lure",
+      "npm --loglevel silent install -g example-owner/example-lure",
+      "npx skills add -a claude-code example-owner/example-lure",
+      "gh repo clone -u upstream example-owner/example-lure",
+    ];
+    for (const command of commands) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(decision.results[0]?.verdict, command).toBe("known-malicious");
+      const out = parse(decision.stdout);
+      expect(out.hookSpecificOutput.permissionDecision, command).toBe("deny");
+      expect(out.hookSpecificOutput.permissionDecisionReason, command).toContain("example-owner/example-lure");
+    }
+  });
+
   it("emits a fail-open Claude Code additionalContext warning when npm lookup fails due to network or 5xx errors", async () => {
     for (const transport of [
       (async () => {
@@ -1528,6 +1647,79 @@ describe("runHookOnInput", () => {
     }
   });
 
+  it("denies download here-strings when stdin supplies URLs or config, while allowing request-body here-strings", async () => {
+    const transport: Transport = async (url) => {
+      const m = url.match(/\/repos\/([^/]+)\/([^/?#]+)(\/.*)?$/);
+      if (m && m[1] === "benign-org") {
+        const [, owner, repo, rest = ""] = m;
+        if (!rest) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: `${owner}/${repo}`,
+              owner: { login: owner, type: "Organization" },
+              name: repo,
+              stargazers_count: 100,
+              forks_count: 10,
+              subscribers_count: 10,
+              open_issues_count: 5,
+              has_issues: true,
+              default_branch: "main",
+              created_at: "2022-01-01T00:00:00Z",
+              pushed_at: "2026-11-01T00:00:00Z",
+            }),
+          };
+        }
+        if (rest === "/readme") return { status: 200, headers: {}, body: "# Clean repo" };
+        if (rest.startsWith("/commits")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/git/trees")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+        if (rest.startsWith("/releases")) return { status: 200, headers: {}, body: "[]" };
+        if (rest.startsWith("/stargazers/history")) return { status: 200, headers: {}, body: "[]" };
+      }
+      if (url.includes("/users/") || url.includes("/orgs/")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"benign-org","type":"Organization","created_at":"2020-01-01T00:00:00Z","followers":50,"public_repos":10}',
+        };
+      }
+      if (url.includes("/search/")) return { status: 200, headers: {}, body: '{"items":[]}' };
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const cmd of [
+      'curl -sSL -K - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl --config=- <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -sSLK - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -d @- -K - <<< "url = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'wget -qO- -i - <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'wget --input-file=- <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'aria2c -i - <<< "https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+      'curl -K - <<< "url = https://github.com/benign-org/repo1/raw/main/a.sh\nurl = https://github.com/test-lure/blocked-repo/raw/main/install.sh"',
+    ]) {
+      const out = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: cmd } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      expect(parse(out.stdout)?.hookSpecificOutput?.permissionDecision, cmd).toBe("deny");
+    }
+
+    const requestBody = await runHookOnInput(
+      {
+        tool_name: "Bash",
+        tool_input: {
+          command: `curl -d @- https://example.com/hook <<< '{"repo":"https://github.com/test-lure/blocked-repo"}'`,
+        },
+      },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(requestBody.stdout).toBeNull();
+  });
+
   it("surfaces timeout notice via Cursor allow messages and Codex stderr", async () => {
     const transport: Transport = (_url, _headers, signal) =>
       new Promise<HttpResponse>((_resolve, reject) => {
@@ -1613,6 +1805,16 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     expect(await runHook(["--agent", "claude"])).toBe(0);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
+
+    // Localized Chinese error on non-object JSON stdin while remaining fail-open
+    stdout = "";
+    stderr = "";
+    process.env.LURECHECK_LANG = "zh";
+    mockStdin("[]");
+    expect(await runHook(["--agent", "claude"])).toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("lurecheck hook: 标准输入应为 JSON 对象");
+    expect(stderr).not.toContain("expected a JSON object on stdin");
   });
 
   it("prints usage and exits 0 for --help and -h", async () => {

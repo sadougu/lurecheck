@@ -2,13 +2,15 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-3N5KZ6EX.mjs";
+} from "./chunk-R26FREPL.mjs";
 import {
-  VERDICT_LABEL,
   detectLang,
+  failureHint,
   formatResult,
-  formatScanReport
-} from "./chunk-BECER4J2.mjs";
+  formatScanReport,
+  resultSubject,
+  verdictLabel
+} from "./chunk-DWHJW36T.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,10 +19,13 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   extractTargetsDetailed,
+  formatCollectorName,
+  formatTargetLabel,
   localizeCheckError,
+  localizeUnreadableError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-MDKWUJQE.mjs";
+} from "./chunk-A546U5MH.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36773,9 +36778,6 @@ var scanReportOutputShape = {
   uncheckedTargets: external_exports.array(external_exports.string())
 };
 var MAX_COMMAND_TARGETS = 5;
-function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 var MAX_DATA_ITEMS = 10;
 var MAX_DATA_DEPTH = 3;
 function boundedData(value, depth = 0) {
@@ -36839,7 +36841,11 @@ function serializeScanReport(report, lang) {
       ...serializeResult(entry.result, lang)
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    unreadable: report.unreadable.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1e3),
+      agent: entry.agent,
+      error: sanitizeInlineText(localizeUnreadableError(entry, lang), 300)
+    })),
     truncated: report.truncated,
     uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t))
   };
@@ -36848,17 +36854,22 @@ function resolveLang(lang) {
   return lang ?? detectLang(null);
 }
 function formatEdgeNote(r, lang) {
-  const label = VERDICT_LABEL[r.verdict][lang];
   const error62 = localizeCheckError(r, lang);
-  if (error62) {
-    const cleanErr = sanitizeInlineText(error62, 300);
-    return lang === "zh" ? `${label}\uFF08${cleanErr}\uFF09` : cleanErr;
-  }
+  if (error62) return sanitizeInlineText(error62, 300);
+  const parts = [];
   if (r.verdict === "incomplete" && r.coverage.missing.length > 0) {
-    const missing = r.coverage.missing.map((m) => sanitizeInlineText(m, 80)).join(", ");
-    return lang === "zh" ? `${label}\uFF08\u7F3A\u5C11\uFF1A${missing}\uFF09` : `${label} (missing: ${missing})`;
+    const missingSep = lang === "zh" ? "\u3001" : ", ";
+    const missing = r.coverage.missing.map((m) => sanitizeInlineText(formatCollectorName(m, lang), 80)).join(missingSep);
+    parts.push(lang === "zh" ? `\u7F3A\u5C11\uFF1A${missing}` : `missing: ${missing}`);
   }
-  return label;
+  const reason = r.failureReason ?? (r.coverage.reason && r.coverage.reason !== "fetch-errors" ? r.coverage.reason : void 0);
+  if (reason) {
+    const rawResetAt = r.resetAt ?? r.coverage.resetAt;
+    const resetAt = rawResetAt ? sanitizeInlineText(rawResetAt, 80) : void 0;
+    const hint = failureHint(reason, lang, resetAt);
+    if (hint) parts.push(sanitizeInlineText(hint, 300));
+  }
+  return parts.join(lang === "zh" ? "\uFF1B" : "; ");
 }
 var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
 function trustWeight(r) {
@@ -36873,7 +36884,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "check_repo",
     {
       title: "Check a repository, skill or MCP server before installing it",
-      description: "Checks whether a GitHub repository (or the repo behind an npm package) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
+      description: "Checks whether a GitHub repository (or the repo behind an npm or PyPI package, e.g. npm:<package> or pypi:<package>) is a lure or an impersonation: downloadable-archive READMEs, copied commit history, bought stars, look-alike owners, known-malicious lists, plus trust signals such as verified organizations and the official MCP Registry. Call this before recommending, cloning or installing any repo, agent skill, plugin or MCP server. " + GUIDANCE,
       inputSchema: {
         target: external_exports.string().describe("owner/repo, a GitHub URL, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
@@ -36904,10 +36915,17 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     },
     async ({ command, lang }) => {
       const activeLang = resolveLang(lang);
-      const { targets, truncated, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
+      const { targets, truncated, depthExceeded, totalCount, uncheckedTargets } = extractTargetsDetailed(command, {
         limit: MAX_COMMAND_TARGETS
       });
+      const depthWarning = activeLang === "zh" ? "\u8B66\u544A\uFF1A\u547D\u4EE4\u7684 shell \u5D4C\u5957\u5C42\u6570\u8D85\u51FA\u4E86\u68C0\u67E5\u6DF1\u5EA6\u9650\u5236\uFF0C\u90E8\u5206\u5D4C\u5957\u5B50\u547D\u4EE4\u672A\u80FD\u68C0\u67E5\u3002" : "WARNING: Command exceeded the shell nesting inspection depth limit; nested subcommands could not be inspected.";
       if (targets.length === 0) {
+        if (truncated) {
+          return {
+            content: [{ type: "text", text: depthWarning }],
+            structuredContent: { results: [], truncated: true, totalTargets: totalCount, uncheckedTargets: [] }
+          };
+        }
         const emptyText = activeLang === "zh" ? "\u672A\u5728\u8BE5\u547D\u4EE4\u4E2D\u53D1\u73B0 GitHub \u4ED3\u5E93\u3001npm \u5305\u6216 PyPI \u5305\u3002" : "No GitHub repository, npm package or PyPI package found in this command.";
         return {
           content: [{ type: "text", text: emptyText }],
@@ -36916,10 +36934,13 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       const textParts = results.map((r) => formatResult(r, activeLang, false));
-      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
-      if (truncated) {
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetLabel(t)));
+      if (uncheckedIds.length > 0) {
         const warning = activeLang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
         textParts.push(warning);
+      }
+      if (depthExceeded) {
+        textParts.push(depthWarning);
       }
       return {
         content: [{ type: "text", text: textParts.join("\n\n") }],
@@ -36936,9 +36957,9 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "rank_candidates",
     {
       title: "Rank candidate repositories by provenance",
-      description: "When a search turns up several repos, skills or MCP servers that claim to do the same thing, checks each and orders them from most to least trustworthy. Use it before recommending one. " + GUIDANCE,
+      description: "When a search turns up several GitHub repos, npm packages (npm:<package>), PyPI packages (pypi:<package>), skills or MCP servers that claim to do the same thing, checks each and orders them from most to least trustworthy. Use it before recommending one. " + GUIDANCE,
       inputSchema: {
-        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate repos: owner/repo, URLs or npm:<package>"),
+        targets: external_exports.array(external_exports.string()).min(1).max(8).describe("Candidate targets: owner/repo, GitHub URLs, github:owner/repo, npm:<package>, or pypi:<package>"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: rankCandidatesOutputShape,
@@ -36959,8 +36980,9 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         const flagPart = flags.length ? ` [${flags.join(", ")}]` : "";
         const sep = activeLang === "zh" ? "\uFF1A" : ": ";
         const trustSep = activeLang === "zh" ? "\uFF1B" : "; ";
-        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : isEdge ? `${sep}${formatEdgeNote(r, activeLang)}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]` : "";
-        return `${i + 1}. ${sanitizeInlineText(r.repo ?? r.target)} \u2014 ${r.verdict}${scorePart}${flagPart}${note}`;
+        const edgeNote = isEdge ? formatEdgeNote(r, activeLang) : "";
+        const note = r.evidence[0] ? `${sep}${sanitizeInlineText(r.evidence[0].title[activeLang], 240)}` : edgeNote ? `${sep}${edgeNote}` : r.trust.length > 0 ? ` [${r.trust.map((t) => sanitizeInlineText(t.title[activeLang], 240)).join(trustSep)}]` : "";
+        return `${i + 1}. ${resultSubject(r)} \u2014 ${verdictLabel(r, activeLang)}${scorePart}${flagPart}${note}`;
       });
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -36974,21 +36996,27 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "scan_local_config",
     {
       title: "Scan local MCP configs and installed skill directories",
-      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " + GUIDANCE,
+      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs (pass cwd to set the project root directory when the host working directory differs), or pass explicit config files, skill directories, or project root directories in paths. " + GUIDANCE,
       inputSchema: {
-        paths: external_exports.array(external_exports.string()).optional().describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
+        paths: external_exports.array(external_exports.string()).optional().describe(
+          "Optional config files, skill directories, or project root directories to scan; omit to auto-discover local agent configs"
+        ),
         scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
+        cwd: external_exports.string().optional().describe(
+          "Optional project root directory for project-scope discovery (scope: 'project' or 'all') and resolving relative paths"
+        ),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ paths, scope, lang }) => {
+    async ({ paths, scope, cwd, lang }) => {
       const activeLang = resolveLang(lang);
       try {
         const report = await scanLocalConfigs(checker, {
           paths: paths && paths.length > 0 ? paths : void 0,
-          scope: scope ?? "all"
+          scope: scope ?? "all",
+          ...cwd !== void 0 ? { cwd } : {}
         });
         return {
           content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
@@ -36996,7 +37024,10 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         };
       } catch (err) {
         if (err instanceof ScanPathError)
-          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
+          return {
+            isError: true,
+            content: [{ type: "text", text: sanitizeInlineText(err.localized[activeLang], 1e3) }]
+          };
         throw err;
       }
     }

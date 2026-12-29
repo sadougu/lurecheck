@@ -22,14 +22,18 @@ import { collectRepo, findImpersonation, MAX_README_BYTES, parseMeta } from "../
 import { discoverToken, GitHubClient, resourceFor } from "../src/github/client.js";
 import {
   BudgetError,
+  fetchTransport,
   Http,
   type HttpResponse,
   HttpStatusError,
   RateLimitError,
+  readJsonObjectPrefix,
   readResponseBody,
   type Transport,
 } from "../src/github/http.js";
+import { runHookOnInput } from "../src/hook.js";
 import { IocStore } from "../src/sources/ioc.js";
+import { lookupPypi } from "../src/sources/registries.js";
 import type { CommitInfo, RepoMeta } from "../src/types.js";
 
 function fakeTransport(): { transport: Transport; urls: string[] } {
@@ -136,6 +140,231 @@ describe("GitHubClient rate-limit pools", () => {
       expect(count).toBe(2);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("waits in beforeNetwork when search pool is pre-limited, clears the limit, and completes the request", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      const resetEpochSec = Math.floor(Date.now() / 1000) + 10;
+      let count = 0;
+      const transport: Transport = async (): Promise<HttpResponse> => {
+        count++;
+        if (count === 1) {
+          return {
+            status: 429,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(resetEpochSec),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "29" },
+          body: '{"items":[]}',
+        };
+      };
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      // Seed the search pool as limited with a 10s reset window without retrying immediately.
+      await expect(gh.get("/search/repositories?q=seed", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(1);
+
+      let settled = false;
+      const pending = gh.json<{ items: unknown[] }>("/search/repositories?q=next").then((res) => {
+        settled = true;
+        return res;
+      });
+
+      // Should still be waiting just before resetMs (10_000) + buffer (1500).
+      await vi.advanceTimersByTimeAsync(11_499);
+      expect(settled).toBe(false);
+      expect(count).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ items: [] });
+      expect(count).toBe(2);
+
+      // Limit was cleared, so a follow-up request proceeds immediately without waiting.
+      expect(await gh.json("/search/repositories?q=after")).toEqual({ items: [] });
+      expect(count).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears an expired search limit in beforeNetwork without sleeping and still rejects windows >= 70_000 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      const expiredResetSec = Math.floor(Date.now() / 1000) + 5;
+      let count = 0;
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        count++;
+        if (url.includes("q=expired")) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(expiredResetSec),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        if (url.includes("q=long")) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 70),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "29" },
+          body: '{"ok":true}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      await expect(gh.get("/search/repositories?q=expired", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(1);
+
+      // Advance clock past the reset timestamp; beforeNetwork should clear the limit without sleeping.
+      vi.setSystemTime(new Date("2026-11-18T00:00:06Z"));
+      expect(await gh.json("/search/repositories?q=after-expiry")).toEqual({ ok: true });
+      expect(count).toBe(2);
+
+      // A reset window of exactly 70_000 ms must not sleep and must throw RateLimitError.
+      await expect(gh.get("/search/repositories?q=long", undefined, false)).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(3);
+      await expect(gh.get("/search/repositories?q=blocked")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps search pool limited when aborted during beforeNetwork wait or when reset timestamp is missing", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-18T00:00:00Z"));
+      let count = 0;
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        count++;
+        if (url.includes("q=with-reset")) {
+          return {
+            status: 429,
+            headers: {
+              "x-ratelimit-resource": "search",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 10),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 403,
+          headers: {
+            "x-ratelimit-resource": "search",
+            "x-ratelimit-remaining": "0",
+          },
+          body: '{"message":"API rate limit exceeded"}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null, waitOnSearchLimit: true });
+      await expect(gh.get("/search/repositories?q=with-reset", undefined, false)).rejects.toBeInstanceOf(
+        RateLimitError,
+      );
+      expect(count).toBe(1);
+
+      const ac = new AbortController();
+      const view = gh.forCheck(14, ac.signal);
+      const pending = expect(view.get("/search/repositories?q=aborted")).rejects.toThrow("canceled");
+      await vi.advanceTimersByTimeAsync(1000);
+      ac.abort(new Error("canceled"));
+      await pending;
+
+      // Pool must remain limited after abort so a non-retrying call fails fast without hitting transport.
+      await expect(gh.get("/search/repositories?q=still-limited", undefined, false)).rejects.toBeInstanceOf(
+        RateLimitError,
+      );
+      expect(count).toBe(1);
+
+      // Without a reset timestamp the pool stays limited for the fallback cooldown instead of being cleared at once.
+      const ghMissingReset = new GitHubClient({ transport, cacheDir: null, token: null });
+      await expect(ghMissingReset.get("/search/repositories?q=no-reset")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(2);
+      await expect(ghMissingReset.get("/search/repositories?q=no-reset-2")).rejects.toBeInstanceOf(RateLimitError);
+      expect(count).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("unblocks headerless HTTP 403 /rate limit/i and HTTP 429 responses after the bounded fallback cooldown", async () => {
+    for (const rateLimitRes of [
+      { status: 403, headers: {}, body: '{"message":"You have exceeded a secondary rate limit"}' },
+      { status: 429, headers: {}, body: '{"message":"Too Many Requests"}' },
+    ] as HttpResponse[]) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        let calls = 0;
+        let sendLimit = false;
+        const transport: Transport = async (url): Promise<HttpResponse> => {
+          calls++;
+          if (url.endsWith("/repos/a/warm")) {
+            return {
+              status: 200,
+              headers: {
+                "x-ratelimit-resource": "core",
+                "x-ratelimit-remaining": "4500",
+                "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+              },
+              body: '{"warm":true}',
+            };
+          }
+          if (sendLimit) return rateLimitRes;
+          return { status: 200, headers: {}, body: '{"recovered":true}' };
+        };
+
+        const gh = new GitHubClient({
+          transport,
+          cacheDir: null,
+          token: null,
+          rateLimitFallbackMs: 60_000,
+        });
+
+        // A prior 200 with a 1-hour x-ratelimit-reset must not lock out a headerless secondary limit for 1 hour.
+        expect(await gh.json("/repos/a/warm")).toEqual({ warm: true });
+        sendLimit = true;
+        await expect(gh.get("/repos/a/1")).rejects.toBeInstanceOf(RateLimitError);
+        expect(gh.rateLimited).toBe(true);
+        expect(gh.coreResetAt).not.toBeNull();
+        expect(gh.coreResetAt! - Date.now()).toBeLessThanOrEqual(61_000);
+
+        // During the fallback cooldown, calls fail fast without hitting the network.
+        sendLimit = false;
+        const callsBeforeBlock = calls;
+        await expect(gh.get("/repos/a/2")).rejects.toBeInstanceOf(RateLimitError);
+        expect(calls).toBe(callsBeforeBlock);
+
+        // Once the fallback cooldown expires, live requests automatically resume.
+        vi.setSystemTime(Date.now() + 61_000);
+        expect(await gh.json("/repos/a/3")).toEqual({ recovered: true });
+        expect(gh.rateLimited).toBe(false);
+        expect(calls).toBe(callsBeforeBlock + 1);
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 });
@@ -374,6 +603,372 @@ describe("GitHubClient lazy async token discovery", () => {
     expect(discoverToken({ LURECHECK_NO_GH: "1" })).toBeNull();
     expect(childProcessMock.execFileSync).toHaveBeenCalledTimes(1);
   });
+
+  it("prefetches gh token while npm and PyPI registry lookups are in flight and shares one lookup across concurrent checks", async () => {
+    let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+    childProcessMock.execFile.mockImplementation(
+      (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+        finishGh = cb;
+        return { kill: vi.fn() } as never;
+      },
+    );
+
+    const ghAuthHeaders: Array<string | undefined> = [];
+    const seenBeforeRegistryResolve: Array<{ url: string; ghCalls: number }> = [];
+    const releaseRegistry: Array<() => void> = [];
+
+    const transport: Transport = async (url, headers): Promise<HttpResponse> => {
+      if (url.startsWith("https://registry.npmjs.org/") || url.startsWith("https://pypi.org/")) {
+        seenBeforeRegistryResolve.push({ url, ghCalls: childProcessMock.execFile.mock.calls.length });
+        await new Promise<void>((resolve) => {
+          releaseRegistry.push(resolve);
+        });
+        if (url.startsWith("https://registry.npmjs.org/")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              name: "acme-widget",
+              version: "1.0.0",
+              repository: { url: "https://github.com/acme/widget" },
+            }),
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "acme-py",
+              version: "1.0.0",
+              project_urls: { Source: "https://github.com/acme/widget" },
+            },
+          }),
+        };
+      }
+      if (url.startsWith("https://api.github.com/")) {
+        ghAuthHeaders.push(headers.Authorization);
+        if (url.endsWith("/repos/acme/widget")) {
+          return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+        }
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, ioc: null, skipRegistry: true });
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+
+    const pNpm = checker.check("npm:acme-widget");
+    const pPypi = checker.check("pypi:acme-py");
+
+    // Wait a microtask for both registry requests to enter transport.
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(seenBeforeRegistryResolve).toEqual([
+      { url: "https://registry.npmjs.org/acme-widget/latest", ghCalls: 1 },
+      { url: "https://pypi.org/pypi/acme-py/json", ghCalls: 1 },
+    ]);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.execFile).toHaveBeenCalledWith(
+      "gh",
+      ["auth", "token"],
+      expect.objectContaining({ timeout: 1500 }),
+      expect.any(Function),
+    );
+
+    // Finish gh before registry responses resolve so GitHub calls use the prefetched token immediately.
+    finishGh(null, "gho_prefetched\n", "");
+    for (const release of releaseRegistry) release();
+
+    const [npmRes, pypiRes] = await Promise.all([pNpm, pPypi]);
+    expect(npmRes.verdict).toBe("not-found");
+    expect(pypiRes.verdict).toBe("not-found");
+    expect(ghAuthHeaders.length).toBeGreaterThan(0);
+    expect(ghAuthHeaders.every((h) => h === "Bearer gho_prefetched")).toBe(true);
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips gh prefetch on construction, invalid targets, explicit tokens, env tokens, LURECHECK_NO_GH=1, and fixtureDir", async () => {
+    const transport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: "{}",
+    });
+
+    // Construction and invalid target
+    const checkerDefault = new Checker({ transport, cacheDir: null, ioc: null });
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    const invalidRes = await checkerDefault.check("not a valid target!!!");
+    expect(invalidRes.verdict).toBe("error");
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+
+    // Explicit token string and null
+    const checkerTok = new Checker({ transport, cacheDir: null, ioc: null, token: "explicit_tok" });
+    await checkerTok.check("npm:missing-pkg");
+    const checkerNull = new Checker({ transport, cacheDir: null, ioc: null, token: null });
+    await checkerNull.check("pypi:missing-pkg");
+
+    // Env token
+    process.env.GITHUB_TOKEN = "env_tok";
+    const checkerEnv = new Checker({ transport, cacheDir: null, ioc: null });
+    await checkerEnv.check("npm:missing-pkg");
+    delete process.env.GITHUB_TOKEN;
+
+    // LURECHECK_NO_GH=1
+    process.env.LURECHECK_NO_GH = "1";
+    const checkerNoGh = new Checker({ transport, cacheDir: null, ioc: null });
+    await checkerNoGh.check("pypi:missing-pkg");
+    delete process.env.LURECHECK_NO_GH;
+
+    // fixtureDir without explicit token: null
+    const fixtureDir = mkdtempSync(join(tmpdir(), "lurecheck-prefetch-fixture-"));
+    try {
+      const checkerFixture = new Checker({ fixtureDir, cacheDir: null, ioc: null });
+      await checkerFixture.check("npm:missing-pkg");
+      await checkerFixture.check("pypi:missing-pkg");
+    } finally {
+      rmSync(fixtureDir, { recursive: true, force: true });
+    }
+
+    expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+  });
+
+  it("kills an in-flight gh subprocess on Checker.dispose() when registry lookup exits early", async () => {
+    for (const status of [404, 500]) {
+      childProcessMock.execFile.mockReset();
+      const kill = vi.fn();
+      let finishGh!: (err: Error | null, stdout: string, stderr: string) => void;
+      childProcessMock.execFile.mockImplementation(
+        (_cmd: string, _args: string[], _opts: unknown, cb: typeof finishGh) => {
+          finishGh = cb;
+          return { kill } as never;
+        },
+      );
+
+      const transport: Transport = async (): Promise<HttpResponse> => ({
+        status,
+        headers: {},
+        body: "{}",
+      });
+
+      const checker = new Checker({ transport, cacheDir: null, ioc: null });
+      const res = await checker.check("npm:early-exit-pkg");
+      expect(res.verdict).toBe(status === 404 ? "not-found" : "incomplete");
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+      expect(kill).not.toHaveBeenCalled();
+
+      checker.dispose();
+      expect(kill).toHaveBeenCalledTimes(1);
+
+      // Disposing again is a no-op; late callback after kill resolves cleanly.
+      checker.dispose();
+      expect(kill).toHaveBeenCalledTimes(1);
+      finishGh(Object.assign(new Error("killed"), { killed: true }), "", "");
+    }
+  });
+
+  it("disposes internally created checkers in runHookOnInput while leaving caller-supplied checkers untouched", async () => {
+    const killCaller = vi.fn();
+    childProcessMock.execFile.mockImplementation(() => ({ kill: killCaller }) as never);
+
+    const transport: Transport = async (): Promise<HttpResponse> => ({
+      status: 404,
+      headers: {},
+      body: "{}",
+    });
+    const callerChecker = new Checker({ transport, cacheDir: null, ioc: null });
+    await runHookOnInput(
+      { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npx acme-missing" } },
+      { checker: callerChecker, lang: "en" },
+    );
+    expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+    expect(killCaller).not.toHaveBeenCalled();
+    callerChecker.dispose();
+    expect(killCaller).toHaveBeenCalledTimes(1);
+
+    // Internal checker created by runHookOnInput is disposed on completion.
+    childProcessMock.execFile.mockReset();
+    const killInternal = vi.fn();
+    childProcessMock.execFile.mockImplementation(() => ({ kill: killInternal }) as never);
+    const prevNoIoc = process.env.LURECHECK_NO_IOC;
+    process.env.LURECHECK_NO_IOC = "1";
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 404, headers: { "content-type": "application/json" } }));
+    try {
+      await runHookOnInput(
+        { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "npx acme-missing-2" } },
+        { lang: "en" },
+      );
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+      expect(killInternal).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevNoIoc === undefined) delete process.env.LURECHECK_NO_IOC;
+      else process.env.LURECHECK_NO_IOC = prevNoIoc;
+    }
+  });
+
+  it("re-probes gh auth token after cooldown from an unauthenticated start and clears unauthenticated rate limits", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let ghToken: string | null = null;
+      childProcessMock.execFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          _opts: unknown,
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          if (ghToken) cb(null, `${ghToken}\n`, "");
+          else cb(new Error("not logged in"), "", "");
+          return {} as never;
+        },
+      );
+
+      const authHeaders: Array<string | undefined> = [];
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        authHeaders.push(headers.Authorization);
+        if (!headers.Authorization) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "core",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "4999" },
+          body: '{"ok":true}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 60_000 });
+      await expect(gh.forCheck().get("/repos/a/1")).rejects.toBeInstanceOf(RateLimitError);
+      expect(gh.rateLimited).toBe(true);
+      expect(gh.coreResetAt).not.toBeNull();
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // User logs in via `gh auth login`, but cooldown has not elapsed yet -> no second lookup.
+      ghToken = "gho_fresh_login";
+      await expect(gh.forCheck().get("/repos/a/2")).rejects.toBeInstanceOf(RateLimitError);
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // After cooldown expires, concurrent checks share one gh re-probe, clear rate-limit state, and succeed authenticated.
+      vi.setSystemTime(Date.now() + 60_000);
+      const [r1, r2] = await Promise.all([gh.forCheck().json("/repos/a/3"), gh.forCheck().json("/repos/a/4")]);
+      expect(r1).toEqual({ ok: true });
+      expect(r2).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+      expect(gh.hasActiveToken).toBe(true);
+      expect(gh.token).toBe("gho_fresh_login");
+      expect(gh.rateLimited).toBe(false);
+      expect(gh.remaining).toBe(4999);
+      expect(authHeaders).toEqual([undefined, "Bearer gho_fresh_login", "Bearer gho_fresh_login"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers from HTTP 401 after cooldown only when gh returns a different token", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let ghToken = "gho_revoked";
+      childProcessMock.execFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          _opts: unknown,
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          cb(null, `${ghToken}\n`, "");
+          return {} as never;
+        },
+      );
+
+      const authHeaders: Array<string | undefined> = [];
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        authHeaders.push(headers.Authorization);
+        if (headers.Authorization === "Bearer gho_revoked") {
+          return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+        }
+        return { status: 200, headers: {}, body: '{"ok":true}' };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 60_000 });
+      expect(await gh.forCheck().json("/repos/a/1")).toEqual({ ok: true });
+      expect(gh.tokenInvalid).toBe(true);
+      expect(gh.hasActiveToken).toBe(false);
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // Cooldown expires, but user has not re-authenticated yet -> same revoked token stays invalid.
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await gh.forCheck().json("/repos/a/2")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+      expect(gh.tokenInvalid).toBe(true);
+      expect(gh.hasActiveToken).toBe(false);
+      expect(authHeaders).toEqual(["Bearer gho_revoked", undefined, undefined]);
+
+      // Within the new cooldown window, no extra gh probe occurs.
+      ghToken = "gho_rotated";
+      expect(await gh.forCheck().json("/repos/a/3")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+
+      // After cooldown expires, new token clears tokenInvalid and restores authenticated requests.
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await gh.forCheck().json("/repos/a/4")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(3);
+      expect(gh.tokenInvalid).toBe(false);
+      expect(gh.hasActiveToken).toBe(true);
+      expect(gh.token).toBe("gho_rotated");
+      expect(authHeaders).toEqual(["Bearer gho_revoked", undefined, undefined, undefined, "Bearer gho_rotated"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips gh re-probes after cooldown when opts.token, env token, or LURECHECK_NO_GH=1 is set", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        if (headers.Authorization) return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+        return { status: 200, headers: {}, body: '{"ok":true}' };
+      };
+
+      const ghStatic = new GitHubClient({ transport, cacheDir: null, token: "static_bad", tokenRetryMs: 1000 });
+      expect(await ghStatic.json("/repos/a/1")).toEqual({ ok: true });
+      expect(ghStatic.tokenInvalid).toBe(true);
+
+      const ghExplicitNull = new GitHubClient({ transport, cacheDir: null, token: null, tokenRetryMs: 1000 });
+      expect(await ghExplicitNull.json("/repos/a/2")).toEqual({ ok: true });
+
+      process.env.GITHUB_TOKEN = "env_bad";
+      const ghEnv = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 1000 });
+      expect(await ghEnv.json("/repos/a/3")).toEqual({ ok: true });
+      expect(ghEnv.tokenInvalid).toBe(true);
+      delete process.env.GITHUB_TOKEN;
+
+      process.env.LURECHECK_NO_GH = "1";
+      const ghNoGh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 1000 });
+      expect(await ghNoGh.json("/repos/a/4")).toEqual({ ok: true });
+
+      vi.setSystemTime(Date.now() + 120_000);
+      await ghStatic.json("/repos/a/5");
+      await ghExplicitNull.json("/repos/a/6");
+      await ghEnv.json("/repos/a/7");
+      await ghNoGh.json("/repos/a/8");
+
+      expect(childProcessMock.execFile).not.toHaveBeenCalled();
+      expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("findImpersonation for organization-owned originals", () => {
@@ -541,6 +1136,111 @@ describe("findImpersonation for organization-owned originals", () => {
       method: "copied-history",
       copiedSha: "real0",
     });
+  });
+
+  it("fetches 5 commits when impersonation skips and 100 otherwise", async () => {
+    const cases: Array<{ name: string; fork: boolean; stars: number; expectedPerPage: number }> = [
+      { name: "fork with low stars", fork: true, stars: 3, expectedPerPage: 5 },
+      { name: "exact 50k-star threshold", fork: false, stars: 50_000, expectedPerPage: 5 },
+      { name: "above 50k-star threshold", fork: false, stars: 120_000, expectedPerPage: 5 },
+      { name: "just below 50k-star threshold", fork: false, stars: 49_999, expectedPerPage: 100 },
+      { name: "non-fork with low stars", fork: false, stars: 10, expectedPerPage: 100 },
+    ];
+    for (const c of cases) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        if (url.includes("/commits?per_page=")) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: "[]" };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              fork: c.fork,
+              stargazers_count: c.stars,
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+            }),
+          };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const d = await collectRepo(
+        { owner: "acme", repo: "tool" },
+        {
+          gh: new GitHubClient({ transport, cacheDir: null, token: null }),
+          ioc: null,
+          skipRegistry: true,
+          now: new Date("2026-11-18T00:00:00Z"),
+        },
+      );
+      expect(requestedCommitUrls, c.name).toEqual([
+        `https://api.github.com/repos/acme/tool/commits?per_page=${c.expectedPerPage}`,
+      ]);
+      if (c.expectedPerPage === 5) {
+        expect(d.impersonation, c.name).toBeNull();
+      }
+    }
+  });
+
+  it("still evaluates keepalive on the 5 returned commits when impersonation skips", async () => {
+    const readmeCommits = Array.from({ length: 10 }, (_, i) => ({
+      sha: `sha${i}`,
+      author: { login: "acme" },
+      commit: { author: { name: "acme" }, message: "Update README.md" },
+    }));
+    for (const metaOverrides of [
+      { fork: true, stargazers_count: 5 },
+      { fork: false, stargazers_count: 50_000 },
+    ]) {
+      const requestedCommitUrls: string[] = [];
+      const transport: Transport = async (url): Promise<HttpResponse> => {
+        const page = url.match(/\/repos\/acme\/tool\/commits\?per_page=(\d+)$/);
+        if (page) {
+          requestedCommitUrls.push(url);
+          return { status: 200, headers: {}, body: JSON.stringify(readmeCommits.slice(0, Number(page[1]))) };
+        }
+        if (url.endsWith("/repos/acme/tool")) {
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              full_name: "acme/tool",
+              owner: { login: "acme", type: "User" },
+              name: "tool",
+              default_branch: "main",
+              created_at: "2020-01-01T00:00:00Z",
+              ...metaOverrides,
+            }),
+          };
+        }
+        if (url.endsWith("/repos/acme/tool/readme")) return { status: 200, headers: {}, body: "# Tool\n" };
+        if (url.endsWith("/repos/acme/tool/git/trees/main?recursive=1")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ truncated: false, tree: [] }) };
+        }
+        if (url.endsWith("/repos/acme/tool/releases?per_page=5")) return { status: 200, headers: {}, body: "[]" };
+        if (url.endsWith("/users/acme")) {
+          return { status: 200, headers: {}, body: JSON.stringify({ login: "acme", type: "User" }) };
+        }
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const checker = new Checker({
+        transport,
+        cacheDir: null,
+        token: null,
+        ioc: null,
+        skipRegistry: true,
+        now: () => new Date("2026-11-18T00:00:00Z"),
+      });
+      const result = await checker.check("acme/tool");
+      expect(requestedCommitUrls).toEqual(["https://api.github.com/repos/acme/tool/commits?per_page=5"]);
+      expect(result.evidence.map((e) => e.ruleId)).toContain("README_ONLY_ACTIVITY");
+    }
   });
 
   it("still runs the same-name search when the commit author's repo is blocked or taken down", async () => {
@@ -1537,6 +2237,64 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("loads externally refreshed IOC disk cache on the next check without waiting 60 seconds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-external-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let iocFetchCalls = 0;
+      const offlineTransport = cleanRepoTransport(async () => {
+        iocFetchCalls++;
+        throw new TypeError("fetch failed");
+      });
+
+      const checker = new Checker({
+        transport: offlineTransport,
+        cacheDir: dir,
+        token: null,
+        skipRegistry: true,
+      });
+
+      // Initial check fails to load IOC (no cache yet) -> iocNeedsRetry is true.
+      const before = await checker.check("evil/lure");
+      expect(before.verdict).toBe("no-lure-signals");
+      expect(before.coverage.missing).toEqual(["ioc"]);
+      expect(iocFetchCalls).toBe(1);
+
+      // Still offline and no external update -> enforces 60s IOC_RETRY_MS without extra network calls.
+      vi.setSystemTime(Date.now() + 5_000);
+      const stillMissing = await checker.check("evil/lure");
+      expect(stillMissing.coverage.missing).toEqual(["ioc"]);
+      expect(iocFetchCalls).toBe(1);
+
+      // Simulate `lurecheck update-ioc` writing a fresh IOC cache entry to disk from another process.
+      const updaterHttp = new Http({
+        cacheDir: dir,
+        transport: async () => ({
+          status: 200,
+          headers: {},
+          body: "repository,zip_sha256\nevil/lure,deadbeef\n",
+        }),
+      });
+      await updaterHttp.get(
+        "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
+        { Accept: "text/plain" },
+        0,
+      );
+
+      // Next check immediately detects the refreshed disk cache (still well within 60s) with zero IOC network calls.
+      vi.setSystemTime(Date.now() + 1_000);
+      const after = await checker.check("evil/lure");
+      expect(after.verdict).toBe("known-malicious");
+      expect(after.coverage.complete).toBe(true);
+      expect(after.coverage.missing).toEqual([]);
+      expect(after.coverage.iocStale).toBeUndefined();
+      expect(iocFetchCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("response body and README size caps", () => {
@@ -2025,6 +2783,679 @@ describe("Http single-flight coalescing, memory LRU cache, and async disk I/O", 
       expect(roCalls).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PyPI streaming prefix extraction and trimmed caching", () => {
+  function chunkedStream(
+    payload: Uint8Array,
+    chunkSize: number,
+  ): { stream: ReadableStream<Uint8Array>; stats: { bytesSent: number; canceled: boolean } } {
+    const stats = { bytesSent: 0, canceled: false };
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= payload.byteLength) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(offset + chunkSize, payload.byteLength);
+        const chunk = payload.subarray(offset, end);
+        offset = end;
+        stats.bytesSent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        stats.canceled = true;
+      },
+    });
+    return { stream, stats };
+  }
+
+  it("fetchTransport cancels a 3.3 MB boto3-shaped stream once info closes, reading under 32 KB", async () => {
+    const infoObj = {
+      name: "boto3",
+      version: "1.35.99",
+      summary: "The AWS SDK for Python",
+      description: `Boto3 docs ${"x".repeat(6000)}`,
+      home_page: "https://github.com/boto/boto3",
+      project_urls: {
+        Documentation: "https://boto3.amazonaws.com/v1/documentation/api/latest/index.html",
+        Source: "https://github.com/boto/boto3",
+      },
+    };
+    const releasesPadding = `"releases":{"1.0.0":[{"comment_text":"${"r".repeat(3_350_000)}"}]}`;
+    const fullPayload = `{"info":${JSON.stringify(infoObj)},"last_serial":123456,${releasesPadding}}`;
+    const bytes = new TextEncoder().encode(fullPayload);
+    expect(bytes.byteLength).toBeGreaterThan(3_300_000);
+
+    const { stream, stats } = chunkedStream(bytes, 4096);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(stream, { status: 200, headers: { "content-type": "application/json", etag: '"boto3-etag"' } }),
+      );
+    try {
+      const res = await fetchTransport("https://pypi.org/pypi/boto3/json", { Accept: "application/json" }, undefined, {
+        jsonPrefixKey: "info",
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.etag).toBe('"boto3-etag"');
+      expect(stats.canceled).toBe(true);
+      expect(stats.bytesSent).toBeLessThan(32 * 1024);
+      const parsed = JSON.parse(res.body) as { info: typeof infoObj };
+      expect(parsed.info).toEqual(infoObj);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("handles chunk-split multi-byte UTF-8, braces inside strings, and escaped quotes/backslashes", async () => {
+    const infoObj = {
+      name: "tricky-pkg",
+      version: "2.3.4",
+      summary: 'Emoji 🚀 Euro € braces }{{{}}} quote \\" slash \\\\ combo \\\\" } end',
+      description: 'Path C:\\\\users\\\\"quoted}"\\\\{nested}',
+      home_page: "https://example.com",
+      project_urls: {
+        Repository: "https://github.com/acme/tricky-pkg",
+      },
+      nested: { a: { b: "}}}" } },
+    };
+    const fullPayload = `{"info":${JSON.stringify(infoObj)},"releases":{"2.3.4":[{"padding":"${"z".repeat(65_536)}"}]}}`;
+    const bytes = new TextEncoder().encode(fullPayload);
+
+    // Test 1-byte chunks so every multi-byte UTF-8 sequence and every `\` / `"` escape is split across chunks.
+    const { stream, stats } = chunkedStream(bytes, 1);
+    const body = await readJsonObjectPrefix(new Response(stream), "info");
+    expect(stats.canceled).toBe(true);
+    expect(stats.bytesSent).toBeLessThan(2048);
+    expect(JSON.parse(body)).toEqual({ info: infoObj });
+  });
+
+  it("falls back to reading the full body when info is not the leading key", async () => {
+    const payload = JSON.stringify({
+      last_serial: 99,
+      releases: { "1.0.0": [] },
+      info: {
+        version: "1.0.0",
+        home_page: "https://github.com/acme/reordered",
+        project_urls: null,
+      },
+    });
+    const bytes = new TextEncoder().encode(payload);
+    const { stream, stats } = chunkedStream(bytes, 16);
+    const body = await readJsonObjectPrefix(new Response(stream), "info");
+    expect(stats.canceled).toBe(false);
+    expect(stats.bytesSent).toBe(bytes.byteLength);
+    expect(JSON.parse(body)).toEqual(JSON.parse(payload));
+  });
+
+  it("does not fabricate a closing brace or cache when the stream is truncated before info closes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-trunc-"));
+    try {
+      const truncated = '{"info":{"version":"1.0.0","description":"unterminated';
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(truncated, { status: 200 }));
+      try {
+        const http = new Http({ transport: fetchTransport, cacheDir: dir });
+        await expect(lookupPypi(http, "broken-pkg")).rejects.toThrow(SyntaxError);
+        // Must not have written a corrupted cache file to disk.
+        const httpCacheDir = join(dir, "http");
+        expect(() => readdirSync(httpCacheDir)).toThrow();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to readResponseBody on HTTP 404 and 5xx responses and preserves lookupPypi behavior", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response('{"message":"Not Found"}', { status: 404 }))
+      .mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }));
+    try {
+      const http = new Http({ transport: fetchTransport, cacheDir: null });
+      expect(await lookupPypi(http, "missing-pkg")).toBeNull();
+      await expect(lookupPypi(http, "flaky-pkg")).rejects.toMatchObject({
+        name: "HttpStatusError",
+        status: 503,
+        reason: "server-error",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("caches only trimmed three-field PyPI metadata in memory and on disk while preserving ETag 304 revalidation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-cache-"));
+    try {
+      const seenIfNoneMatch: Array<string | undefined> = [];
+      let calls = 0;
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        calls++;
+        seenIfNoneMatch.push(headers["If-None-Match"]);
+        if (calls === 2) {
+          return { status: 304, headers: { etag: '"pypi-v1"' }, body: "" };
+        }
+        return {
+          status: 200,
+          headers: { etag: '"pypi-v1"', "content-type": "application/json" },
+          body: JSON.stringify({
+            info: {
+              name: "pydantic",
+              version: "2.10.0",
+              summary: "Data validation using Python type hints",
+              description: "Huge README ".repeat(10_000),
+              home_page: "https://docs.pydantic.dev/",
+              project_urls: {
+                Source: "https://github.com/pydantic/pydantic",
+                Homepage: "https://docs.pydantic.dev/",
+              },
+              classifiers: ["Programming Language :: Python :: 3"],
+            },
+            releases: {
+              "2.10.0": [{ filename: "pydantic-2.10.0.tar.gz", comment_text: "x".repeat(500_000) }],
+            },
+          }),
+        };
+      };
+
+      const http = new Http({ transport, cacheDir: dir });
+      const info1 = await lookupPypi(http, "pydantic");
+      expect(info1).toEqual({
+        name: "pydantic",
+        repository: { owner: "pydantic", repo: "pydantic" },
+        latest: "2.10.0",
+      });
+
+      // Inspect the disk cache entry: must be compact (< 2 KB), trimmed to 3 fields, and keep etag.
+      const files = readdirSync(join(dir, "http"));
+      expect(files).toHaveLength(1);
+      const cachePath = join(dir, "http", files[0]!);
+      const rawDisk = readFileSync(cachePath, "utf8");
+      expect(Buffer.byteLength(rawDisk, "utf8")).toBeLessThan(2048);
+      const diskEntry = JSON.parse(rawDisk) as {
+        headers: Record<string, string>;
+        body: string;
+        fetchedAt: number;
+      };
+      expect(diskEntry.headers.etag).toBe('"pypi-v1"');
+      expect(JSON.parse(diskEntry.body)).toEqual({
+        info: {
+          version: "2.10.0",
+          home_page: "https://docs.pydantic.dev/",
+          project_urls: {
+            Source: "https://github.com/pydantic/pydantic",
+            Homepage: "https://docs.pydantic.dev/",
+          },
+        },
+      });
+
+      // Expire the cache entry on disk and use a fresh Http instance to verify If-None-Match + 304.
+      diskEntry.fetchedAt = Date.now() - 24 * 60 * 60 * 1000;
+      writeFileSync(cachePath, JSON.stringify(diskEntry));
+
+      const http2 = new Http({ transport, cacheDir: dir });
+      const info2 = await lookupPypi(http2, "pydantic");
+      expect(info2).toEqual(info1);
+      expect(seenIfNoneMatch).toEqual([undefined, '"pypi-v1"']);
+      expect(calls).toBe(2);
+
+      // Verify a fresh Http instance reads the refreshed disk cache without hitting the network.
+      const http3 = new Http({ transport, cacheDir: dir });
+      const info3 = await lookupPypi(http3, "pydantic");
+      expect(info3).toEqual(info1);
+      expect(calls).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stays compatible with legacy unprojected disk cache files and stale-if-error callbacks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-pypi-legacy-"));
+    try {
+      // Seed cache via a regular Http.get without transformBody (simulating a pre-existing legacy disk cache entry).
+      const seedHttp = new Http({
+        cacheDir: dir,
+        transport: async () => ({
+          status: 200,
+          headers: { etag: '"legacy-etag"' },
+          body: JSON.stringify({
+            info: {
+              name: "legacy-pkg",
+              version: "0.9.1",
+              description: "Full legacy body",
+              home_page: "https://github.com/acme/legacy-pkg",
+              project_urls: null,
+            },
+            releases: { "0.9.1": [] },
+          }),
+        }),
+      });
+      await seedHttp.get("https://pypi.org/pypi/legacy-pkg/json", { Accept: "application/json" }, 60_000);
+
+      // lookupPypi reads the legacy disk cache entry without cache-key invalidation.
+      let networkCalls = 0;
+      const http = new Http({
+        cacheDir: dir,
+        transport: async () => {
+          networkCalls++;
+          return { status: 503, headers: {}, body: "down" };
+        },
+      });
+      expect(await lookupPypi(http, "legacy-pkg")).toEqual({
+        name: "legacy-pkg",
+        repository: { owner: "acme", repo: "legacy-pkg" },
+        latest: "0.9.1",
+      });
+      expect(networkCalls).toBe(0);
+
+      // Expire the entry within maxStaleMs and verify stale-if-error + onStale still work on 503.
+      const files = readdirSync(join(dir, "http"));
+      const cachePath = join(dir, "http", files[0]!);
+      const entry = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: number };
+      const staleTs = Date.now() - 8 * 60 * 60 * 1000;
+      entry.fetchedAt = staleTs;
+      writeFileSync(cachePath, JSON.stringify(entry));
+
+      const staleHttp = new Http({
+        cacheDir: dir,
+        transport: async () => {
+          networkCalls++;
+          return { status: 503, headers: {}, body: "down" };
+        },
+      });
+      let reportedStaleAt: number | undefined;
+      expect(
+        await lookupPypi(staleHttp, "legacy-pkg", undefined, (ts) => {
+          reportedStaleAt = ts;
+        }),
+      ).toEqual({
+        name: "legacy-pkg",
+        repository: { owner: "acme", repo: "legacy-pkg" },
+        latest: "0.9.1",
+      });
+      expect(networkCalls).toBe(1);
+      expect(reportedStaleAt).toBe(staleTs);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GitHubClient search quota getters and speculative impersonation search overlap", () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  function makeRepoTransport(opts: {
+    commitsDelayMs?: number;
+    step1DelayMs?: number;
+    searchDelayMs?: number;
+    stars?: number;
+    commits?: unknown[];
+    step1Repo?: HttpResponse;
+    step1Commit?: HttpResponse;
+    searchResponse?: HttpResponse | (() => Promise<HttpResponse>);
+  }) {
+    const timeline: Record<string, { start: number; end: number }> = {};
+    const searchUrls: string[] = [];
+    const t0 = performance.now();
+
+    const record = async (key: string, delayMs: number, fn: () => Promise<HttpResponse>): Promise<HttpResponse> => {
+      const start = performance.now() - t0;
+      if (delayMs > 0) await sleep(delayMs);
+      const res = await fn();
+      const end = performance.now() - t0;
+      timeline[key] = { start, end };
+      return res;
+    };
+
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/faker/cool-tool")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            full_name: "faker/cool-tool",
+            owner: { login: "faker", type: "User" },
+            name: "cool-tool",
+            description: "demo",
+            fork: false,
+            archived: false,
+            stargazers_count: opts.stars ?? 5,
+            forks_count: 0,
+            subscribers_count: 1,
+            open_issues_count: 0,
+            has_issues: true,
+            topics: [],
+            created_at: "2026-11-01T00:00:00Z",
+            default_branch: "main",
+          }),
+        };
+      }
+      if (url.endsWith("/repos/faker/cool-tool/commits?per_page=100")) {
+        return record("commits", opts.commitsDelayMs ?? 0, async () => ({
+          status: 200,
+          headers: {},
+          body: JSON.stringify(
+            opts.commits ?? [
+              {
+                sha: "deadbeef",
+                author: { login: "alice" },
+                commit: { author: { name: "Alice" }, message: "feat: real" },
+              },
+            ],
+          ),
+        }));
+      }
+      if (url.endsWith("/repos/alice/cool-tool")) {
+        return record("step1", opts.step1DelayMs ?? 0, async () => {
+          return opts.step1Repo ?? { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+        });
+      }
+      if (url.endsWith("/repos/alice/cool-tool/commits/deadbeef")) {
+        return opts.step1Commit ?? { status: 404, headers: {}, body: "{}" };
+      }
+      if (url.includes("/search/repositories?")) {
+        searchUrls.push(url);
+        return record("search", opts.searchDelayMs ?? 0, async () => {
+          if (typeof opts.searchResponse === "function") return opts.searchResponse();
+          return (
+            opts.searchResponse ?? {
+              status: 200,
+              headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25" },
+              body: JSON.stringify({
+                items: [
+                  {
+                    name: "cool-tool",
+                    full_name: "acme/cool-tool",
+                    stargazers_count: 9_000,
+                    owner: { login: "acme" },
+                  },
+                ],
+              }),
+            }
+          );
+        });
+      }
+      if (url.endsWith("/repos/faker/cool-tool/readme")) return { status: 200, headers: {}, body: "# cool-tool" };
+      if (url.includes("/git/trees/")) return { status: 200, headers: {}, body: '{"truncated":false,"tree":[]}' };
+      if (url.includes("/releases?")) return { status: 200, headers: {}, body: "[]" };
+      if (url.endsWith("/users/faker")) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{"login":"faker","type":"User","created_at":"2026-10-01T00:00:00Z","followers":1,"public_repos":1}',
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    return { transport, timeline, searchUrls };
+  }
+
+  it("exposes searchRemaining, searchRateLimited, and isWaitOnSearchLimit on GitHubClient and forCheck views", async () => {
+    let call = 0;
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      call++;
+      if (url.includes("/search/repositories") && call === 1) {
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "12" },
+          body: '{"items":[]}',
+        };
+      }
+      if (url.includes("/search/repositories") && call === 2) {
+        return {
+          status: 429,
+          headers: {
+            "x-ratelimit-resource": "search",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 60),
+          },
+          body: '{"message":"rate limit"}',
+        };
+      }
+      return { status: 200, headers: {}, body: "{}" };
+    };
+
+    const root = new GitHubClient({ transport, cacheDir: null, token: "gho_test", waitOnSearchLimit: true });
+    const view = root.forCheck();
+    expect(root.searchRemaining).toBeNull();
+    expect(root.searchRateLimited).toBe(false);
+    expect(root.isWaitOnSearchLimit).toBe(true);
+    expect(view.isWaitOnSearchLimit).toBe(true);
+
+    await view.json("/search/repositories?q=a");
+    expect(root.searchRemaining).toBe(12);
+    expect(view.searchRemaining).toBe(12);
+    expect(root.searchRateLimited).toBe(false);
+
+    const noWait = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+    expect(noWait.isWaitOnSearchLimit).toBe(false);
+    await expect(noWait.json("/search/repositories?q=b")).rejects.toThrow(/rate limit/i);
+    expect(noWait.searchRateLimited).toBe(true);
+    expect(noWait.searchRemaining).toBe(0);
+    expect(noWait.rateLimited).toBe(false);
+
+    noWait.resetLimits();
+    expect(noWait.searchRateLimited).toBe(false);
+    expect(noWait.searchRemaining).toBeNull();
+  });
+
+  it("starts /search/repositories before commits?per_page=100 finishes for authenticated eligible repos below 2,000 stars", async () => {
+    const { transport, timeline, searchUrls } = makeRepoTransport({
+      commitsDelayMs: 60,
+      step1DelayMs: 20,
+      searchDelayMs: 20,
+    });
+    const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+    const data = await collectRepo(
+      { owner: "faker", repo: "cool-tool" },
+      { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+    );
+
+    expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+    expect(data.missing).toEqual([]);
+    expect(searchUrls).toHaveLength(1);
+    expect(timeline.search!.start).toBeLessThan(timeline.commits!.end);
+  });
+
+  it("keeps /search/repositories sequential after Step 1 for unauthenticated checks, waitOnSearchLimit, and low search quota", async () => {
+    // 1. Unauthenticated
+    {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: null });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 2. Batch mode with waitOnSearchLimit: true
+    {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test", waitOnSearchLimit: true });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 3. Low search quota remaining (< 5)
+    {
+      const {
+        transport: repoTransport,
+        timeline,
+        searchUrls,
+      } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 25,
+        searchDelayMs: 10,
+      });
+      const transport: Transport = async (url, headers, signal, opts) => {
+        if (url.includes("/search/repositories?q=seed")) {
+          return {
+            status: 200,
+            headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "4" },
+            body: '{"items":[]}',
+          };
+        }
+        return repoTransport(url, headers, signal, opts);
+      };
+      const root = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+      await root.json("/search/repositories?q=seed");
+      expect(root.searchRemaining).toBe(4);
+
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh: root.forCheck(), ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "acme/cool-tool", method: "same-name" });
+      expect(searchUrls).toHaveLength(1);
+      expect(timeline.search!.start).toBeGreaterThanOrEqual(timeline.step1!.end - 1);
+    }
+
+    // 4. Unauthenticated / waitOnSearchLimit does not spend a search call when Step 1 matches
+    for (const opts of [{ token: null }, { token: "gho_test", waitOnSearchLimit: true }]) {
+      const { transport, searchUrls } = makeRepoTransport({
+        step1Repo: {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+        },
+        step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, ...opts });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation).toMatchObject({ original: "alice/cool-tool", method: "copied-history" });
+      expect(searchUrls).toEqual([]);
+    }
+  });
+
+  it("preserves Step 1 copied-history precedence and ignores rejecting speculative search without unhandled rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const errorScenarios: Array<{ name: string; searchResponse: () => Promise<HttpResponse> }> = [
+        {
+          name: "rate-limit",
+          searchResponse: async () => ({
+            status: 429,
+            headers: { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "0" },
+            body: '{"message":"API rate limit exceeded"}',
+          }),
+        },
+        {
+          name: "network-error",
+          searchResponse: async () => {
+            throw new Error("ECONNRESET");
+          },
+        },
+      ];
+
+      for (const scenario of errorScenarios) {
+        const { transport } = makeRepoTransport({
+          commitsDelayMs: 15,
+          searchDelayMs: 5,
+          step1Repo: {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+          },
+          step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+          searchResponse: scenario.searchResponse,
+        });
+        const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+        const data = await collectRepo(
+          { owner: "faker", repo: "cool-tool" },
+          { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+        );
+        expect(data.impersonation, scenario.name).toMatchObject({
+          original: "alice/cool-tool",
+          method: "copied-history",
+          copiedSha: "deadbeef",
+        });
+        expect(data.missing, scenario.name).not.toContain("impersonation");
+        expect(data.rateLimited, scenario.name).toBe(false);
+      }
+
+      // Direct findImpersonation check with a budget-rejected speculative search promise.
+      const { transport: directTransport } = makeRepoTransport({
+        step1Repo: {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 5_000, owner: { login: "alice" } }),
+        },
+        step1Commit: { status: 200, headers: {}, body: "deadbeef" },
+      });
+      const gh = new GitHubClient({ transport: directTransport, cacheDir: null, token: "gho_test" });
+      const meta = parseMeta({
+        full_name: "faker/cool-tool",
+        owner: { login: "faker" },
+        name: "cool-tool",
+        stargazers_count: 5,
+      });
+      const commits: CommitInfo[] = [
+        { sha: "deadbeef", authorLogin: "alice", authorName: "Alice", message: "feat: real" },
+      ];
+      const budgetRejected = Promise.resolve({ ok: false as const, error: new Error("budget exceeded") });
+      const imp = await findImpersonation(gh, meta, commits, budgetRejected);
+      expect(imp).toMatchObject({
+        original: "alice/cool-tool",
+        method: "copied-history",
+        copiedSha: "deadbeef",
+      });
+
+      await sleep(20);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("reuses the speculative search response without duplicate requests when Step 1 misses or hits a 403/451 blocked repo", async () => {
+    for (const status of [404, 403, 451]) {
+      const { transport, timeline, searchUrls } = makeRepoTransport({
+        commitsDelayMs: 40,
+        step1DelayMs: 15,
+        searchDelayMs: 10,
+        step1Repo: { status, headers: {}, body: '{"message":"unavailable"}' },
+      });
+      const gh = new GitHubClient({ transport, cacheDir: null, token: "gho_test" });
+      const data = await collectRepo(
+        { owner: "faker", repo: "cool-tool" },
+        { gh, ioc: null, skipRegistry: true, now: new Date("2026-11-18T00:00:00Z") },
+      );
+      expect(data.impersonation, `status=${status}`).toMatchObject({
+        original: "acme/cool-tool",
+        method: "same-name",
+      });
+      expect(data.missing, `status=${status}`).toEqual([]);
+      expect(searchUrls, `status=${status}`).toHaveLength(1);
+      expect(timeline.search!.start, `status=${status}`).toBeLessThan(timeline.commits!.end);
     }
   });
 });

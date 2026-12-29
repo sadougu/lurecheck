@@ -11,6 +11,14 @@ describe("parseJsonConfig", () => {
   it("still rejects broken JSON", () => {
     for (const bad of ["", "{", '{"a" 1}', "[1,,2]", '{"a":1}}', "/* open"])
       expect(() => parseJsonConfig(bad), bad).toThrow(ConfigSyntaxError);
+
+    const noLine = new ConfigSyntaxError(null);
+    expect(noLine.message).toBe("syntax error");
+    expect(noLine.localized).toEqual({ en: "syntax error", zh: "语法错误" });
+
+    const withLine = new ConfigSyntaxError(4);
+    expect(withLine.message).toBe("syntax error at line 4");
+    expect(withLine.localized).toEqual({ en: "syntax error at line 4", zh: "第 4 行语法错误" });
   });
 });
 

@@ -1,5 +1,6 @@
 import type { TargetParseFailureReason } from "./target.js";
-import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
+import type { CheckResult, FailureReason, Lang, Localized, ScanScope, UnreadableSource } from "./types.js";
+
 import { sanitizeInlineText } from "./util.js";
 
 export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
@@ -27,6 +28,7 @@ export const COLLECTOR_LABELS: Record<string, Localized> = {
   npm: { en: "npm registry", zh: "npm 仓库" },
   npmLinkFiles: { en: "package files in the repository", zh: "仓库内的包描述文件" },
   pypi: { en: "PyPI registry", zh: "PyPI 仓库" },
+  pypiLinkFiles: { en: "Python package files in the repository", zh: "仓库内的 Python 包描述文件" },
   ioc: { en: "known-malicious list", zh: "已知恶意仓库列表" },
   repository: { en: "linked GitHub repository", zh: "关联的 GitHub 仓库" },
   timeout: { en: "timed-out checks", zh: "超时未完成的检查" },
@@ -152,13 +154,6 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
-  };
-}
-
 export function localizedNpmWithoutRepo(opts: {
   host?: string;
   latest: string | null;
@@ -182,9 +177,109 @@ export function localizedNpmWithoutRepo(opts: {
   };
 }
 
+export function localizedPypiWithoutRepo(opts: { host?: string; latest: string | null }): Localized {
+  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+  const latestEn = latest || "unknown";
+  const latestZh = latest || "未知";
+  if (opts.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    return {
+      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
+      zh: `该 PyPI 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}），因此无法检查其来源。`,
+    };
+  }
+  return {
+    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
+    zh: `该 PyPI 包缺少仓库元数据（最新版本：${latestZh}），因此无法检查其来源。`,
+  };
+}
+
 /** The error of a result in the reader's language. */
 export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalized">, lang: Lang): string | undefined {
   return r.errorLocalized?.[lang] ?? r.error;
+}
+
+// ---- Local scan & config localized labels / errors ------------------------
+
+export const SCAN_SCOPE_LABELS: Record<ScanScope | "explicit", Localized> = {
+  all: { en: "all", zh: "全部" },
+  user: { en: "user", zh: "用户级" },
+  project: { en: "project", zh: "项目级" },
+  explicit: { en: "explicit paths", zh: "指定路径" },
+};
+
+export function formatScanScope(scope: ScanScope | "explicit", lang: Lang): string {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+
+export function localizedConfigSyntaxError(line: number | null): Localized {
+  return line === null
+    ? { en: "syntax error", zh: "语法错误" }
+    : { en: `syntax error at line ${line}`, zh: `第 ${line} 行语法错误` };
+}
+
+export function localizedScanPathNotFound(rawPath: string): Localized {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `路径不存在或无法访问：${rawPath}`,
+  };
+}
+
+export function localizedScanUnsupportedPathType(rawPath: string): Localized {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `不支持的路径类型（既不是文件也不是目录）：${rawPath}`,
+  };
+}
+
+export function localizedConfigTopLevelObjectError(): Localized {
+  return {
+    en: "expected an object at the top level",
+    zh: "配置文件顶层应为对象",
+  };
+}
+
+export function localizedUnexpectedContentError(): Localized {
+  return {
+    en: "unexpected content",
+    zh: "内容格式异常",
+  };
+}
+
+export function localizedScanCwdEmpty(): Localized {
+  return { en: "Project directory (cwd) must not be empty.", zh: "项目目录（cwd）不能为空。" };
+}
+
+export function localizedScanCwdNotFound(rawCwd: string): Localized {
+  return {
+    en: `Project directory (cwd) does not exist or cannot be accessed: ${rawCwd}`,
+    zh: `项目目录（cwd）不存在或无法访问：${rawCwd}`,
+  };
+}
+
+export function localizedScanCwdNotDirectory(rawCwd: string): Localized {
+  return {
+    en: `Project directory (cwd) is not a directory: ${rawCwd}`,
+    zh: `项目目录（cwd）不是目录：${rawCwd}`,
+  };
+}
+
+export function localizeUnreadableError(u: Pick<UnreadableSource, "error" | "errorLocalized">, lang: Lang): string {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+
+export function formatUpdateIocSummary(size: number, loaded: string[], stale: string[], lang: Lang): string {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources = [...loaded, ...stale.map((id) => `${id}（已过期）`)];
+    return `IOC 条目：${count} 条（来源：${sources.join("、") || "无"}）`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+
+export function hookExpectedJsonObjectError(lang: Lang): string {
+  return lang === "zh" ? "标准输入应为 JSON 对象" : "expected a JSON object on stdin";
 }
 
 // ---- CLI help & usage errors ----------------------------------------------
@@ -201,11 +296,12 @@ export function cliHelpText(version: string, lang: Lang): string {
       （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
-  lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
+  lurecheck parse [--hook|--all] "<shell 命令>"
+      预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
-  lurecheck update-ioc                  刷新公开的已知恶意仓库列表
+  lurecheck update-ioc [--lang en|zh]   刷新公开的已知恶意仓库列表
   lurecheck -v, --version               显示 CLI 版本号
   lurecheck -h, --help                  显示此帮助信息
 
@@ -222,11 +318,12 @@ Usage
       (use \`lurecheck check <package>\` for bare npm package names)
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck parse [--hook|--all] "<shell command>"
+      preview what the hook would inspect (default --hook; pass --all for all targets)
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
   lurecheck -v, --version               print the CLI version
   lurecheck -h, --help                  show this help message
 
