@@ -2230,12 +2230,12 @@ function runnerPackage(args) {
       i++;
       prevUnknownFlag = false;
     } else if (a === "--") {
-      if (args[i + 1]) candidates.push({ pkg: args[i + 1], rest: args.slice(i + 2) });
+      if (args[i + 1]) candidates.push({ pkg: args[i + 1], index: i + 1 });
       break;
     } else if (a.startsWith("-")) {
       prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, rest: args.slice(i + 1) });
+      candidates.push({ pkg: a, index: i });
       if (!prevUnknownFlag) break;
       prevUnknownFlag = false;
     }
@@ -2727,9 +2727,13 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     const { candidates, explicit } = runnerPackage(runner);
     const allExplicit = [...preExplicit, ...explicit];
     for (const e of allExplicit) packageTarget(e, out, opts);
-    for (const { pkg, rest } of candidates) {
+    const tools = /* @__PURE__ */ new Set();
+    for (const { pkg, index } of candidates) {
       const name = stripVersion(pkg).toLowerCase();
-      extractRunnerToolTarget(name, rest, out);
+      if (RUNNER_TOOL_DESCRIPTORS[name] && !tools.has(name)) {
+        tools.add(name);
+        extractRunnerToolTarget(name, runner.slice(index + 1), out);
+      }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
     }
     return;

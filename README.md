@@ -129,7 +129,7 @@ Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you ha
 
 To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
 
-If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work.
+If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work. What it found before the time ran out still counts.
 
 ### Commands it inspects
 

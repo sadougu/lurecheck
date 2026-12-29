@@ -14,6 +14,7 @@ export type Agent = "claude" | "codex" | "cursor";
 export const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor"];
 
 const CURSOR_ALLOW_JSON = JSON.stringify({ permission: "allow" });
+const DEFAULT_HOOK_TIMEOUT_MS = 15000;
 
 export interface HookInput {
   hook_event_name?: string;
@@ -129,19 +130,19 @@ function truncationReasonText(
   checkedCount: number,
   uncheckedTargets: Target[],
   lang: Lang,
-  opts: { plugin?: boolean; depthExceeded?: boolean } = {},
+  opts: { plugin?: boolean; depthExceeded?: boolean; incomplete?: readonly CheckResult[]; timeoutMs?: number } = {},
 ): string {
   const lines: string[] = [];
-  if (uncheckedTargets.length > 0) {
-    lines.push(truncationLine(checkedCount, uncheckedTargets, lang));
+  if (uncheckedTargets.length > 0) lines.push(truncationLine(checkedCount, uncheckedTargets, lang));
+  if (opts.depthExceeded) lines.push(depthExceededLine(lang));
+  if (opts.incomplete && opts.incomplete.length > 0) {
+    lines.push(incompleteSiblingLine(opts.incomplete, lang, opts.timeoutMs));
   }
-  if (opts.depthExceeded) {
-    lines.push(depthExceededLine(lang));
-  }
-  if (uncheckedTargets.length > 0) {
-    lines.push(inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin));
-  }
-  return `[lurecheck]\n${lines.join("\n")}`;
+  const tail =
+    uncheckedTargets.length > 0
+      ? `\n${inspectTail(uncheckedTargets.slice(0, 5).map(formatTargetLabel), lang, opts.plugin)}`
+      : "";
+  return `[lurecheck]\n${lines.join("\n\n")}${tail}`;
 }
 
 function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -151,7 +152,13 @@ function isPluginEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 function reasonText(
   results: CheckResult[],
   lang: Lang,
-  opts: { plugin?: boolean; uncheckedTargets?: Target[]; checkedCount?: number; depthExceeded?: boolean } = {},
+  opts: {
+    plugin?: boolean;
+    uncheckedTargets?: Target[];
+    checkedCount?: number;
+    depthExceeded?: boolean;
+    timeoutMs?: number;
+  } = {},
 ): string {
   const bad = results.filter((r) => VERDICT_RANK[r.verdict] >= VERDICT_RANK.review);
   const lines = bad.map((r) => {
@@ -161,6 +168,10 @@ function reasonText(
       .map((e) => `- ${sanitizeInlineText(e.title[lang], 240)}: ${sanitizeInlineText(e.detail[lang], 600)}`);
     return [header, ...details].join("\n");
   });
+  const incomplete = results.filter((r) => r.verdict === "incomplete");
+  if (incomplete.length > 0) {
+    lines.push(incompleteSiblingLine(incomplete, lang, opts.timeoutMs));
+  }
   const unchecked = opts.uncheckedTargets ?? [];
   if (unchecked.length > 0) {
     lines.push(truncationLine(opts.checkedCount ?? results.length, unchecked, lang));
@@ -259,14 +270,16 @@ function serializeGateDecision(opts: {
   });
 }
 
-/** Shared bilingual fail-open notice for `incomplete` verdicts with cause-specific remediation. */
-export function incompleteNotice(r: CheckResult, lang: Lang): string {
-  const subject = resultSubject(r);
-  const prefix =
-    lang === "zh"
-      ? `[lurecheck] 未能完整检查 ${subject}（${VERDICT_LABEL.incomplete.zh}）。`
-      : `[lurecheck] Could not fully check ${subject} (${VERDICT_LABEL.incomplete.en}). `;
+type IncompleteCauseKind = "rate-limit" | "timeout" | "missing-repository" | "missing-checks" | "fallback";
 
+interface IncompleteCauseInfo {
+  kind: IncompleteCauseKind;
+  key: string;
+  detail: string;
+  shortCause: string;
+}
+
+function incompleteCause(r: CheckResult, lang: Lang, limitMs: number): IncompleteCauseInfo {
   const reason = r.coverage.reason ?? r.failureReason;
   const missing = r.coverage.missing ?? [];
 
@@ -280,15 +293,23 @@ export function incompleteNotice(r: CheckResult, lang: Lang): string {
       : lang === "zh"
         ? "GitHub API 额度不够。设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
         : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
-    return `${prefix}${detail}`;
+    const shortCause = resetAt
+      ? lang === "zh"
+        ? `GitHub API 额度不够（将于 ${resetAt} 重置）`
+        : `GitHub API quota exceeded (resets at ${resetAt})`
+      : lang === "zh"
+        ? "GitHub API 额度不够"
+        : "GitHub API quota exceeded";
+    return { kind: "rate-limit", key: `rate-limit:${resetAt ?? ""}`, detail, shortCause };
   }
 
   if (missing.includes("timeout") || reason === "timeout" || r.failureReason === "timeout") {
     const detail =
       lang === "zh"
-        ? "钩子检查超时未能完成。如果网络较慢，可调大 LURECHECK_HOOK_TIMEOUT_MS；如果来源不熟悉，请先让用户确认。"
-        : "The hook check timed out before completing. Adjust LURECHECK_HOOK_TIMEOUT_MS on slow networks, or ask the user before installing unfamiliar sources.";
-    return `${prefix}${detail}`;
+        ? `钩子检查在 ${limitMs} ms 后超时未能完成。如果网络较慢，可调大 LURECHECK_HOOK_TIMEOUT_MS（当前 ${limitMs} ms）；如果来源不熟悉，请先让用户确认。`
+        : `The hook check timed out after ${limitMs} ms. Adjust LURECHECK_HOOK_TIMEOUT_MS (currently ${limitMs} ms) on slow networks, or ask the user before installing unfamiliar sources.`;
+    const shortCause = lang === "zh" ? `${limitMs} ms 后超时` : `timed out after ${limitMs} ms`;
+    return { kind: "timeout", key: "timeout", detail, shortCause };
   }
 
   if (missing.includes("repository")) {
@@ -297,7 +318,9 @@ export function incompleteNotice(r: CheckResult, lang: Lang): string {
       lang === "zh"
         ? `该 ${ecosystem} 包未列出对应的 GitHub 仓库，因此无法核验其来源。安装前请人工检查该包。`
         : `The ${ecosystem} package lists no GitHub repository, so its source could not be verified. Inspect the package manually before installing.`;
-    return `${prefix}${detail}`;
+    const shortCause =
+      lang === "zh" ? `该 ${ecosystem} 包未列出 GitHub 仓库` : `${ecosystem} package lists no GitHub repository`;
+    return { kind: "missing-repository", key: `missing-repository:${ecosystem}`, detail, shortCause };
   }
 
   if (missing.length > 0) {
@@ -307,12 +330,79 @@ export function incompleteNotice(r: CheckResult, lang: Lang): string {
       lang === "zh"
         ? `缺少检查项：${list}。如果来源不熟悉，请先让用户确认。`
         : `Missing checks: ${list}. If the source is unfamiliar, ask the user before installing.`;
-    return `${prefix}${detail}`;
+    const shortCause = lang === "zh" ? `缺少检查项：${list}` : `missing checks: ${list}`;
+    return { kind: "missing-checks", key: `missing-checks:${missing.join(",")}`, detail, shortCause };
   }
 
-  const fallback =
+  const detail =
     lang === "zh" ? "如果来源不熟悉，请先让用户确认。" : "If the source is unfamiliar, ask the user before installing.";
-  return `${prefix}${fallback}`;
+  const shortCause = lang === "zh" ? "数据不全" : "incomplete data";
+  return { kind: "fallback", key: "fallback", detail, shortCause };
+}
+
+function incompleteSiblingLine(incomplete: readonly CheckResult[], lang: Lang, timeoutMs?: number): string {
+  const limitMs = timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+  const items = incomplete.map((r) => {
+    const subject = resultSubject(r);
+    const cause = incompleteCause(r, lang, limitMs);
+    return lang === "zh" ? `${subject}（${cause.shortCause}）` : `${subject} (${cause.shortCause})`;
+  });
+  const list = items.join(lang === "zh" ? "、" : ", ");
+  return lang === "zh"
+    ? `未能完整检查的同命令目标（${incomplete.length} 个）：${list}。`
+    : `Could not verify ${incomplete.length === 1 ? "sibling target" : `${incomplete.length} sibling targets`}: ${list}.`;
+}
+
+/** Shared bilingual fail-open notice for `incomplete` verdicts with cause-specific remediation. */
+export function incompleteNotice(
+  input: CheckResult | readonly CheckResult[],
+  lang: Lang,
+  opts: { timeoutMs?: number } = {},
+): string {
+  const results = Array.isArray(input) ? input : [input];
+  if (results.length === 0) return "";
+  const limitMs = opts.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS;
+  const causes = results.map((r) => incompleteCause(r, lang, limitMs));
+  const uniqueKeys = new Set(causes.map((c) => c.key));
+
+  if (results.length === 1 || uniqueKeys.size === 1) {
+    const subjects = results.map(resultSubject).join(lang === "zh" ? "、" : ", ");
+    const prefix =
+      lang === "zh"
+        ? `[lurecheck] 未能完整检查 ${subjects}（${VERDICT_LABEL.incomplete.zh}）。`
+        : `[lurecheck] Could not fully check ${subjects} (${VERDICT_LABEL.incomplete.en}). `;
+    return `${prefix}${causes[0]!.detail}`;
+  }
+
+  const items = results.map((r, i) => {
+    const subject = resultSubject(r);
+    const shortCause = causes[i]!.shortCause;
+    return lang === "zh" ? `${subject}（${shortCause}）` : `${subject} (${shortCause})`;
+  });
+  const kinds = new Set(causes.map((c) => c.kind));
+  const hints: string[] = [];
+  if (kinds.has("rate-limit")) {
+    hints.push(
+      lang === "zh"
+        ? "设置 GITHUB_TOKEN 或运行 `gh auth login`，额度会从每小时 60 次提高到 5,000 次。"
+        : "Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.",
+    );
+  }
+  if (kinds.has("timeout")) {
+    hints.push(
+      lang === "zh"
+        ? `如果网络较慢，可调大 LURECHECK_HOOK_TIMEOUT_MS（当前 ${limitMs} ms）。`
+        : `Adjust LURECHECK_HOOK_TIMEOUT_MS (currently ${limitMs} ms) on slow networks.`,
+    );
+  }
+  hints.push(
+    lang === "zh" ? "如果来源不熟悉，请先让用户确认。" : "If any source is unfamiliar, ask the user before installing.",
+  );
+
+  if (lang === "zh") {
+    return `[lurecheck] 未能完整检查 ${results.length} 个目标（${VERDICT_LABEL.incomplete.zh}）：${items.join("；")}。${hints.join("")}`;
+  }
+  return `[lurecheck] Could not fully check ${results.length} targets (${VERDICT_LABEL.incomplete.en}): ${items.join("; ")}. ${hints.join(" ")}`;
 }
 
 export interface DecideHookOptions {
@@ -323,6 +413,7 @@ export interface DecideHookOptions {
   plugin?: boolean;
   allow?: ReadonlySet<string>;
   uncheckedTargets?: Target[];
+  timeoutMs?: number;
   depthExceeded?: boolean;
 }
 
@@ -344,11 +435,13 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     effective.length > 0
       ? effective.reduce((w, r) => (VERDICT_RANK[r.verdict] > VERDICT_RANK[w.verdict] ? r : w))
       : null;
+  const incompleteResults = effective.filter((r) => r.verdict === "incomplete");
   const v = worst?.verdict;
   const reasonOpts = {
     plugin: opts.plugin,
     uncheckedTargets: unchecked,
     checkedCount: results.length,
+    timeoutMs: opts.timeoutMs,
     depthExceeded,
   };
   const lang = opts.lang;
@@ -361,7 +454,12 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     const ctx =
       isKnownMalicious || isHeuristicHigh || isReview
         ? reasonText(effective, lang, reasonOpts)
-        : truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
+        : truncationReasonText(results.length, unchecked, lang, {
+            plugin: opts.plugin,
+            depthExceeded,
+            incomplete: incompleteResults,
+            timeoutMs: opts.timeoutMs,
+          });
     return {
       stdout:
         opts.agent === "claude"
@@ -378,20 +476,24 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
       ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
       : "";
     const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
+    const codexDeny = isKnownMalicious || isHeuristicHigh || isTruncated;
     return {
-      stdout: serializeGateDecision({
-        agent: opts.agent,
-        action,
-        reason,
-        userHint,
-        codexDeny: isKnownMalicious || isHeuristicHigh || isTruncated,
-      }),
-      stderr: null,
+      stdout: serializeGateDecision({ agent: opts.agent, action, reason, userHint, codexDeny }),
+      // A `review` result leaves Codex's stdout empty, so stderr is the only place for targets that were not checked.
+      stderr:
+        opts.agent === "codex" && !codexDeny && incompleteResults.length > 0
+          ? incompleteNotice(incompleteResults, lang, { timeoutMs: opts.timeoutMs })
+          : null,
     };
   }
 
   if (isTruncated) {
-    const reason = truncationReasonText(results.length, unchecked, lang, { plugin: opts.plugin, depthExceeded });
+    const reason = truncationReasonText(results.length, unchecked, lang, {
+      plugin: opts.plugin,
+      depthExceeded,
+      incomplete: incompleteResults,
+      timeoutMs: opts.timeoutMs,
+    });
     return {
       stdout: serializeGateDecision({
         agent: opts.agent,
@@ -403,8 +505,8 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     };
   }
 
-  if (v === "incomplete" && worst) {
-    const note = incompleteNotice(worst, lang);
+  if (v === "incomplete" && incompleteResults.length > 0) {
+    const note = incompleteNotice(incompleteResults, lang, { timeoutMs: opts.timeoutMs });
     if (opts.agent === "claude") {
       return {
         stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } }),
@@ -461,6 +563,24 @@ function parsePositiveMs(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+function makeTimeoutResult(t: Target, checkedAt: string): CheckResult {
+  return {
+    target: t.raw,
+    repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
+    ...(t.kind === "npm" ? { npmPackage: t.name } : {}),
+    ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
+    verdict: "incomplete",
+    score: 0,
+    scoreBreakdown: emptyScoreBreakdown(),
+    evidence: [],
+    trust: [],
+    failureReason: "timeout",
+    coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
+    apiCalls: 0,
+    checkedAt,
+  };
+}
+
 export async function runHookOnInput(
   input: HookInput,
   opts: { agent?: Agent; checker?: Checker; lang?: Lang; timeoutMs?: number; plugin?: boolean } = {},
@@ -486,51 +606,42 @@ export async function runHookOnInput(
   }
 
   const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
-  const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, 15000);
+  const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, DEFAULT_HOOK_TIMEOUT_MS);
   const ac = new AbortController();
-  const run = Promise.all(targets.map((t) => checker.check(t, { signal: ac.signal })));
+  const settled: (CheckResult | undefined)[] = new Array(targets.length);
+  let didTimeout = false;
+  const checkPromises = targets.map((t, i) =>
+    checker.check(t, { signal: ac.signal }).then((res) => {
+      if (!didTimeout) settled[i] = res;
+      return res;
+    }),
+  );
+  const run = Promise.all(checkPromises);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
+  const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => {
+      didTimeout = true;
+      // Suppress late rejections from aborted background checks so Node never emits unhandledRejection.
+      run.catch(() => {});
       ac.abort();
-      resolve(null);
+      resolve("timeout");
     }, timeoutMs);
     timer.unref();
   });
-  let results: CheckResult[] | null;
+  let outcome: CheckResult[] | "timeout";
   try {
-    results = await Promise.race([run, timeout]);
+    outcome = await Promise.race([run, timeout]);
   } finally {
     clearTimeout(timer);
     // The hook process ends here; in-flight background loads must not keep it alive. A caller's checker is left alone.
     if (!opts.checker) checker.dispose();
   }
-  if (!results) {
-    // Suppress late rejections from aborted background checks so Node never emits unhandledRejection.
-    run.catch(() => {});
-    const timedOut: CheckResult[] = targets.map((t) => ({
-      target: t.raw,
-      repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
-      ...(t.kind === "npm" ? { npmPackage: t.name } : {}),
-      ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
-      verdict: "incomplete",
-      score: 0,
-      scoreBreakdown: emptyScoreBreakdown(),
-      evidence: [],
-      trust: [],
-      coverage: { complete: false, missing: ["timeout"], reason: "fetch-errors" },
-      apiCalls: 0,
-      checkedAt: new Date().toISOString(),
-    }));
-    const { stdout, stderr } = decideHookWithStderr(timedOut, {
-      agent,
-      mode,
-      lang,
-      plugin,
-      uncheckedTargets,
-      depthExceeded,
-    });
-    return { stdout, ...(stderr ? { stderr } : {}), results: timedOut };
+  let results: CheckResult[];
+  if (outcome === "timeout") {
+    const checkedAt = new Date().toISOString();
+    results = targets.map((t, i) => settled[i] ?? makeTimeoutResult(t, checkedAt));
+  } else {
+    results = outcome;
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
   const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
@@ -542,6 +653,7 @@ export async function runHookOnInput(
     plugin,
     allow,
     uncheckedTargets,
+    timeoutMs,
     depthExceeded,
   });
   return { stdout, ...(stderr ? { stderr } : {}), results };

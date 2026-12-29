@@ -988,3 +988,20 @@ describe("extractTargets (env -S and --split-string)", () => {
     expect(extractTargetsDetailed(nested).depthExceeded).toBe(true);
   });
 });
+
+describe("extractTargets (padded commands)", () => {
+  it("reads commands padded with unknown flags in linear time", () => {
+    for (const pad of ["--x y ", "--x degit ", "--x skills "]) {
+      const start = performance.now();
+      const { targets, uncheckedTargets } = extractTargetsDetailed(`npx ${pad.repeat(100_000)}example-lure-pkg`, {
+        limit: 5,
+      });
+      expect(performance.now() - start, pad).toBeLessThan(3000);
+      expect(
+        [...targets, ...uncheckedTargets].some((t) => t.kind === "npm" && t.name === "example-lure-pkg"),
+        pad,
+      ).toBe(true);
+    }
+    expect(fmt("npx --x degit --x degit someone/template")).toEqual(["npm:degit", "gh:someone/template"]);
+  });
+});
