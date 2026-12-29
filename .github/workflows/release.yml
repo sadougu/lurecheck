@@ -46,9 +46,34 @@ jobs:
           fi
 
       - run: npm ci
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+      - name: Verify committed plugin/dist is up to date
+        run: |
+          STATUS="$(git status --porcelain plugin/dist)"
+          if [ -n "$STATUS" ] || ! git diff --exit-code -- plugin/dist; then
+            echo "Error: plugin/dist is out of date with the build output." >&2
+            echo "Run 'npm run build' and commit the updated plugin/dist files." >&2
+            git status --short plugin/dist >&2
+            exit 1
+          fi
+
+      - name: Verify built CLI versions
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          DIST_VER="$(node dist/cli.mjs --version)"
+          PLUGIN_DIST_VER="$(node plugin/dist/cli.mjs --version)"
+          if [ "$DIST_VER" != "$PKG_VER" ]; then
+            echo "Built dist/cli.mjs version (${DIST_VER}) does not match package.json version (${PKG_VER})" >&2
+            exit 1
+          fi
+          if [ "$PLUGIN_DIST_VER" != "$PKG_VER" ]; then
+            echo "Built plugin/dist/cli.mjs version (${PLUGIN_DIST_VER}) does not match package.json version (${PKG_VER})" >&2
+            exit 1
+          fi
 
       - name: Pack tarball
         id: pack
@@ -60,13 +85,21 @@ jobs:
           fi
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate SHA-256 checksums
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          sha256sum "$TARBALL" > SHA256SUMS.txt
+
       - name: Upload tarball artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # Same name on every attempt, so re-running only a failed publish still finds it.
           name: npm-tarball
           overwrite: true
-          path: ${{ steps.pack.outputs.tarball }}
+          path: |
+            ${{ steps.pack.outputs.tarball }}
+            SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
 
@@ -100,17 +133,30 @@ jobs:
           npm publish "./dist-tarball/${TARBALL}" --provenance --access public --ignore-scripts
 
   github-release:
-    needs: publish-npm
+    needs: [verify-and-pack, publish-npm]
     if: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-tarball
+          path: release-assets
+
+      - name: Verify tarball checksum
+        working-directory: release-assets
+        run: sha256sum -c SHA256SUMS.txt
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --generate-notes
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "./release-assets/${TARBALL}" "./release-assets/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "./release-assets/${TARBALL}" "./release-assets/SHA256SUMS.txt" --generate-notes
           fi
