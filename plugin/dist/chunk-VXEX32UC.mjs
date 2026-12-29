@@ -1281,8 +1281,144 @@ function scanBacktick(command, start, inDoubleQuote) {
   }
   return null;
 }
-var HEREDOC = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/y;
-var FEEDS_SHELL = /(?:^|[\s|;&(/])(?:ba|z|da|k)?sh(?=\s|<|$)/;
+var HEREDOC = /<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\[^\n]|[^"\\\n])*"|\\[^\n]|[^\s;|&()<>'"\\])+)/y;
+function parseHeredocOperator(input, index) {
+  HEREDOC.lastIndex = index;
+  const m = HEREDOC.exec(input);
+  if (!m) return null;
+  const rawDelim = m[2];
+  let delimiter = "";
+  let quoted = false;
+  for (let k = 0; k < rawDelim.length; k++) {
+    const c = rawDelim[k];
+    if (c === "'") {
+      quoted = true;
+      const close = rawDelim.indexOf("'", k + 1);
+      delimiter += rawDelim.slice(k + 1, close);
+      k = close;
+    } else if (c === '"') {
+      quoted = true;
+      k++;
+      while (k < rawDelim.length && rawDelim[k] !== '"') {
+        if (rawDelim[k] === "\\" && k + 1 < rawDelim.length) {
+          const next = rawDelim[++k];
+          delimiter += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+        } else {
+          delimiter += rawDelim[k];
+        }
+        k++;
+      }
+    } else if (c === "\\") {
+      quoted = true;
+      if (k + 1 < rawDelim.length) delimiter += rawDelim[++k];
+    } else {
+      delimiter += c;
+    }
+  }
+  if (!delimiter) return null;
+  return { delimiter, stripTabs: m[1] === "-", quoted, length: m[0].length };
+}
+function isInertCatHeredocHeader(header) {
+  const line = header.endsWith("\r") ? header.slice(0, -1) : header;
+  const tokens = [];
+  let tok = "";
+  let inTok = false;
+  let quote = null;
+  const flush = () => {
+    if (inTok) tokens.push(tok);
+    tok = "";
+    inTok = false;
+  };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote === "'") {
+      if (c === "'") {
+        quote = null;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = null;
+      } else if (c === "\\") {
+        if (i + 1 >= line.length) return false;
+        const next = line[++i];
+        tok += next === '"' || next === "\\" || next === "$" || next === "`" ? next : `\\${next}`;
+      } else if (c === "$" && line[i + 1] === "(" || c === "`") {
+        return false;
+      } else {
+        tok += c;
+      }
+      continue;
+    }
+    if (c === " " || c === "	") {
+      flush();
+    } else if (c === "#" && !inTok) {
+      break;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      inTok = true;
+    } else if (c === "\\") {
+      if (i + 1 >= line.length) return false;
+      tok += line[++i];
+      inTok = true;
+    } else if (c === "|" || c === ";" || c === "&" || c === "(" || c === ")" || c === "`" || c === ">") {
+      return false;
+    } else if (c === "$" && line[i + 1] === "(") {
+      return false;
+    } else if (c === "<") {
+      if (inTok && /^\d+$/.test(tok)) {
+        tok = "";
+        inTok = false;
+      } else {
+        flush();
+      }
+      if (line[i + 1] !== "<" || line[i + 2] === "<") return false;
+      const spec = parseHeredocOperator(line, i);
+      if (!spec) return false;
+      i += spec.length - 1;
+    } else {
+      tok += c;
+      inTok = true;
+    }
+  }
+  if (quote !== null) return false;
+  flush();
+  return tokens.length > 0 && basename2(tokens[0]) === "cat";
+}
+function extractHeredocSubstitutions(body, depth) {
+  if (depth >= MAX_SUBST_DEPTH) return [];
+  const extracted = [];
+  let unclosedDollar = false;
+  let unclosedBacktick = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "\\" && i + 1 < body.length) {
+      i++;
+      continue;
+    }
+    if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
+      const sub = scanDollarParen(body, i, depth + 1);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedDollar = true;
+      }
+    } else if (!unclosedBacktick && ch === "`") {
+      const sub = scanBacktick(body, i, false);
+      if (sub) {
+        if (sub.commands.trim()) extracted.push(sub.commands);
+        i = sub.end;
+      } else {
+        unclosedBacktick = true;
+      }
+    }
+  }
+  return extracted;
+}
 function heredocEnd(command, from, delimiter, stripTabs) {
   for (let at = from; at !== -1; at = command.indexOf("\n", at + 1)) {
     const eol = command.indexOf("\n", at + 1);
@@ -1335,22 +1471,28 @@ function scanDollarParen(command, start, depth) {
         j += 2;
         continue;
       }
-      HEREDOC.lastIndex = j;
-      const m = HEREDOC.exec(command);
-      if (m) heredocs.push({ delimiter: m[2] ?? m[3] ?? m[4], stripTabs: m[1] === "-" });
-      j += m ? m[0].length - 1 : 1;
+      const spec = parseHeredocOperator(command, j);
+      if (spec) heredocs.push({ delimiter: spec.delimiter, stripTabs: spec.stripTabs, quoted: spec.quoted });
+      j += spec ? spec.length - 1 : 1;
     } else if (ch === "\n") {
-      const isData = heredocs.length > 0 && !FEEDS_SHELL.test(command.slice(lineStart, j));
+      const isData = heredocs.length > 0 && isInertCatHeredocHeader(command.slice(lineStart, j));
       const bodyStart = j;
-      for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+      const extractedSubsts = [];
+      for (const { delimiter, stripTabs, quoted } of heredocs.splice(0)) {
+        const docBodyStart = j + 1;
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
+        if (isData && !quoted && end > docBodyStart) {
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+        }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
         j = eol;
       }
       if (isData) {
         commands += command.slice(copied, bodyStart);
+        if (extractedSubsts.length > 0) commands += `
+${extractedSubsts.join("\n")}`;
         copied = j;
       }
       lineStart = j + 1;
