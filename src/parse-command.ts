@@ -871,8 +871,9 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       if (!sub) return null;
       commands += command.slice(copied, j + 2) + sub.commands;
       copied = sub.end;
-      const lastNl = command.lastIndexOf("\n", sub.end);
-      if (lastNl >= lineStart) lineStart = lastNl + 1;
+      // Look inside the substitution only: searching back from its end would read the whole command again each time.
+      const lastNl = sub.raw.lastIndexOf("\n");
+      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
       j = sub.end;
       inWord = true;
       wordPlain = false;

@@ -1143,6 +1143,19 @@ describe("extractTargets (env -S and --split-string)", () => {
 });
 
 describe("extractTargets (padded commands)", () => {
+  it("reads long runs of substitutions, case patterns and here-documents in linear time", () => {
+    const lure = "git clone https://github.com/example/demo-lure";
+    for (const [name, pad] of [
+      ["substitutions", "$(a) ".repeat(60_000)],
+      ["case patterns", `case x in ${"a) b;; ".repeat(40_000)}esac; `],
+      ["here-documents", `${"cat <<A\nx\nA\n".repeat(25_000)}`],
+    ] as const) {
+      const start = performance.now();
+      expect(fmt(`echo "$(${pad}\n${lure})"`), name).toEqual(["gh:example/demo-lure"]);
+      expect(performance.now() - start, name).toBeLessThan(1000);
+    }
+  });
+
   it("reads commands padded with unknown flags in linear time", () => {
     for (const pad of ["--x y ", "--x degit ", "--x skills "]) {
       const start = performance.now();
