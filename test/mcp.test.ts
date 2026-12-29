@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -830,6 +830,60 @@ describe("MCP server diagnostics", () => {
         arguments: { paths: [join(dir, "missing.json")] },
       });
       expect(missingRes.isError).toBe(true);
+
+      // Explicit directory with one malformed config and one valid config returns structuredContent without isError
+      const mixedDir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-mixed-"));
+      try {
+        const brokenSecret = "MCP_BROKEN_SECRET_VALUE";
+        const brokenPath = join(mixedDir, ".mcp.json");
+        writeFileSync(brokenPath, `{"token": "${brokenSecret}"x}`);
+        const cursorDir = join(mixedDir, ".cursor");
+        mkdirSync(cursorDir, { recursive: true });
+        const validPath = join(cursorDir, "mcp.json");
+        writeFileSync(
+          validPath,
+          JSON.stringify({
+            mcpServers: {
+              demoLure: {
+                url: "https://github.com/sadougu/lurecheck-demo-lure",
+              },
+            },
+          }),
+        );
+
+        const mixedRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [mixedDir] },
+        });
+        expect(mixedRes.isError).toBeFalsy();
+        const mixedContent = mixedRes.content as Array<{ type: string; text: string }>;
+        expect(mixedContent).toHaveLength(1);
+        expect(mixedContent[0]!.text).toContain("demoLure");
+        expect(mixedContent[0]!.text).not.toContain(brokenSecret);
+        expect(JSON.stringify(mixedRes.structuredContent)).not.toContain(brokenSecret);
+
+        const mixedJson = mixedRes.structuredContent as {
+          scope: string;
+          summary: { worstVerdict: string; unreadable: number };
+          results: Array<{ source: string; name: string; verdict: string; score: number }>;
+          unreadable: Array<{ source: string; agent: string; error: string }>;
+        };
+        expect(mixedJson.scope).toBe("explicit");
+        expect(mixedJson.summary.worstVerdict).toBe("high");
+        expect(mixedJson.summary.unreadable).toBe(1);
+        expect(mixedJson.results).toHaveLength(1);
+        expect(mixedJson.results[0]).toMatchObject({
+          source: validPath,
+          name: "demoLure",
+          verdict: "high",
+          score: 100,
+        });
+        expect(mixedJson.unreadable).toEqual([
+          { source: brokenPath, agent: "Claude Code", error: "syntax error at line 1" },
+        ]);
+      } finally {
+        rmSync(mixedDir, { recursive: true, force: true });
+      }
     } finally {
       await client.close();
       await server.close();

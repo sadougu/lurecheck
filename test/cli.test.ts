@@ -311,6 +311,65 @@ describe("cli", () => {
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
   });
 
+  it("emits JSON ScanReport and preserves exit code precedence on explicit malformed configs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-malformed-"));
+    try {
+      const brokenCfg = join(dir, "broken.mcp.json");
+      writeFileSync(brokenCfg, '{"token": "sk-CLI-BROKEN-SECRET"x}');
+      const lureCfg = join(dir, "lure.mcp.json");
+      writeFileSync(
+        lureCfg,
+        JSON.stringify({
+          mcpServers: {
+            suspicious: {
+              url: "https://github.com/sadougu/lurecheck-demo-lure",
+            },
+          },
+        }),
+      );
+
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      process.env.LURECHECK_NO_IOC = "1";
+      process.env.LURECHECK_FIXTURE_DIR = join(FIX, "sadougu_lurecheck-demo-lure");
+
+      // Multi-path scan with malformed file + valid high-risk config -> JSON report + exit 3
+      expect(await main(["scan", brokenCfg, lureCfg, "--json"])).toBe(3);
+      expect(out).not.toContain("sk-CLI-BROKEN-SECRET");
+      const mixedReport = JSON.parse(out) as ScanReport;
+      expect(mixedReport.scope).toBe("explicit");
+      expect(mixedReport.summary.worstVerdict).toBe("high");
+      expect(mixedReport.summary.unreadable).toBe(1);
+      expect(mixedReport.unreadable).toEqual([
+        { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
+      ]);
+      expect(mixedReport.results).toHaveLength(1);
+      expect(mixedReport.results[0]).toMatchObject({
+        source: lureCfg,
+        name: "suspicious",
+        verdict: "high",
+      });
+
+      // Single malformed file -> valid JSON report, no leaked secret, exit 4 (incomplete)
+      out = "";
+      expect(await main(["scan", brokenCfg, "--json"])).toBe(4);
+      expect(out).not.toContain("sk-CLI-BROKEN-SECRET");
+      const brokenReport = JSON.parse(out) as ScanReport;
+      expect(brokenReport.scope).toBe("explicit");
+      expect(brokenReport.summary.worstVerdict).toBeNull();
+      expect(brokenReport.summary.unreadable).toBe(1);
+      expect(brokenReport.unreadable).toEqual([
+        { source: brokenCfg, agent: "MCP Config", error: "syntax error at line 1" },
+      ]);
+      expect(brokenReport.results).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-"));
     const prevCacheDir = process.env.LURECHECK_CACHE_DIR;

@@ -717,10 +717,8 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     try {
       items = parseDiscoveredSource(src);
     } catch (err) {
-      const error = readFailure(err);
-      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
       // An audit must not look clean because a file was skipped.
-      unreadable.push({ source: src.path, agent: src.agent, error });
+      unreadable.push({ source: src.path, agent: src.agent, error: readFailure(err) });
       continue;
     }
     itemsBySource.set(src.path, { source: src, items });
