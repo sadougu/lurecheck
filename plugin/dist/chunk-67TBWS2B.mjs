@@ -1175,7 +1175,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7U5RG77S.mjs");
+      const { runMcpServer } = await import("./mcp-PVWVMYKK.mjs");
       await runMcpServer();
       return -1;
     }
@@ -1194,12 +1194,10 @@ async function main(argv) {
       return 0;
     }
     default: {
-      if (isTopLevelTargetShortcut(cmd)) {
-        return cmdCheck(parseFlags(argv));
-      }
-      const flags = parseFlags(rest);
-      const lang = flags.lang ?? detectLang(null);
-      console.error(cliUnknownCommandError(cmd, suggestCommand(cmd), lang));
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === void 0 || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
       return 1;
     }
   }

@@ -545,6 +545,12 @@ describe("cli", () => {
     }
     expect(seen).toEqual(shortcuts);
 
+    // Options may come before the target.
+    seen.length = 0;
+    expect(await main(["--json", "owner/repo"])).toBe(0);
+    expect(await main(["--lang", "zh", "--no-ioc", "npm:pkg", "--json"])).toBe(0);
+    expect(seen).toEqual(["owner/repo", "npm:pkg"]);
+
     // Explicit `lurecheck check <bare-npm-name>` still resolves bare npm packages.
     seen.length = 0;
     expect(await main(["check", "lodash", "--json"])).toBe(0);

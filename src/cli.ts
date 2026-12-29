@@ -328,12 +328,11 @@ export async function main(argv: string[]): Promise<number> {
     }
     default: {
       // `lurecheck owner/repo` is a shortcut for `lurecheck check owner/repo`, gated on explicit target syntax.
-      if (isTopLevelTargetShortcut(cmd)) {
-        return cmdCheck(parseFlags(argv));
-      }
-      const flags = parseFlags(rest);
-      const lang = flags.lang ?? detectLang(null);
-      console.error(cliUnknownCommandError(cmd, suggestCommand(cmd), lang));
+      // Options may come first: `lurecheck --json owner/repo`.
+      const flags = parseFlags(argv);
+      const first = flags.positional[0];
+      if (first === undefined || isTopLevelTargetShortcut(first)) return cmdCheck(flags);
+      console.error(cliUnknownCommandError(first, suggestCommand(first), flags.lang ?? detectLang(null)));
       return 1;
     }
   }
