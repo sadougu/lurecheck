@@ -3271,29 +3271,39 @@ var RUN_ANYWAY_PATTERNS = [
 function runAnywayHits(markdown) {
   return RUN_ANYWAY_PATTERNS.filter((p) => p.re.test(markdown)).map((p) => p.id);
 }
+var BASE64_RE = /base64/i;
+var DOWNLOAD_CMD_RE = /\b(?:curl|wget)\b/i;
+var POWERSHELL_RE = /\b(?:powershell(?:\.exe)?|pwsh)\b/i;
+var BASE64_SHELL_PIPE_RE = /\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/gi;
+var ENCODED_PS_FLAG_RE = /\s-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20}/gi;
 function downloadsBase64IntoShell(markdown) {
-  const tokens = /\b(?:curl|wget)\b|\n|\|(?=(\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b)?)/gi;
-  let downloading = false;
-  for (const m of markdown.matchAll(tokens)) {
-    if (m[0] === "|" && m[1] && downloading) return true;
-    downloading = m[0] !== "|" && m[0] !== "\n";
+  if (!DOWNLOAD_CMD_RE.test(markdown) || !BASE64_RE.test(markdown)) return false;
+  let prevEnd = 0;
+  for (const m of markdown.matchAll(BASE64_SHELL_PIPE_RE)) {
+    const pipeIdx = m.index;
+    const segment = markdown.slice(prevEnd, pipeIdx);
+    const sep = Math.max(segment.lastIndexOf("\n"), segment.lastIndexOf("|"));
+    if (DOWNLOAD_CMD_RE.test(sep >= 0 ? segment.slice(sep + 1) : segment)) return true;
+    prevEnd = pipeIdx + m[0].length;
   }
   return false;
 }
 function runsEncodedPowershell(markdown) {
-  const tokens = /\b(?:powershell(?:\.exe)?|pwsh)\b|\s(?=(-(?:e|ec|enc|encodedcommand)\s+["']?[A-Za-z0-9+/=]{20})?)/gi;
-  let powershell = false;
-  for (const m of markdown.matchAll(tokens)) {
-    if (/\S/.test(m[0])) powershell = true;
-    else if (m[1] && powershell) return true;
-    else if (m[0] === "\n") powershell = false;
+  if (!POWERSHELL_RE.test(markdown)) return false;
+  let prevIdx = 0;
+  for (const m of markdown.matchAll(ENCODED_PS_FLAG_RE)) {
+    const idx = m.index;
+    const segment = markdown.slice(prevIdx, idx);
+    const nl = segment.lastIndexOf("\n");
+    if (POWERSHELL_RE.test(nl >= 0 ? segment.slice(nl + 1) : segment)) return true;
+    prevIdx = idx;
   }
   return false;
 }
 var OBFUSCATED_INSTALL_PATTERNS = [
   {
     id: "base64-pipe-shell",
-    test: (md) => /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
+    test: (md) => BASE64_RE.test(md) && /(?:echo|printf)\s+["']?[A-Za-z0-9+/=_-]{16,}["']?\s*\|\s*base64\s+(?:-d|--decode)\b[^|\n]*\|\s*(?:ba|z|da|k|a)?sh\b/i.test(
       md
     )
   },
