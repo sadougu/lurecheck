@@ -124,13 +124,6 @@ export function resultSubject(r: CheckResult): string {
   return repo ?? sanitizeInlineText(r.target);
 }
 
-export function oneLineReason(r: CheckResult, lang: Lang): string {
-  const top = r.evidence.slice(0, 3).map((e) => sanitizeInlineText(e.title[lang], 240));
-  const label = verdictLabel(r, lang);
-  const subject = resultSubject(r);
-  return top.length ? `${subject}: ${label}. ${top.join("; ")}.` : `${subject}: ${label}.`;
-}
-
 function failureHint(
   reason: FailureReason,
   lang: Lang,

@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync } from "node:child_process";
 import {
   BudgetError,
   Http,
@@ -15,6 +15,8 @@ const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as
 const GH_TOKEN_TIMEOUT_MS = 1500;
 const DEFAULT_TOKEN_RETRY_MS = 60 * 1000;
 const DEFAULT_RATE_LIMIT_FALLBACK_MS = 60 * 1000;
+const SEARCH_RESET_MAX_WAIT_MS = 70_000;
+const SEARCH_RESET_BUFFER_MS = 1500;
 
 function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
   for (const key of TOKEN_ENV_KEYS) {
@@ -41,17 +43,22 @@ export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | nu
   }
 }
 
-/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+function startTokenDiscovery(env: NodeJS.ProcessEnv = process.env): {
+  promise: Promise<string | null>;
+  child: ChildProcess | null;
+} {
   const { token, skipGh } = discoverEnvToken(env);
-  if (token || skipGh) return Promise.resolve(token);
-  return new Promise((resolve) => {
+  if (token || skipGh) return { promise: Promise.resolve(token), child: null };
+  let child: ChildProcess | null = null;
+  let settled = false;
+  const promise = new Promise<string | null>((resolve) => {
     try {
-      execFile(
+      child = execFile(
         "gh",
         ["auth", "token"],
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
+          settled = true;
           if (err) {
             resolve(null);
             return;
@@ -61,9 +68,16 @@ export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promis
         },
       );
     } catch {
+      settled = true;
       resolve(null);
     }
   });
+  return { promise, child: settled ? null : child };
+}
+
+/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
+export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return startTokenDiscovery(env).promise;
 }
 
 export interface GitHubClientOptions extends HttpOptions {
@@ -107,6 +121,7 @@ interface PoolState {
   token: string | null;
   tokenResolved: boolean;
   tokenPromise: Promise<string | null> | null;
+  tokenProcess: ChildProcess | null;
   tokenInvalid: boolean;
   invalidToken: string | null;
   tokenCheckedAt: number;
@@ -117,7 +132,7 @@ interface PoolState {
 
 export class GitHubClient {
   readonly http: Http;
-  budget: number;
+  readonly budget: number;
   calls = 0;
   stale = false;
   staleFetchedAt: number | null = null;
@@ -151,6 +166,7 @@ export class GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
+        tokenProcess: null,
         tokenInvalid: false,
         invalidToken: null,
         tokenCheckedAt: 0,
@@ -185,6 +201,21 @@ export class GitHubClient {
     return this.state.remainingBy.core ?? null;
   }
 
+  /** True once the search quota is used up. */
+  get searchRateLimited(): boolean {
+    return this.state.limited.has("search");
+  }
+
+  /** Remaining search quota, as last reported by GitHub. */
+  get searchRemaining(): number | null {
+    return this.state.remainingBy.search ?? null;
+  }
+
+  /** True when the client is configured to wait for search quota resets (batch runs). */
+  get isWaitOnSearchLimit(): boolean {
+    return this.waitOnSearchLimit;
+  }
+
   /** True once the configured GitHub token was rejected with HTTP 401. */
   get tokenInvalid(): boolean {
     return this.state.tokenInvalid;
@@ -207,15 +238,24 @@ export class GitHubClient {
     return this.state.resetBy.core ? this.state.resetBy.core * 1000 : null;
   }
 
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget): void {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
+  /** Starts async gh CLI token discovery in the background so it can overlap with registry lookups. */
+  prefetchToken(): void {
+    void this.activeToken();
+  }
+
+  /** Cancels any in-flight gh token discovery subprocess so a one-shot process can exit. */
+  dispose(): void {
+    const child = this.state.tokenProcess;
+    this.state.tokenProcess = null;
+    try {
+      child?.kill?.();
+    } catch {
+      // Ignore errors if the subprocess has already exited.
+    }
   }
 
   private async activeToken(): Promise<string | null> {
+    if (this.http.fixtureDir !== null) return null;
     if (this.state.tokenPromise) {
       await this.state.tokenPromise;
       return this.state.tokenInvalid ? null : this.state.token;
@@ -231,7 +271,9 @@ export class GitHubClient {
     if (!needsInitialProbe && !cooldownElapsed) {
       return null;
     }
-    this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+    const { promise, child } = startTokenDiscovery();
+    this.state.tokenProcess = child;
+    this.state.tokenPromise = promise.then((tok) => {
       this.state.tokenResolved = true;
       this.state.tokenCheckedAt = Date.now();
       if (tok && tok !== this.state.invalidToken) {
@@ -244,6 +286,7 @@ export class GitHubClient {
         this.state.token = null;
       }
       this.state.tokenPromise = null;
+      this.state.tokenProcess = null;
       return this.state.tokenInvalid ? null : this.state.token;
     });
     await this.state.tokenPromise;
@@ -296,6 +339,15 @@ export class GitHubClient {
     return resource;
   }
 
+  private async waitForSearchReset(resource: "core" | "search", allowRetry: boolean): Promise<boolean> {
+    if (resource !== "search" || !this.waitOnSearchLimit || !allowRetry) return false;
+    const resetMs = (this.state.resetBy[resource] ?? 0) * 1000 - Date.now();
+    if (resetMs <= 0 || resetMs >= SEARCH_RESET_MAX_WAIT_MS) return false;
+    await sleep(resetMs + SEARCH_RESET_BUFFER_MS, this.signal);
+    this.state.limited.delete(resource);
+    return true;
+  }
+
   private headers(accept: string, token: string | null): Record<string, string> {
     const h: Record<string, string> = {
       Accept: accept,
@@ -338,14 +390,13 @@ export class GitHubClient {
         ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
-            const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
-            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 70_000) {
-              await sleep(resetMs + 1500, this.signal);
-              this.state.limited.delete(pool);
-            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-              this.state.limited.delete(pool);
-            } else {
-              throw new RateLimitError();
+            if (!(await this.waitForSearchReset(pool, allowRetry))) {
+              const resetMs = (this.state.resetBy[pool] ?? 0) * 1000 - Date.now();
+              if (resetMs <= 0 && this.state.resetBy[pool]) {
+                this.state.limited.delete(pool);
+              } else {
+                throw new RateLimitError();
+              }
             }
           }
           if (this.calls >= this.budget) throw new BudgetError();
@@ -379,13 +430,8 @@ export class GitHubClient {
     if (response.status === 403 || response.status === 429) {
       if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
-        if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
-          const resetMs = (this.state.resetBy[resource] ?? 0) * 1000 - Date.now();
-          if (resetMs > 0 && resetMs < 70_000) {
-            await sleep(resetMs + 1500, this.signal);
-            this.state.limited.delete(resource);
-            return this.get(path, accept, false, maxBodyBytes);
-          }
+        if (await this.waitForSearchReset(resource, allowRetry)) {
+          return this.get(path, accept, false, maxBodyBytes);
         }
         throw new RateLimitError();
       }
