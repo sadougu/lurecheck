@@ -1,5 +1,5 @@
 import { type Http, type HttpResponse, HttpStatusError, isRateLimitResponse } from "../github/http.js";
-import { githubRefFromString, githubShortRefFromString, normalizePypiName, refKey } from "../target.js";
+import { normalizePypiName, refKey, repoRefFromString, repoShortRefFromString } from "../target.js";
 import type { McpRegistryInfo, NpmInfo, PypiInfo, RepoRef } from "../types.js";
 
 const MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers";
@@ -36,7 +36,7 @@ export async function lookupMcpRegistry(
     const repoUrl = entry.server?.repository?.url ?? entry.repository?.url;
     const name = entry.server?.name ?? entry.name;
     if (!repoUrl || !name) continue;
-    const r = githubRefFromString(repoUrl);
+    const r = repoRefFromString(repoUrl);
     if (r && refKey(r) === want && !names.includes(name)) names.push(name);
   }
   return { listed: names.length > 0, names };
@@ -49,13 +49,12 @@ export function isDomainNamespace(serverName: string): boolean {
 }
 
 interface ParsedRepoField {
-  github: RepoRef | null;
+  repo: RepoRef | null;
   url?: string;
   host?: string;
 }
 
-const NON_GITHUB_SHORTHAND_HOSTS: Record<string, string> = {
-  gitlab: "gitlab.com",
+const UNSUPPORTED_SHORTHAND_HOSTS: Record<string, string> = {
   bitbucket: "bitbucket.org",
   sourcehut: "git.sr.ht",
   gist: "gist.github.com",
@@ -65,12 +64,12 @@ const GITHUB_HOSTS = new Set(["github.com", "raw.githubusercontent.com", "codelo
 const REPO_URL_PROTOCOLS = new Set(["http:", "https:", "git:", "ssh:"]);
 const SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
 const SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
-const SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
+const SHORTHAND_HOST_RE = /^(bitbucket|sourcehut|gist):[^\s]+$/i;
 
-function extractNonGithubRepo(raw: string): { url: string; host: string } | null {
+function extractUnsupportedRepo(raw: string): { url: string; host: string } | null {
   const shorthand = raw.match(SHORTHAND_HOST_RE);
   if (shorthand?.[1]) {
-    const host = NON_GITHUB_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
+    const host = UNSUPPORTED_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
     return host ? { url: raw, host } : null;
   }
 
@@ -85,7 +84,7 @@ function extractNonGithubRepo(raw: string): { url: string; host: string } | null
     if (!host || GITHUB_HOSTS.has(host)) return null;
     return { url: raw, host };
   } catch {
-    // Fall through to SCP-style SSH syntax (`git@gitlab.com:owner/repo.git`).
+    // Fall through to SCP-style SSH syntax (`git@bitbucket.org:owner/repo.git`).
   }
 
   const scp = raw.match(SCP_SSH_RE);
@@ -101,13 +100,18 @@ function extractNonGithubRepo(raw: string): { url: string; host: string } | null
   return null;
 }
 
-export function parseRepoField(raw: string | { url?: string } | undefined): ParsedRepoField | null {
+export function parseRepoField(
+  raw: string | { url?: string } | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): ParsedRepoField | null {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
-  if (github) return { github };
-  const nonGithub = extractNonGithubRepo(repoUrl);
-  if (nonGithub) return { github: null, url: nonGithub.url, host: nonGithub.host };
+  const repo =
+    repoRefFromString(repoUrl, env) ??
+    repoShortRefFromString(repoUrl.replace(/\/$/, ""), env, { defaultToConfiguredHost: false });
+  if (repo) return { repo };
+  const unsupported = extractUnsupportedRepo(repoUrl);
+  if (unsupported) return { repo: null, url: unsupported.url, host: unsupported.host };
   return null;
 }
 
@@ -115,12 +119,13 @@ function extractNpmRepoFields(
   repoRaw: string | { url?: string } | undefined,
   bugsRaw: string | { url?: string } | undefined,
   homepageRaw: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
 ): { repository: RepoRef | null; repositoryUrl?: string; repositoryHost?: string } {
-  const repo = parseRepoField(repoRaw);
-  const bugs = parseRepoField(bugsRaw);
-  const homepage = parseRepoField(homepageRaw);
-  const github = repo?.github ?? bugs?.github ?? homepage?.github ?? null;
-  if (github) return { repository: github };
+  const repo = parseRepoField(repoRaw, env);
+  const bugs = parseRepoField(bugsRaw, env);
+  const homepage = parseRepoField(homepageRaw, env);
+  const resolved = repo?.repo ?? bugs?.repo ?? homepage?.repo ?? null;
+  if (resolved) return { repository: resolved };
   const external = repo ?? bugs;
   return {
     repository: null,
@@ -148,6 +153,7 @@ export async function lookupNpm(
   name: string,
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<NpmInfo | null> {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
@@ -166,7 +172,7 @@ export async function lookupNpm(
       version = null;
     }
     if (version) {
-      const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage);
+      const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage, env);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repoFields.repository || repoFields.repositoryHost) {
         return {
@@ -195,6 +201,7 @@ export async function lookupNpm(
     version?.repository ?? data.repository,
     version?.bugs ?? data.bugs,
     version?.homepage ?? data.homepage,
+    env,
   );
   return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
 }
@@ -205,12 +212,25 @@ const PYPI_URL_PRIORITY = [
   "repository",
   "code",
   "github",
+  "gitlab",
   "homepage",
   "home",
   "bug tracker",
   "issues",
   "tracker",
 ];
+
+const PYPI_REPO_KEYS = new Set([
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bug tracker",
+  "issues",
+  "tracker",
+]);
 
 interface PypiJsonResponse {
   info?: {
@@ -221,8 +241,18 @@ interface PypiJsonResponse {
   };
 }
 
-function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
-  if (!info) return null;
+function extractPypiRepoFields(
+  info: PypiJsonResponse["info"],
+  env: NodeJS.ProcessEnv = process.env,
+): { repository: RepoRef | null; repositoryUrl?: string; repositoryHost?: string } {
+  if (!info) return { repository: null };
+  let fallbackExternal: { url: string; host: string } | null = null;
+  const noteExternal = (parsed: ParsedRepoField | null, eligible: boolean) => {
+    if (eligible && !fallbackExternal && parsed?.url && parsed.host) {
+      fallbackExternal = { url: parsed.url, host: parsed.host };
+    }
+  };
+
   const urls = info.project_urls;
   if (urls && typeof urls === "object") {
     const entries: [string, string][] = [];
@@ -232,28 +262,36 @@ function extractPypiRepo(info: PypiJsonResponse["info"]): RepoRef | null {
     for (const key of PYPI_URL_PRIORITY) {
       for (const [k, v] of entries) {
         if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+          const parsed = parseRepoField(v, env);
+          if (parsed?.repo) return { repository: parsed.repo };
+          noteExternal(parsed, PYPI_REPO_KEYS.has(k));
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+    for (const [k, v] of entries) {
+      const parsed = parseRepoField(v, env);
+      if (parsed?.repo) return { repository: parsed.repo };
+      noteExternal(parsed, PYPI_REPO_KEYS.has(k));
     }
   }
   if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+    const parsed = parseRepoField(info.home_page, env);
+    if (parsed?.repo) return { repository: parsed.repo };
   }
-  return null;
+  if (fallbackExternal) {
+    const ext = fallbackExternal as { url: string; host: string };
+    return { repository: null, repositoryUrl: ext.url, repositoryHost: ext.host };
+  }
+  return { repository: null };
 }
 
-/** Reads PyPI metadata: which GitHub repository the package claims in `project_urls` or `home_page`. */
+/** Reads PyPI metadata: which repository the package claims in `project_urls` or `home_page`. */
 export async function lookupPypi(
   http: Http,
   name: string,
   signal?: AbortSignal,
   onStale?: (fetchedAt: number) => void,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<PypiInfo | null> {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
@@ -264,7 +302,7 @@ export async function lookupPypi(
   const data = JSON.parse(response.body) as PypiJsonResponse;
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepoFields(data.info, env),
     latest: data.info?.version ?? null,
   };
 }

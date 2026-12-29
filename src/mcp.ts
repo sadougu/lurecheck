@@ -8,6 +8,7 @@ import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
+import { isRepoTarget, refDisplayName } from "./target.js";
 import type { CheckResult, Evidence, Lang, ScanReport, Target } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
@@ -98,6 +99,8 @@ const scoreBreakdownSchema = z.looseObject({
 const checkResultShape = {
   target: z.string(),
   repo: z.string().nullable(),
+  forge: z.enum(["github", "gitlab"]).optional(),
+  host: z.string().optional(),
   npmPackage: z.string().optional(),
   pypiPackage: z.string().optional(),
   verdict: verdictSchema,
@@ -158,7 +161,7 @@ const scanReportOutputShape = {
 const MAX_COMMAND_TARGETS = 5;
 
 function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 
 const MAX_DATA_ITEMS = 10;

@@ -260,13 +260,17 @@ lurecheck mcp                                 MCP サーバーを stdio で起�
 lurecheck update-ioc                          既知の悪性リポジトリ一覧を更新
 ```
 
-**対象：** `owner/repo`、任意の GitHub URL、`github:owner/repo`、`npm:<package>`、`pypi:<package>`、npmjs.com や pypi.org のパッケージページ、または npm パッケージ名のみ。
+**対象：** `owner/repo`、任意の GitHub・GHES・GitLab URL（ネストされたサブグループを含む）、`github:owner/repo`、`gitlab:group/repo`、`npm:<package>`、`pypi:<package>`、npmjs.com や pypi.org のパッケージページ、または npm パッケージ名のみ。
 
 `--no-ioc` は既知の悪性リポジトリ一覧を無効にします。パイプに渡した場合や `--json` を付けた場合は JSON で出力します。CLI の表示言語は英語と中国語です。
 
 | 環境変数 | 既定値 | 用途 |
 |---|---|---|
-| `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub トークン。最初に見つかったものを使用 |
+| `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub.com トークン。最初に見つかったものを使用 |
+| `LURECHECK_GITHUB_HOST`、`GH_HOST` | | GitHub Enterprise Server ホスト名（例: `github.corp.com`） |
+| `LURECHECK_GHES_TOKEN`、`GH_ENTERPRISE_TOKEN`、`GITHUB_ENTERPRISE_TOKEN` | `gh auth token --hostname <host>` | GHES トークン（GitHub.com トークンと分離） |
+| `LURECHECK_GITLAB_HOST`、`GL_HOST` | `gitlab.com` | セルフホスト GitLab ホスト名（例: `gitlab.corp.com`） |
+| `LURECHECK_GITLAB_TOKEN`、`GITLAB_TOKEN`、`GITLAB_AUTH_TOKEN` | | GitLab トークン。最初に見つかったものを使用（GitHub トークンと分離） |
 | `LURECHECK_ALLOW` | | `high` 判定でもフックが通す対象（カンマ区切り） |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` にすると、`high` の対象を拒否せず確認を求める |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | フックの確認の制限時間（ミリ秒） |
@@ -282,7 +286,8 @@ lurecheck は独自のサーバーを持たず、何も収集しません。次�
 
 | ホスト | 取得する内容 |
 |---|---|
-| `api.github.com` | リポジトリと所有者の公開情報。GitHub トークンがあれば付けて送信 |
+| `api.github.com`（または `<GH_HOST>/api/v3`） | リポジトリと所有者の公開情報。ホスト別の GitHub トークンがあれば付けて送信 |
+| `gitlab.com/api/v4`（または `<GL_HOST>/api/v4`） | プロジェクトメタデータ、README、コミット、ファイルツリー、リリース、所有者情報。GitLab トークンがあれば付けて送信 |
 | `registry.npmjs.org`、`pypi.org` | 確認するパッケージのメタデータ |
 | `registry.modelcontextprotocol.io` | 公式 MCP Registry に登録されているかどうか |
 | `raw.githubusercontent.com` | 既知の悪性リポジトリ一覧（毎日更新） |

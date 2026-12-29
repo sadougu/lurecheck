@@ -1,6 +1,7 @@
-import { collectRepo } from "./collect.js";
+import { collectRepo, type ForgeAdapter, githubAdapter, gitlabAdapter } from "./collect.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError } from "./github/http.js";
+import { GitLabClient } from "./gitlab/client.js";
 import {
   localizedInvalidTargetError,
   localizedLookupError,
@@ -12,7 +13,7 @@ import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
 import { IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
-import { parseTarget } from "./target.js";
+import { parseTarget, refForge, refHost } from "./target.js";
 import type { CheckResult, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
@@ -20,6 +21,8 @@ export interface CheckerOptions extends GitHubClientOptions {
   ioc?: IocStore | null;
   skipRegistry?: boolean;
   now?: () => Date;
+  /** Optional explicit GitLab token override (null disables env discovery, e.g. fixture replay). */
+  gitlabToken?: string | null;
 }
 
 /** Options shared by every entry point: fixture recording/replay for tests and demos. */
@@ -59,6 +62,8 @@ function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
 /** Long-lived checker: reuses the HTTP cache, token and IOC list across checks (MCP server, hook). */
 export class Checker {
   readonly gh: GitHubClient;
+  private readonly githubClients = new Map<string, GitHubClient>();
+  private readonly gitlabClients = new Map<string, GitLabClient>();
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
   private iocNeedsRetry = false;
@@ -71,9 +76,95 @@ export class Checker {
   constructor(opts: CheckerOptions = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
+    this.githubClients.set(this.gh.host, this.gh);
     this.fixedIoc = opts.ioc !== undefined;
     this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
+  }
+
+  private forgeFor(ref: RepoRef, signal?: AbortSignal): ForgeAdapter {
+    const forge = refForge(ref);
+    const host = refHost(ref);
+    if (forge === "gitlab") {
+      let client = this.gitlabClients.get(host);
+      if (!client) {
+        const token =
+          this.opts.gitlabToken !== undefined ? this.opts.gitlabToken : this.opts.token === null ? null : undefined;
+        client = new GitLabClient(
+          {
+            host,
+            budget: this.opts.budget,
+            env: this.opts.env,
+            ...(token !== undefined ? { token } : {}),
+          },
+          undefined,
+        );
+        // Share the Checker's single Http instance (cache, single-flight, fixtureDir, transport).
+        const sharedClient = new GitLabClient(
+          {
+            host: client.host,
+            apiBaseUrl: client.apiBaseUrl,
+            budget: client.budget,
+            env: this.opts.env,
+            ...(token !== undefined ? { token } : {}),
+          },
+          {
+            http: this.gh.http,
+            state: {
+              limited: false,
+              remaining: null,
+              resetAt: null,
+              token: client.token,
+              tokenInvalid: false,
+            },
+          },
+        );
+        this.gitlabClients.set(host, sharedClient);
+        client = sharedClient;
+      }
+      return gitlabAdapter(client.forCheck(undefined, signal));
+    }
+
+    let client = this.githubClients.get(host);
+    if (!client) {
+      // Never leak a github.com token to a GHES host; only forward explicit `token: null` (e.g. fixture replay).
+      const tokenOpt = this.opts.token === null ? { token: null } : {};
+      const base = new GitHubClient({
+        host,
+        budget: this.opts.budget,
+        waitOnSearchLimit: this.opts.waitOnSearchLimit,
+        env: this.opts.env,
+        ...tokenOpt,
+      });
+      client = new GitHubClient(
+        {
+          host: base.host,
+          apiBaseUrl: base.apiBaseUrl,
+          budget: base.budget,
+          waitOnSearchLimit: this.opts.waitOnSearchLimit,
+          env: this.opts.env,
+          ...tokenOpt,
+        },
+        {
+          http: this.gh.http,
+          state: {
+            limited: new Set(),
+            remainingBy: {},
+            resetBy: {},
+            token: base.token,
+            tokenResolved:
+              base.token !== null ||
+              this.opts.token === null ||
+              this.opts.env?.LURECHECK_NO_GH === "1" ||
+              process.env.LURECHECK_NO_GH === "1",
+            tokenPromise: null,
+            tokenInvalid: false,
+          },
+        },
+      );
+      this.githubClients.set(host, client);
+    }
+    return githubAdapter(client.forCheck(undefined, signal));
   }
 
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
@@ -109,7 +200,7 @@ export class Checker {
   }
 
   async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const target = typeof input === "string" ? parseTarget(input, this.opts.env) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -134,7 +225,7 @@ export class Checker {
     }
 
     const iocPromise = this.ioc(opts.signal);
-    const gh = this.gh.forCheck(undefined, opts.signal);
+    const http = this.gh.http;
     let npmInfo: RepoData["npm"];
     let pypiInfo: RepoData["pypi"];
     let registryStaleFetchedAt: number | null = null;
@@ -142,9 +233,15 @@ export class Checker {
     if (target.kind === "npm") {
       try {
         npmInfo =
-          (await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
+          (await lookupNpm(
+            http,
+            target.name,
+            opts.signal,
+            (ts) => {
+              registryStaleFetchedAt = ts;
+            },
+            this.opts.env,
+          )) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("npm", target.name, reason, status);
@@ -211,9 +308,15 @@ export class Checker {
     } else if (target.kind === "pypi") {
       try {
         pypiInfo =
-          (await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
-            registryStaleFetchedAt = ts;
-          })) ?? undefined;
+          (await lookupPypi(
+            http,
+            target.name,
+            opts.signal,
+            (ts) => {
+              registryStaleFetchedAt = ts;
+            },
+            this.opts.env,
+          )) ?? undefined;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("PyPI", target.name, reason, status);
@@ -252,13 +355,19 @@ export class Checker {
         };
       }
       if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
+        const errLoc = localizedPackageWithoutRepo("PyPI", {
+          host: pypiInfo.repositoryHost,
+          latest: pypiInfo.latest,
+        });
         return {
           ...base,
           repo: null,
           pypiPackage: target.name,
           verdict: "incomplete",
           ...(pypiStaleIso ? { stale: true } : {}),
+          ...(pypiInfo.repositoryHost ? { repositoryHost: pypiInfo.repositoryHost } : {}),
+          ...(pypiInfo.repositoryUrl ? { repositoryUrl: pypiInfo.repositoryUrl } : {}),
+          ...(pypiInfo.latest !== null ? { latestVersion: pypiInfo.latest } : {}),
           coverage: {
             complete: false,
             missing: ["repository"],
@@ -273,8 +382,9 @@ export class Checker {
       ref = target.ref;
     }
 
+    const forge = this.forgeFor(ref, opts.signal);
     const data = await collectRepo(ref, {
-      gh,
+      forge,
       ioc: iocPromise,
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
@@ -296,6 +406,8 @@ export class Checker {
     return {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
+      forge: forge.forge,
+      host: forge.host,
       ...(npmInfo ? { npmPackage: npmInfo.name } : {}),
       ...(pypiInfo ? { pypiPackage: pypiInfo.name } : {}),
       verdict: d.verdict,
@@ -304,7 +416,7 @@ export class Checker {
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
-      apiCalls: gh.calls,
+      apiCalls: forge.calls,
       checkedAt,
       ...(primaryFailureReason ? { failureReason: primaryFailureReason } : {}),
       ...(d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {}),

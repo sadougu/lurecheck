@@ -971,15 +971,15 @@ describe("score breakdown and localized presentation layer", () => {
     expect(invalidZh).not.toContain("Not a GitHub repository");
   });
 
-  it("distinguishes non-GitHub npm hosts from missing repository metadata and reports latest version and provenance", async () => {
+  it("distinguishes unsupported npm hosts from missing repository metadata and reports latest version and provenance", async () => {
     const transport: Transport = async (url): Promise<HttpResponse> => {
-      if (url === "https://registry.npmjs.org/gitlab-pkg/latest") {
+      if (url === "https://registry.npmjs.org/bitbucket-pkg/latest") {
         return {
           status: 200,
           headers: {},
           body: JSON.stringify({
             version: "2.4.1",
-            repository: { type: "git", url: "git+https://gitlab.com/acme/gitlab-pkg.git" },
+            repository: { type: "git", url: "git+https://bitbucket.org/acme/bitbucket-pkg.git" },
             dist: { attestations: { provenance: { predicateType: "https://slsa.dev/provenance/v1" } } },
           }),
         };
@@ -1001,19 +1001,19 @@ describe("score breakdown and localized presentation layer", () => {
     };
     const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
 
-    const gitlab = await checker.check("npm:gitlab-pkg");
-    expect(gitlab.verdict).toBe("incomplete");
-    expect(gitlab.repositoryHost).toBe("gitlab.com");
-    expect(gitlab.repositoryUrl).toBe("git+https://gitlab.com/acme/gitlab-pkg.git");
-    expect(gitlab.latestVersion).toBe("2.4.1");
-    expect(gitlab.hasProvenance).toBe(true);
-    expect(gitlab.error).toContain("gitlab.com");
-    expect(gitlab.error).toContain("2.4.1");
-    expect(gitlab.error).toContain("provenance: yes");
-    expect(formatResult(gitlab, "en")).toContain("non-GitHub repository on gitlab.com");
-    expect(formatResult(gitlab, "zh")).toContain("主机：gitlab.com");
-    expect(formatResult(gitlab, "zh")).toContain("最新版本：2.4.1");
-    expect(formatResult(gitlab, "zh")).toContain("npm provenance：有");
+    const bitbucket = await checker.check("npm:bitbucket-pkg");
+    expect(bitbucket.verdict).toBe("incomplete");
+    expect(bitbucket.repositoryHost).toBe("bitbucket.org");
+    expect(bitbucket.repositoryUrl).toBe("git+https://bitbucket.org/acme/bitbucket-pkg.git");
+    expect(bitbucket.latestVersion).toBe("2.4.1");
+    expect(bitbucket.hasProvenance).toBe(true);
+    expect(bitbucket.error).toContain("bitbucket.org");
+    expect(bitbucket.error).toContain("2.4.1");
+    expect(bitbucket.error).toContain("provenance: yes");
+    expect(formatResult(bitbucket, "en")).toContain("unsupported repository host bitbucket.org");
+    expect(formatResult(bitbucket, "zh")).toContain("主机：bitbucket.org");
+    expect(formatResult(bitbucket, "zh")).toContain("最新版本：2.4.1");
+    expect(formatResult(bitbucket, "zh")).toContain("npm provenance：有");
 
     const missing = await checker.check("npm:no-meta-pkg");
     expect(missing.verdict).toBe("incomplete");

@@ -5,7 +5,7 @@ import type { Checker } from "./check.js";
 import { ConfigSyntaxError, parseJsonConfig, parseTomlConfig } from "./config-parse.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { VERDICT_RANK } from "./score.js";
-import { githubRefFromString, parseTarget, refKey } from "./target.js";
+import { isRepoTarget, parseTarget, refDisplayName, refKey, repoRefFromString, targetFromRepoRef } from "./target.js";
 import type {
   CheckResult,
   DiscoveredSource,
@@ -271,18 +271,18 @@ function inferAgentFromPath(filePath: string): string {
 // ---- Target normalization & deduplication ----------------------------------
 
 export function targetKey(t: Target): string {
-  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
+  if (isRepoTarget(t)) return `${t.kind === "gitlab" ? "gl" : "gh"}:${refKey(t.ref)}`;
+  return `${t.kind}:${t.name}`;
 }
 
 export function targetLabel(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 
 function sanitizeTarget(t: Target): Target {
   // Never preserve raw URLs with potential credentials or query tokens in scan output.
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
+  if (isRepoTarget(t)) {
+    return targetFromRepoRef(t.ref, refDisplayName(t.ref));
   }
   return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
 }
@@ -380,9 +380,9 @@ function extractTargetsFromServerSpec(spec: SafeServerSpec): {
     unchecked.push(...detailed.uncheckedTargets);
   }
   if (spec.url) {
-    const ref = githubRefFromString(spec.url);
+    const ref = repoRefFromString(spec.url);
     if (ref) {
-      found.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      found.push(targetFromRepoRef(ref, refDisplayName(ref)));
     }
   }
   const unique = dedupeTargetList(found);
@@ -451,7 +451,7 @@ function parseMcpConfig(parsed: unknown, source: DiscoveredSource): ExtractedIte
 
 // ---- Skill directory & SKILL.md parsing ------------------------------------
 
-/** Extracts GitHub remote URLs from a `.git/config` file. */
+/** Extracts GitHub, GHES, and GitLab remote URLs from a `.git/config` file. */
 export function extractTargetsFromGitConfig(content: string): Target[] {
   const out: Target[] = [];
   let inRemote = false;
@@ -465,8 +465,8 @@ export function extractTargetsFromGitConfig(content: string): Target[] {
     if (!inRemote) continue;
     const m = /^url\s*=\s*(.+)$/i.exec(line);
     if (m?.[1]) {
-      const ref = githubRefFromString(m[1].trim());
-      if (ref) out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      const ref = repoRefFromString(m[1].trim());
+      if (ref) out.push(targetFromRepoRef(ref, refDisplayName(ref)));
     }
   }
   return dedupeTargetList(out);
@@ -479,6 +479,7 @@ const FRONTMATTER_PROVENANCE_KEYS = new Set([
   "homepage",
   "url",
   "github",
+  "gitlab",
   "package",
   "npm",
   "install",
@@ -517,9 +518,9 @@ function extractTargetsFromFrontmatter(frontmatter: string): {
       continue;
     }
 
-    const ref = githubRefFromString(val);
+    const ref = repoRefFromString(val);
     if (ref) {
-      targets.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      targets.push(targetFromRepoRef(ref, refDisplayName(ref)));
       continue;
     }
 
@@ -529,9 +530,9 @@ function extractTargetsFromFrontmatter(frontmatter: string): {
       continue;
     }
 
-    if (key === "repository" || key === "repo" || key === "source" || key === "github") {
-      const t = parseTarget(val);
-      if (t?.kind === "github") targets.push(t);
+    if (key === "repository" || key === "repo" || key === "source" || key === "github" || key === "gitlab") {
+      const t = parseTarget(key === "gitlab" && !/^gitlab:/i.test(val) ? `gitlab:${val}` : val);
+      if (t && isRepoTarget(t)) targets.push(t);
     }
   }
 

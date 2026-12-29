@@ -10,24 +10,46 @@ import {
 } from "./http.js";
 
 export const API = "https://api.github.com";
+const DEFAULT_HOST = "github.com";
 const API_TTL_MS = 15 * 60 * 1000;
 const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
+const GHES_TOKEN_ENV_KEYS = ["LURECHECK_GHES_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
 const GH_TOKEN_TIMEOUT_MS = 1500;
 
-function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
-  for (const key of TOKEN_ENV_KEYS) {
+function normalizeGitHubHost(host?: string): string {
+  const clean = (host ?? DEFAULT_HOST).trim().toLowerCase().replace(/\.+$/, "");
+  return !clean || clean === "www.github.com" ? DEFAULT_HOST : clean;
+}
+
+export function apiBaseForGitHubHost(host?: string): string {
+  const normalized = normalizeGitHubHost(host);
+  return normalized === DEFAULT_HOST ? API : `https://${normalized}/api/v3`;
+}
+
+function discoverEnvToken(
+  env: NodeJS.ProcessEnv = process.env,
+  host?: string,
+): { token: string | null; skipGh: boolean } {
+  const normalized = normalizeGitHubHost(host);
+  const keys = normalized === DEFAULT_HOST ? TOKEN_ENV_KEYS : GHES_TOKEN_ENV_KEYS;
+  for (const key of keys) {
     const v = env[key]?.trim();
     if (v) return { token: v, skipGh: true };
   }
   return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
 }
 
-/** Finds a GitHub token without ever asking for one: env vars first, then the gh CLI. */
-export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | null {
-  const { token, skipGh } = discoverEnvToken(env);
+function ghAuthArgs(host?: string): string[] {
+  const normalized = normalizeGitHubHost(host);
+  return normalized === DEFAULT_HOST ? ["auth", "token"] : ["auth", "token", "--hostname", normalized];
+}
+
+/** Finds a GitHub token without ever asking for one: host-scoped env vars first, then the gh CLI. */
+export function discoverToken(env: NodeJS.ProcessEnv = process.env, host?: string): string | null {
+  const { token, skipGh } = discoverEnvToken(env, host);
   if (token || skipGh) return token;
   try {
-    const out = execFileSync("gh", ["auth", "token"], {
+    const out = execFileSync("gh", ghAuthArgs(host), {
       timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
     })
@@ -40,14 +62,14 @@ export function discoverToken(env: NodeJS.ProcessEnv = process.env): string | nu
 }
 
 /** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const { token, skipGh } = discoverEnvToken(env);
+export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env, host?: string): Promise<string | null> {
+  const { token, skipGh } = discoverEnvToken(env, host);
   if (token || skipGh) return Promise.resolve(token);
   return new Promise((resolve) => {
     try {
       execFile(
         "gh",
-        ["auth", "token"],
+        ghAuthArgs(host),
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
           if (err) {
@@ -65,16 +87,22 @@ export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promis
 }
 
 export interface GitHubClientOptions extends HttpOptions {
+  /** Target GitHub host (defaults to "github.com"; set for GHES e.g. "github.corp.com"). */
+  host?: string;
+  /** Override REST API base URL (defaults to "https://api.github.com" or "https://<host>/api/v3"). */
+  apiBaseUrl?: string;
   token?: string | null;
-  /** Max network calls to api.github.com for one check. */
+  /** Max network calls to the GitHub API for one check. */
   budget?: number;
   /** When the per-minute search quota runs out, wait for it to reset (batch runs) instead of skipping the search. */
   waitOnSearchLimit?: boolean;
+  /** Environment override for host-scoped token discovery (tests). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** GitHub counts quota per pool: search has its own 30/minute (10 unauthenticated) budget. */
 export function resourceFor(path: string): "core" | "search" {
-  return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
+  return /^(?:https?:\/\/[^/]+)?(?:\/api\/v3)?\/search\//.test(path) ? "search" : "core";
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -106,18 +134,24 @@ interface PoolState {
 
 export class GitHubClient {
   readonly http: Http;
+  readonly host: string;
+  readonly apiBaseUrl: string;
   budget: number;
   calls = 0;
   stale = false;
   staleFetchedAt: number | null = null;
   readonly signal?: AbortSignal;
   private readonly waitOnSearchLimit: boolean;
+  private readonly env: NodeJS.ProcessEnv;
   private readonly state: PoolState;
 
   constructor(opts: GitHubClientOptions = {}, shared?: { http: Http; state: PoolState; signal?: AbortSignal }) {
     this.http = shared?.http ?? new Http(opts);
+    this.host = normalizeGitHubHost(opts.host);
+    this.apiBaseUrl = (opts.apiBaseUrl ?? apiBaseForGitHubHost(this.host)).replace(/\/+$/, "");
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
+    this.env = opts.env ?? process.env;
     if (shared) {
       this.state = shared.state;
     } else {
@@ -127,7 +161,7 @@ export class GitHubClient {
         token = opts.token;
         tokenResolved = true;
       } else {
-        const env = discoverEnvToken();
+        const env = discoverEnvToken(this.env, this.host);
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
       }
@@ -147,7 +181,13 @@ export class GitHubClient {
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal?: AbortSignal): GitHubClient {
     return new GitHubClient(
-      { budget, waitOnSearchLimit: this.waitOnSearchLimit },
+      {
+        host: this.host,
+        apiBaseUrl: this.apiBaseUrl,
+        budget,
+        waitOnSearchLimit: this.waitOnSearchLimit,
+        env: this.env,
+      },
       { http: this.http, state: this.state, signal: signal ?? this.signal },
     );
   }
@@ -200,7 +240,7 @@ export class GitHubClient {
     if (this.state.tokenInvalid) return null;
     if (this.state.tokenResolved) return this.state.token;
     if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      this.state.tokenPromise = discoverTokenAsync(this.env, this.host).then((tok) => {
         this.state.token = tok;
         this.state.tokenResolved = true;
         this.state.tokenPromise = null;
@@ -266,7 +306,7 @@ export class GitHubClient {
     maxBodyBytes?: number,
   ): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
-    const url = path.startsWith("http") ? path : `${API}${path}`;
+    const url = path.startsWith("http") ? path : `${this.apiBaseUrl}${path}`;
     const token = await this.activeToken();
 
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(

@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-IYVAPHLK.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -20,13 +20,16 @@ import {
   extractTargets,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
-  githubRefFromString,
+  isRepoTarget,
   mapLimited,
   parseLang,
   parseTarget,
+  refDisplayName,
   refKey,
-  sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+  repoRefFromString,
+  sanitizeInlineText,
+  targetFromRepoRef
+} from "./chunk-SKAM6MAL.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -428,15 +431,15 @@ function inferAgentFromPath(filePath) {
   return "MCP Config";
 }
 function targetKey(t) {
-  return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
+  if (isRepoTarget(t)) return `${t.kind === "gitlab" ? "gl" : "gh"}:${refKey(t.ref)}`;
+  return `${t.kind}:${t.name}`;
 }
 function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 function sanitizeTarget(t) {
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
+  if (isRepoTarget(t)) {
+    return targetFromRepoRef(t.ref, refDisplayName(t.ref));
   }
   return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
 }
@@ -509,9 +512,9 @@ function extractTargetsFromServerSpec(spec) {
     unchecked.push(...detailed.uncheckedTargets);
   }
   if (spec.url) {
-    const ref = githubRefFromString(spec.url);
+    const ref = repoRefFromString(spec.url);
     if (ref) {
-      found.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      found.push(targetFromRepoRef(ref, refDisplayName(ref)));
     }
   }
   const unique = dedupeTargetList(found);
@@ -584,8 +587,8 @@ function extractTargetsFromGitConfig(content) {
     if (!inRemote) continue;
     const m = /^url\s*=\s*(.+)$/i.exec(line);
     if (m?.[1]) {
-      const ref = githubRefFromString(m[1].trim());
-      if (ref) out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      const ref = repoRefFromString(m[1].trim());
+      if (ref) out.push(targetFromRepoRef(ref, refDisplayName(ref)));
     }
   }
   return dedupeTargetList(out);
@@ -597,6 +600,7 @@ var FRONTMATTER_PROVENANCE_KEYS = /* @__PURE__ */ new Set([
   "homepage",
   "url",
   "github",
+  "gitlab",
   "package",
   "npm",
   "install"
@@ -624,9 +628,9 @@ function extractTargetsFromFrontmatter(frontmatter) {
       unchecked.push(...detailed.uncheckedTargets);
       continue;
     }
-    const ref = githubRefFromString(val);
+    const ref = repoRefFromString(val);
     if (ref) {
-      targets.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+      targets.push(targetFromRepoRef(ref, refDisplayName(ref)));
       continue;
     }
     if (key === "npm" || key === "package") {
@@ -634,9 +638,9 @@ function extractTargetsFromFrontmatter(frontmatter) {
       if (t) targets.push(t);
       continue;
     }
-    if (key === "repository" || key === "repo" || key === "source" || key === "github") {
-      const t = parseTarget(val);
-      if (t?.kind === "github") targets.push(t);
+    if (key === "repository" || key === "repo" || key === "source" || key === "github" || key === "gitlab") {
+      const t = parseTarget(key === "gitlab" && !/^gitlab:/i.test(val) ? `gitlab:${val}` : val);
+      if (t && isRepoTarget(t)) targets.push(t);
     }
   }
   const unique = dedupeTargetList(targets);
@@ -1077,11 +1081,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-APJNNMI7.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-KCGFPJ7V.mjs");
       await runMcpServer();
       return -1;
     }

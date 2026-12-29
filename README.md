@@ -260,13 +260,17 @@ lurecheck mcp                                 run the MCP server over stdio
 lurecheck update-ioc                          refresh the known-malicious lists
 ```
 
-**Targets:** `owner/repo`, any GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.
+**Targets:** `owner/repo`, any GitHub, GHES, or GitLab URL (including nested GitLab subgroups), `github:owner/repo`, `gitlab:group/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.
 
 `--no-ioc` turns off the known-malicious lists. Output is JSON when it is piped, or with `--json`.
 
 | Environment variable | Default | Purpose |
 |---|---|---|
-| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub token, first one found wins |
+| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub.com token, first one found wins |
+| `LURECHECK_GITHUB_HOST`, `GH_HOST` | | GitHub Enterprise Server hostname (e.g. `github.corp.com`) |
+| `LURECHECK_GHES_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | `gh auth token --hostname <host>` | GHES token (isolated from GitHub.com tokens) |
+| `LURECHECK_GITLAB_HOST`, `GL_HOST` | `gitlab.com` | Self-hosted GitLab hostname (e.g. `gitlab.corp.com`) |
+| `LURECHECK_GITLAB_TOKEN`, `GITLAB_TOKEN`, `GITLAB_AUTH_TOKEN` | | GitLab token, first one found wins (isolated from GitHub tokens) |
 | `LURECHECK_ALLOW` | | Comma-separated targets that the hook lets through even when rated `high` |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` makes the hook ask about `high` targets instead of denying them |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Time limit for a hook check |
@@ -282,7 +286,8 @@ lurecheck has no server of its own and collects nothing. It contacts these servi
 
 | Host | What it is asked for |
 |---|---|
-| `api.github.com` | Public data about the repository and its owner, sent with your GitHub token if there is one |
+| `api.github.com` (or `<GH_HOST>/api/v3`) | Public data about the repository and its owner, sent with your host-scoped GitHub token if there is one |
+| `gitlab.com/api/v4` (or `<GL_HOST>/api/v4`) | Project metadata, README, commits, tree, releases, and owner info, sent with your GitLab token if there is one |
 | `registry.npmjs.org`, `pypi.org` | Metadata of the package you check |
 | `registry.modelcontextprotocol.io` | Whether the project is in the official MCP Registry |
 | `raw.githubusercontent.com` | The known-malicious list, refreshed daily |

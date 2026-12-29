@@ -9,7 +9,9 @@ import {
 
 const fmt = (cmd: string, skipCommon = true) =>
   extractTargets(cmd, { skipCommon }).map((t) =>
-    t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`,
+    t.kind === "github" || t.kind === "gitlab"
+      ? `${t.kind === "gitlab" ? "gl" : "gh"}:${t.ref.owner}/${t.ref.repo}`
+      : `${t.kind}:${t.name}`,
   );
 
 describe("tokenize", () => {
@@ -315,10 +317,11 @@ describe("extractTargets (hook mode)", () => {
     const res = extractTargetsFromArgv(["bash", "-lc", "git clone https://github.com/a/b && npx -y evil-mcp"], {
       skipCommon: true,
     });
-    expect(res.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`))).toEqual([
-      "gh:a/b",
-      "npm:evil-mcp",
-    ]);
+    expect(
+      res.map((t) =>
+        t.kind === "github" || t.kind === "gitlab" ? `gh:${t.ref.owner}/${t.ref.repo}` : `npm:${t.name}`,
+      ),
+    ).toEqual(["gh:a/b", "npm:evil-mcp"]);
   });
 
   it("enforces recursion depth bounds on deeply nested eval and shell commands", () => {

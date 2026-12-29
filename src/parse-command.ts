@@ -1,6 +1,7 @@
 import {
   githubRefFromString,
   githubShortRefFromString,
+  isRepoTarget,
   normalizePypiName,
   PYPI_NAME_RE,
   parseTarget,
@@ -1388,7 +1389,7 @@ function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
-    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
+    const key = isRepoTarget(t) ? `${t.kind === "gitlab" ? "gl" : "gh"}:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(t);

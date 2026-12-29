@@ -262,13 +262,17 @@ lurecheck mcp                                 启动 MCP server（stdio）
 lurecheck update-ioc                          刷新已知恶意名单
 ```
 
-**目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。
+**目标：** `owner/repo`、任意 GitHub、GHES 或 GitLab 链接（支持多层子群组）、`github:owner/repo`、`gitlab:group/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。
 
 `--no-ioc` 会关闭已知恶意名单。输出接到管道，或加上 `--json` 时，结果是 JSON。
 
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
-| `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub token，使用最先找到的那个 |
+| `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub.com token，使用最先找到的那个 |
+| `LURECHECK_GITHUB_HOST`、`GH_HOST` | | GitHub Enterprise Server 主机名（如 `github.corp.com`） |
+| `LURECHECK_GHES_TOKEN`、`GH_ENTERPRISE_TOKEN`、`GITHUB_ENTERPRISE_TOKEN` | `gh auth token --hostname <host>` | GHES token（与 GitHub.com token 隔离） |
+| `LURECHECK_GITLAB_HOST`、`GL_HOST` | `gitlab.com` | 自托管 GitLab 主机名（如 `gitlab.corp.com`） |
+| `LURECHECK_GITLAB_TOKEN`、`GITLAB_TOKEN`、`GITLAB_AUTH_TOKEN` | | GitLab token，使用最先找到的那个（与 GitHub token 隔离） |
 | `LURECHECK_ALLOW` | | 即使是 `high`，hook 也放行的目标，用逗号分隔 |
 | `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 时，hook 对 `high` 目标改为询问 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | hook 检查的时间上限（毫秒） |
@@ -284,7 +288,8 @@ lurecheck 没有自己的服务器，也不收集任何数据。它从你的电�
 
 | 主机 | 查询什么 |
 |---|---|
-| `api.github.com` | 仓库和作者的公开信息；有 GitHub token 时会带上 |
+| `api.github.com`（或 `<GH_HOST>/api/v3`） | 仓库和作者的公开信息；有对应主机的 GitHub token 时会带上 |
+| `gitlab.com/api/v4`（或 `<GL_HOST>/api/v4`） | 项目元数据、README、提交、文件树、发布版本与作者信息；有 GitLab token 时会带上 |
 | `registry.npmjs.org`、`pypi.org` | 你要检查的包的元数据 |
 | `registry.modelcontextprotocol.io` | 项目是否登记在官方 MCP Registry |
 | `raw.githubusercontent.com` | 已知恶意名单，每天刷新 |

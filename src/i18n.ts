@@ -137,10 +137,23 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
+export function localizedPackageWithoutRepo(
+  ecosystem: Ecosystem,
+  opts?: { host?: string; latest?: string | null },
+): Localized {
+  if (opts?.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+    const latestEn = latest ? ` (latest: ${latest})` : "";
+    const latestZh = latest ? `（最新版本：${latest}）` : "";
+    return {
+      en: `The ${ecosystem} package points to an unsupported repository host ${host}${latestEn}, so its source cannot be checked.`,
+      zh: `该 ${ecosystem} 包指向暂不支持的代码托管主机 ${host}${latestZh}，因此无法检查其来源。`,
+    };
+  }
   return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
+    en: `The ${ecosystem} package does not name a supported GitHub or GitLab repository, so its source cannot be checked.`,
+    zh: `该 ${ecosystem} 包没有写明受支持的 GitHub 或 GitLab 仓库，因此无法检查其来源。`,
   };
 }
 
@@ -157,8 +170,8 @@ export function localizedNpmWithoutRepo(opts: {
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `该 npm 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+      en: `The npm package points to an unsupported repository host ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `该 npm 包指向暂不支持的代码托管主机（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
     };
   }
   return {

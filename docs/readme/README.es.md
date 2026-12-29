@@ -260,13 +260,17 @@ lurecheck mcp                                 ejecuta el servidor MCP por stdio
 lurecheck update-ioc                          actualiza las listas de maliciosos conocidos
 ```
 
-**Objetivos:** `owner/repo`, cualquier URL de GitHub, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
+**Objetivos:** `owner/repo`, cualquier URL de GitHub, GHES o GitLab (incluidos subgrupos anidados), `github:owner/repo`, `gitlab:group/repo`, `npm:<package>`, `pypi:<package>`, la página de un paquete en npmjs.com o pypi.org, o el nombre de un paquete de npm.
 
 `--no-ioc` desactiva las listas de maliciosos conocidos. La salida es JSON cuando se redirige o con `--json`. La CLI muestra los mensajes en inglés o chino.
 
 | Variable de entorno | Por defecto | Uso |
 |---|---|---|
-| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | Token de GitHub; se usa el primero que se encuentre |
+| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | Token de GitHub.com; se usa el primero que se encuentre |
+| `LURECHECK_GITHUB_HOST`, `GH_HOST` | | Nombre de host de GitHub Enterprise Server (p. ej. `github.corp.com`) |
+| `LURECHECK_GHES_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | `gh auth token --hostname <host>` | Token de GHES (aislado de los tokens de GitHub.com) |
+| `LURECHECK_GITLAB_HOST`, `GL_HOST` | `gitlab.com` | Nombre de host de GitLab autoalojado (p. ej. `gitlab.corp.com`) |
+| `LURECHECK_GITLAB_TOKEN`, `GITLAB_TOKEN`, `GITLAB_AUTH_TOKEN` | | Token de GitLab; se usa el primero que se encuentre (aislado de GitHub) |
 | `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar aunque sean `high` |
 | `LURECHECK_HIGH_ACTION` | `deny` | Con `ask`, el hook pregunta por los objetivos `high` en lugar de rechazarlos |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo de una comprobación del hook, en milisegundos |
@@ -282,7 +286,8 @@ lurecheck no tiene servidor propio ni recopila nada. Se conecta directamente des
 
 | Host | Qué se le pide |
 |---|---|
-| `api.github.com` | Datos públicos del repositorio y su propietario, con tu token de GitHub si lo hay |
+| `api.github.com` (o `<GH_HOST>/api/v3`) | Datos públicos del repositorio y su propietario, con tu token de GitHub del host si lo hay |
+| `gitlab.com/api/v4` (o `<GL_HOST>/api/v4`) | Metadatos del proyecto, README, commits, árbol de archivos, lanzamientos y propietario, con tu token de GitLab si lo hay |
 | `registry.npmjs.org`, `pypi.org` | Metadatos del paquete que compruebas |
 | `registry.modelcontextprotocol.io` | Si el proyecto figura en el MCP Registry oficial |
 | `raw.githubusercontent.com` | La lista de maliciosos conocidos, que se actualiza a diario |

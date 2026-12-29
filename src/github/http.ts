@@ -57,7 +57,11 @@ export class HttpStatusError extends Error {
 export function isRateLimitResponse(res: HttpResponse): boolean {
   if (res.status === 429) return true;
   if (res.status === 403) {
-    return res.headers["x-ratelimit-remaining"] === "0" || /rate limit/i.test(res.body);
+    return (
+      res.headers["x-ratelimit-remaining"] === "0" ||
+      res.headers["ratelimit-remaining"] === "0" ||
+      /rate limit/i.test(res.body)
+    );
   }
   return false;
 }
@@ -91,7 +95,7 @@ export function classifyError(err: unknown): { reason: FailureReason; status?: n
       return { reason: "timeout" };
     }
 
-    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\bGitHub API\s+(\d{3})\b/i.exec(msg);
+    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\b(?:GitHub|GitLab) API\s+(\d{3})\b/i.exec(msg);
     if (httpMatch) {
       const status = Number(httpMatch[1]);
       if (status === 401) return { reason: "token-invalid", status };
@@ -110,6 +114,8 @@ const KEPT_HEADERS = [
   "x-ratelimit-remaining",
   "x-ratelimit-reset",
   "x-ratelimit-resource",
+  "ratelimit-remaining",
+  "ratelimit-reset",
   "retry-after",
   "content-type",
   "link",
@@ -379,7 +385,9 @@ export class Http {
     opts?: HttpGetOptions,
   ): Promise<HttpGetResult> {
     const accept = headers.Accept ?? headers.accept ?? "";
-    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const authed = Boolean(
+      headers.Authorization ?? headers.authorization ?? headers["PRIVATE-TOKEN"] ?? headers["private-token"],
+    );
 
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));

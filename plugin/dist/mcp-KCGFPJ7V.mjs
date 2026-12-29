@@ -2,13 +2,13 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-47SHTHWF.mjs";
+} from "./chunk-ATVH37PA.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-IYVAPHLK.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,10 +17,12 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   extractTargetsDetailed,
+  isRepoTarget,
   localizeCheckError,
   mapLimited,
+  refDisplayName,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-SKAM6MAL.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36720,6 +36722,8 @@ var scoreBreakdownSchema = external_exports.looseObject({
 var checkResultShape = {
   target: external_exports.string(),
   repo: external_exports.string().nullable(),
+  forge: external_exports.enum(["github", "gitlab"]).optional(),
+  host: external_exports.string().optional(),
   npmPackage: external_exports.string().optional(),
   pypiPackage: external_exports.string().optional(),
   verdict: verdictSchema,
@@ -36774,7 +36778,7 @@ var scanReportOutputShape = {
 };
 var MAX_COMMAND_TARGETS = 5;
 function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 var MAX_DATA_ITEMS = 10;
 var MAX_DATA_DEPTH = 3;

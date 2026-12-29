@@ -323,17 +323,13 @@ describe("registries", () => {
 
     expect(await lookupNpm(http, "gitlab-https")).toEqual({
       name: "gitlab-https",
-      repository: null,
-      repositoryUrl: "git+https://gitlab.com/acme/tool.git",
-      repositoryHost: "gitlab.com",
+      repository: { owner: "acme", repo: "tool", forge: "gitlab", host: "gitlab.com" },
       hasProvenance: true,
       latest: "1.2.3",
     });
     expect(await lookupNpm(http, "gitlab-shorthand")).toEqual({
       name: "gitlab-shorthand",
-      repository: null,
-      repositoryUrl: "gitlab:acme/shorthand-tool",
-      repositoryHost: "gitlab.com",
+      repository: { owner: "acme", repo: "shorthand-tool", forge: "gitlab", host: "gitlab.com" },
       hasProvenance: false,
       latest: "0.4.0",
     });

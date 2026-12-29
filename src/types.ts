@@ -20,13 +20,20 @@ export interface Evidence {
 
 export type Verdict = "known-malicious" | "high" | "review" | "no-lure-signals" | "incomplete" | "not-found" | "error";
 
+export type Forge = "github" | "gitlab";
+
 export interface RepoRef {
   owner: string;
   repo: string;
+  /** Source forge; omitted (defaults to "github") for public github.com references. */
+  forge?: Forge;
+  /** Normalized host name (e.g. "github.corp.com", "gitlab.com"); omitted for public github.com references. */
+  host?: string;
 }
 
 export type Target =
-  | { kind: "github"; ref: RepoRef; raw: string }
+  | { kind: "github"; ref: RepoRef; raw: string; forge?: Forge; host?: string }
+  | { kind: "gitlab"; ref: RepoRef; raw: string; forge?: Forge; host?: string }
   | { kind: "npm"; name: string; raw: string }
   | { kind: "pypi"; name: string; raw: string };
 
@@ -88,6 +95,10 @@ export interface ScoreBreakdown {
 export interface CheckResult {
   target: string;
   repo: string | null;
+  /** Source forge of the checked repository, when resolved. */
+  forge?: Forge;
+  /** Normalized host name of the checked repository, when resolved. */
+  host?: string;
   npmPackage?: string;
   pypiPackage?: string;
   verdict: Verdict;
@@ -293,6 +304,10 @@ export interface NpmInfo {
 export interface PypiInfo {
   name: string;
   repository: RepoRef | null;
+  /** Raw unsupported repository URL when the package declares one on an unsupported host. */
+  repositoryUrl?: string;
+  /** Normalized host of an unsupported repository URL (e.g. `bitbucket.org`, `git.sr.ht`). */
+  repositoryHost?: string;
   latest: string | null;
 }
 

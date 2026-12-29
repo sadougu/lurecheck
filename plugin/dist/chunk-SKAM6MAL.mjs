@@ -66,7 +66,7 @@ var HttpStatusError = class extends Error {
 function isRateLimitResponse(res) {
   if (res.status === 429) return true;
   if (res.status === 403) {
-    return res.headers["x-ratelimit-remaining"] === "0" || /rate limit/i.test(res.body);
+    return res.headers["x-ratelimit-remaining"] === "0" || res.headers["ratelimit-remaining"] === "0" || /rate limit/i.test(res.body);
   }
   return false;
 }
@@ -86,7 +86,7 @@ function classifyError(err) {
     if (name === "TimeoutError" || name === "AbortError" || code === "ETIMEDOUT" || causeCode === "ETIMEDOUT" || /\b(timeout|timed out|aborted)\b/i.test(msg)) {
       return { reason: "timeout" };
     }
-    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\bGitHub API\s+(\d{3})\b/i.exec(msg);
+    const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(msg) ?? /\b(?:GitHub|GitLab) API\s+(\d{3})\b/i.exec(msg);
     if (httpMatch) {
       const status = Number(httpMatch[1]);
       if (status === 401) return { reason: "token-invalid", status };
@@ -103,6 +103,8 @@ var KEPT_HEADERS = [
   "x-ratelimit-remaining",
   "x-ratelimit-reset",
   "x-ratelimit-resource",
+  "ratelimit-remaining",
+  "ratelimit-reset",
   "retry-after",
   "content-type",
   "link"
@@ -274,7 +276,9 @@ var Http = class {
    */
   async get(url, headers, ttlMs, signal, opts) {
     const accept = headers.Accept ?? headers.accept ?? "";
-    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const authed = Boolean(
+      headers.Authorization ?? headers.authorization ?? headers["PRIVATE-TOKEN"] ?? headers["private-token"]
+    );
     if (this.fixtureDir) {
       const file = join(this.fixtureDir, fixtureName(url, accept));
       try {
@@ -661,10 +665,20 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedPackageWithoutRepo(ecosystem) {
+function localizedPackageWithoutRepo(ecosystem, opts) {
+  if (opts?.host) {
+    const host = sanitizeInlineText(opts.host, 120);
+    const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
+    const latestEn = latest ? ` (latest: ${latest})` : "";
+    const latestZh = latest ? `\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latest}\uFF09` : "";
+    return {
+      en: `The ${ecosystem} package points to an unsupported repository host ${host}${latestEn}, so its source cannot be checked.`,
+      zh: `\u8BE5 ${ecosystem} \u5305\u6307\u5411\u6682\u4E0D\u652F\u6301\u7684\u4EE3\u7801\u6258\u7BA1\u4E3B\u673A ${host}${latestZh}\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    };
+  }
   return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u5BF9\u5E94\u7684 GitHub \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    en: `The ${ecosystem} package does not name a supported GitHub or GitLab repository, so its source cannot be checked.`,
+    zh: `\u8BE5 ${ecosystem} \u5305\u6CA1\u6709\u5199\u660E\u53D7\u652F\u6301\u7684 GitHub \u6216 GitLab \u4ED3\u5E93\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
 function localizedNpmWithoutRepo(opts) {
@@ -676,8 +690,8 @@ function localizedNpmWithoutRepo(opts) {
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+      en: `The npm package points to an unsupported repository host ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 npm \u5305\u6307\u5411\u6682\u4E0D\u652F\u6301\u7684\u4EE3\u7801\u6258\u7BA1\u4E3B\u673A\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
     };
   }
   return {
@@ -787,12 +801,15 @@ var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
 var REPO = "[A-Za-z0-9._-]{1,100}";
 var OWNER_RE = new RegExp(`^${OWNER}$`);
 var REPO_RE = new RegExp(`^${REPO}$`);
+var GITLAB_SEG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$/;
+var HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 var EMBEDDED_URL = /(?:git\+)?(?:https?|ssh|git):\/\/[^\s"'<>`|;(){}]+/gi;
-var SCP_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?(?:www\.)?github\.com\.?):(?!\d{1,5}\/+[^/]+\/+[^/])/i;
+var SCP_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:\s@]+)(?![^/]*@):(?!\d{1,5}\/+[^/]+\/+[^/])/i;
 var PROXIED_URL = /https?:\/\/(?:www\.|codeload\.)?github\.com[.:/].*|https?:\/\/raw\.githubusercontent\.com[.:/].*/i;
 var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
 var GITHUB_PAGE_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com"]);
 var GITHUB_ALL_HOSTS = /* @__PURE__ */ new Set([...GITHUB_PAGE_HOSTS, "raw.githubusercontent.com", "codeload.github.com"]);
+var GITLAB_DEFAULT_HOSTS = /* @__PURE__ */ new Set(["gitlab.com", "www.gitlab.com"]);
 var GITHUB_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`, "i");
 var CODELOAD_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
 var RAW_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
@@ -836,18 +853,156 @@ var RESERVED_OWNERS = /* @__PURE__ */ new Set([
   "events",
   "contact"
 ]);
+var GITLAB_RESERVED_ROOTS = /* @__PURE__ */ new Set([
+  "explore",
+  "help",
+  "users",
+  "groups",
+  "projects",
+  "admin",
+  "api",
+  "oauth",
+  "assets",
+  "search",
+  "dashboard",
+  "snippets",
+  "import",
+  "profile",
+  "-"
+]);
+var GITLAB_LEGACY_SUBPATHS = /* @__PURE__ */ new Set([
+  "tree",
+  "blob",
+  "raw",
+  "commits",
+  "commit",
+  "issues",
+  "merge_requests",
+  "releases",
+  "pipelines",
+  "wikis",
+  "uploads",
+  "tags",
+  "branches",
+  "network",
+  "graphs",
+  "compare",
+  "blame",
+  "edit"
+]);
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 function normalizeHost(hostname) {
   return hostname.toLowerCase().replace(/\.+$/, "");
+}
+function normalizeConfiguredHost(raw) {
+  if (!raw) return null;
+  let v = raw.trim();
+  if (!v) return null;
+  v = v.replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "");
+  v = v.replace(/:\d+$/, "");
+  const host = normalizeHost(v);
+  if (!host || !HOST_RE.test(host)) return null;
+  return host;
+}
+function configuredGitHubHost(env = process.env) {
+  const host = normalizeConfiguredHost(env.LURECHECK_GITHUB_HOST) ?? normalizeConfiguredHost(env.GH_HOST);
+  if (!host || GITHUB_PAGE_HOSTS.has(host)) return null;
+  return host;
+}
+function configuredGitLabHost(env = process.env) {
+  const host = normalizeConfiguredHost(env.LURECHECK_GITLAB_HOST) ?? normalizeConfiguredHost(env.GL_HOST);
+  if (!host || GITLAB_DEFAULT_HOSTS.has(host)) return null;
+  return host;
+}
+function refForge(ref) {
+  return ref.forge ?? "github";
+}
+function refHost(ref) {
+  if (ref.host) return normalizeHost(ref.host);
+  return refForge(ref) === "gitlab" ? "gitlab.com" : "github.com";
+}
+function isDefaultGitHubRef(ref) {
+  return refForge(ref) === "github" && refHost(ref) === "github.com";
+}
+function refDisplayName(ref) {
+  return isDefaultGitHubRef(ref) ? `${ref.owner}/${ref.repo}` : `${refHost(ref)}/${ref.owner}/${ref.repo}`;
+}
+function isRepoTarget(t) {
+  return t.kind === "github" || t.kind === "gitlab";
+}
+function targetFromRepoRef(ref, raw) {
+  const forge = refForge(ref);
+  if (forge === "gitlab") {
+    return { kind: "gitlab", ref, raw, forge: "gitlab", host: refHost(ref) };
+  }
+  return {
+    kind: "github",
+    ref,
+    raw,
+    ...ref.host ? { forge: "github", host: refHost(ref) } : {}
+  };
 }
 function cleanRepoName(name) {
   return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
 }
-function refFromMatch(owner, repo) {
+function refFromMatch(owner, repo, opts) {
   if (!owner || !repo) return null;
   if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
   const r = cleanRepoName(repo);
   if (!r || r === "." || r === "..") return null;
+  if (opts?.host && normalizeHost(opts.host) !== "github.com") {
+    return { owner, repo: r, forge: opts.forge ?? "github", host: normalizeHost(opts.host) };
+  }
   return { owner, repo: r };
+}
+function gitlabRefFromSegments(rawSegments, host) {
+  const decoded = [];
+  for (const seg of rawSegments) {
+    let d;
+    try {
+      d = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (!d || d.includes("/") || d.includes("\\")) return null;
+    decoded.push(d);
+  }
+  let cut = decoded.length;
+  const dashIdx = decoded.indexOf("-");
+  if (dashIdx !== -1) cut = dashIdx;
+  for (let i = 1; i < cut; i++) {
+    if (/\.git$/i.test(decoded[i])) {
+      cut = i + 1;
+      break;
+    }
+  }
+  if (dashIdx === -1) {
+    for (let i = 2; i < cut; i++) {
+      if (GITLAB_LEGACY_SUBPATHS.has(decoded[i].toLowerCase())) {
+        cut = i;
+        break;
+      }
+    }
+  }
+  const segments = decoded.slice(0, cut);
+  if (segments.length < 2) return null;
+  if (GITLAB_RESERVED_ROOTS.has(segments[0].toLowerCase())) return null;
+  const rawRepo = segments[segments.length - 1];
+  const repo = cleanRepoName(rawRepo.replace(/[@,:&=+$!*~)\]].*$/s, ""));
+  if (!repo || repo === "." || repo === ".." || !GITLAB_SEG_RE.test(repo)) return null;
+  const ownerSegments = segments.slice(0, -1);
+  for (const seg of ownerSegments) {
+    if (seg === "." || seg === ".." || !GITLAB_SEG_RE.test(seg)) return null;
+  }
+  const normalizedHost = normalizeHost(host).replace(/^www\./, "");
+  return {
+    owner: ownerSegments.join("/"),
+    repo,
+    forge: "gitlab",
+    host: normalizedHost
+  };
 }
 function parseUrl(raw) {
   try {
@@ -856,7 +1011,7 @@ function parseUrl(raw) {
     return null;
   }
 }
-function refFromUrl(url, hosts) {
+function refFromUrl(url, hosts, opts) {
   if (!hosts.has(normalizeHost(url.hostname))) return null;
   const segments = url.pathname.split("/").filter(Boolean);
   if (segments.length < 2) return null;
@@ -870,7 +1025,7 @@ function refFromUrl(url, hosts) {
   }
   const repo = cleanRepoName(rawRepo.replace(/[@,:&=+$!*~)\]].*$/s, ""));
   if (!OWNER_RE.test(owner) || !REPO_RE.test(repo)) return null;
-  return refFromMatch(owner, repo);
+  return refFromMatch(owner, repo, opts);
 }
 function refFromSchemeUrl(raw) {
   const url = parseUrl(raw);
@@ -881,11 +1036,46 @@ function refFromSchemeUrl(raw) {
   const inner = proxied ? parseUrl(proxied[0]) : null;
   return inner ? refFromUrl(inner, GITHUB_ALL_HOSTS) : null;
 }
-function githubWebUrlRef(s) {
+function multiForgeRefFromUrl(url, ghHost, glHost) {
+  const hostname = normalizeHost(url.hostname);
+  if (GITHUB_ALL_HOSTS.has(hostname)) {
+    return refFromUrl(url, GITHUB_ALL_HOSTS);
+  }
+  if (ghHost && hostname === ghHost) {
+    return refFromUrl(url, /* @__PURE__ */ new Set([ghHost]), { forge: "github", host: ghHost });
+  }
+  if (GITLAB_DEFAULT_HOSTS.has(hostname) || glHost && hostname === glHost) {
+    const segments = url.pathname.split("/").filter(Boolean);
+    return gitlabRefFromSegments(segments, hostname);
+  }
+  return null;
+}
+function multiForgeRefFromSchemeUrl(raw, ghHost, glHost) {
+  const url = parseUrl(raw);
+  if (!url) return null;
+  const hostname = normalizeHost(url.hostname);
+  const direct = multiForgeRefFromUrl(url, ghHost, glHost);
+  if (direct || GITHUB_ALL_HOSTS.has(hostname) || GITLAB_DEFAULT_HOSTS.has(hostname) || ghHost && hostname === ghHost || glHost && hostname === glHost) {
+    return direct;
+  }
+  const proxied = url.pathname.match(PROXIED_URL);
+  const inner = proxied ? parseUrl(proxied[0]) : null;
+  return inner ? refFromUrl(inner, GITHUB_ALL_HOSTS) : null;
+}
+function repoWebUrlRef(s, env = process.env) {
   const trimmed = s.trim();
   if (!/^https?:\/\//i.test(trimmed)) return null;
   const url = parseUrl(trimmed);
-  return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
+  if (!url || !HTTP_PROTOCOLS.has(url.protocol)) return null;
+  const hostname = normalizeHost(url.hostname);
+  if (GITHUB_PAGE_HOSTS.has(hostname)) return refFromUrl(url, GITHUB_PAGE_HOSTS);
+  const ghHost = configuredGitHubHost(env);
+  if (ghHost && hostname === ghHost) return refFromUrl(url, /* @__PURE__ */ new Set([ghHost]), { forge: "github", host: ghHost });
+  const glHost = configuredGitLabHost(env);
+  if (GITLAB_DEFAULT_HOSTS.has(hostname) || glHost && hostname === glHost) {
+    return gitlabRefFromSegments(url.pathname.split("/").filter(Boolean), hostname);
+  }
+  return null;
 }
 function githubRefFromString(s) {
   for (const m of s.matchAll(EMBEDDED_URL)) {
@@ -902,7 +1092,68 @@ function githubRefFromString(s) {
   }
   return null;
 }
+function matchGitLabBareOrSsh(rest, host) {
+  const hostRe = host === "gitlab.com" ? String.raw`(?:www\.)?gitlab\.com` : escapeRe(host);
+  const pathTail = `[^\\s"'<>\`|;(){}#?]+`;
+  const sshRe = new RegExp(`(?<![\\w.-])git@${hostRe}\\.?:/*(${pathTail})`, "i");
+  const sshMatch = rest.match(sshRe);
+  if (sshMatch?.[1]) {
+    const ref = gitlabRefFromSegments(sshMatch[1].split("/").filter(Boolean), host);
+    if (ref) return ref;
+  }
+  const bareRe = new RegExp(`(?<![\\w./:@-])${hostRe}\\.?/+(${pathTail})`, "i");
+  const bareMatch = rest.match(bareRe);
+  if (bareMatch?.[1]) {
+    const ref = gitlabRefFromSegments(bareMatch[1].split("/").filter(Boolean), host);
+    if (ref) return ref;
+  }
+  return null;
+}
+function matchGhesBareOrSsh(rest, host) {
+  const hostRe = escapeRe(host);
+  const sshRe = new RegExp(String.raw`(?<![\w.-])git@${hostRe}\.?:/*(${OWNER})/+(${REPO})`, "i");
+  const sshMatch = rest.match(sshRe);
+  if (sshMatch) {
+    const ref = refFromMatch(sshMatch[1], sshMatch[2], { forge: "github", host });
+    if (ref) return ref;
+  }
+  const bareRe = new RegExp(String.raw`(?<![\w./:@-])${hostRe}\.?/+(${OWNER})/+(${REPO})`, "i");
+  const bareMatch = rest.match(bareRe);
+  if (bareMatch) {
+    const ref = refFromMatch(bareMatch[1], bareMatch[2], { forge: "github", host });
+    if (ref) return ref;
+  }
+  return null;
+}
+function repoRefFromString(s, env = process.env) {
+  const ghHost = configuredGitHubHost(env);
+  const glHost = configuredGitLabHost(env);
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const ref = multiForgeRefFromSchemeUrl(m[0], ghHost, glHost);
+    if (ref) return ref;
+  }
+  const rest = s.replace(EMBEDDED_URL, " ");
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = rest.match(re);
+    if (m) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) return ref;
+    }
+  }
+  if (ghHost) {
+    const ref = matchGhesBareOrSsh(rest, ghHost);
+    if (ref) return ref;
+  }
+  const gitlabCom = matchGitLabBareOrSsh(rest, "gitlab.com");
+  if (gitlabCom) return gitlabCom;
+  if (glHost) {
+    const ref = matchGitLabBareOrSsh(rest, glHost);
+    if (ref) return ref;
+  }
+  return null;
+}
 var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+var GITLAB_SHORT_REF = /^gitlab:([^\s#?]+)(?:#.*)?$/i;
 var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
 var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
 var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -915,16 +1166,31 @@ function githubShortRefFromString(s) {
   const m = s.trim().match(SHORT_REF);
   return m ? refFromMatch(m[1], m[2]) : null;
 }
-function parseTarget(input) {
+function repoShortRefFromString(s, env = process.env, opts) {
+  const trimmed = s.trim();
+  const glMatch = trimmed.match(GITLAB_SHORT_REF);
+  if (glMatch?.[1]) {
+    const glHost = opts?.defaultToConfiguredHost === false ? "gitlab.com" : configuredGitLabHost(env) ?? "gitlab.com";
+    return gitlabRefFromSegments(glMatch[1].split("/").filter(Boolean), glHost);
+  }
+  const ghMatch = trimmed.match(SHORT_REF);
+  if (ghMatch) {
+    const ghHost = opts?.defaultToConfiguredHost === false ? null : configuredGitHubHost(env);
+    return refFromMatch(ghMatch[1], ghMatch[2], ghHost ? { forge: "github", host: ghHost } : void 0);
+  }
+  return null;
+}
+function parseTarget(input, env = process.env) {
   const raw = input.trim();
   if (!raw) return null;
   const npmUrl = raw.match(NPM_URL);
   if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
   const pypiUrl = raw.match(PYPI_URL);
   if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
-  if (/github\.com|githubusercontent\.com/i.test(raw)) {
-    const ref = githubRefFromString(raw);
-    return ref ? { kind: "github", ref, raw } : null;
+  const urlRef = repoRefFromString(raw, env);
+  if (urlRef) return targetFromRepoRef(urlRef, raw);
+  if (/(?:^|\/\/|:\/\/)[^\s]*(?:github\.com|githubusercontent\.com|gitlab\.com)/i.test(raw)) {
+    return null;
   }
   if (/^pypi:/i.test(raw)) {
     const m = raw.match(PYPI_PREFIX_NAME);
@@ -934,14 +1200,15 @@ function parseTarget(input) {
     const m = raw.match(NPM_NAME);
     return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
   }
-  const short2 = githubShortRefFromString(raw);
-  if (short2) return { kind: "github", ref: short2, raw };
+  const short2 = repoShortRefFromString(raw, env);
+  if (short2) return targetFromRepoRef(short2, raw);
   const npm = raw.match(NPM_NAME);
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
 function refKey(ref) {
-  return `${ref.owner}/${ref.repo}`.toLowerCase();
+  if (isDefaultGitHubRef(ref)) return `${ref.owner}/${ref.repo}`.toLowerCase();
+  return `${refForge(ref)}:${refHost(ref)}/${ref.owner}/${ref.repo}`.toLowerCase();
 }
 
 // src/parse-command.ts
@@ -2087,7 +2354,7 @@ function dedupeTargetsDetailed(out, limit) {
   const seen = /* @__PURE__ */ new Set();
   const unique = [];
   for (const t of out) {
-    const key = t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
+    const key = isRepoTarget(t) ? `${t.kind === "gitlab" ? "gl" : "gh"}:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(t);
@@ -2119,21 +2386,37 @@ function extractTargets(command, opts = {}) {
 // src/github/client.ts
 import { execFile, execFileSync } from "child_process";
 var API = "https://api.github.com";
+var DEFAULT_HOST = "github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
+var GHES_TOKEN_ENV_KEYS = ["LURECHECK_GHES_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
-function discoverEnvToken(env = process.env) {
-  for (const key of TOKEN_ENV_KEYS) {
+function normalizeGitHubHost(host) {
+  const clean = (host ?? DEFAULT_HOST).trim().toLowerCase().replace(/\.+$/, "");
+  return !clean || clean === "www.github.com" ? DEFAULT_HOST : clean;
+}
+function apiBaseForGitHubHost(host) {
+  const normalized = normalizeGitHubHost(host);
+  return normalized === DEFAULT_HOST ? API : `https://${normalized}/api/v3`;
+}
+function discoverEnvToken(env = process.env, host) {
+  const normalized = normalizeGitHubHost(host);
+  const keys = normalized === DEFAULT_HOST ? TOKEN_ENV_KEYS : GHES_TOKEN_ENV_KEYS;
+  for (const key of keys) {
     const v = env[key]?.trim();
     if (v) return { token: v, skipGh: true };
   }
   return { token: null, skipGh: env.LURECHECK_NO_GH === "1" };
 }
-function discoverToken(env = process.env) {
-  const { token, skipGh } = discoverEnvToken(env);
+function ghAuthArgs(host) {
+  const normalized = normalizeGitHubHost(host);
+  return normalized === DEFAULT_HOST ? ["auth", "token"] : ["auth", "token", "--hostname", normalized];
+}
+function discoverToken(env = process.env, host) {
+  const { token, skipGh } = discoverEnvToken(env, host);
   if (token || skipGh) return token;
   try {
-    const out = execFileSync("gh", ["auth", "token"], {
+    const out = execFileSync("gh", ghAuthArgs(host), {
       timeout: GH_TOKEN_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"]
     }).toString().trim();
@@ -2142,14 +2425,14 @@ function discoverToken(env = process.env) {
     return null;
   }
 }
-function discoverTokenAsync(env = process.env) {
-  const { token, skipGh } = discoverEnvToken(env);
+function discoverTokenAsync(env = process.env, host) {
+  const { token, skipGh } = discoverEnvToken(env, host);
   if (token || skipGh) return Promise.resolve(token);
   return new Promise((resolve) => {
     try {
       execFile(
         "gh",
-        ["auth", "token"],
+        ghAuthArgs(host),
         { timeout: GH_TOKEN_TIMEOUT_MS, encoding: "utf8", windowsHide: true },
         (err, stdout) => {
           if (err) {
@@ -2166,7 +2449,7 @@ function discoverTokenAsync(env = process.env) {
   });
 }
 function resourceFor(path) {
-  return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
+  return /^(?:https?:\/\/[^/]+)?(?:\/api\/v3)?\/search\//.test(path) ? "search" : "core";
 }
 var sleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) {
@@ -2185,17 +2468,23 @@ var sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 var GitHubClient = class _GitHubClient {
   http;
+  host;
+  apiBaseUrl;
   budget;
   calls = 0;
   stale = false;
   staleFetchedAt = null;
   signal;
   waitOnSearchLimit;
+  env;
   state;
   constructor(opts = {}, shared) {
     this.http = shared?.http ?? new Http(opts);
+    this.host = normalizeGitHubHost(opts.host);
+    this.apiBaseUrl = (opts.apiBaseUrl ?? apiBaseForGitHubHost(this.host)).replace(/\/+$/, "");
     this.budget = opts.budget ?? 14;
     this.waitOnSearchLimit = opts.waitOnSearchLimit ?? false;
+    this.env = opts.env ?? process.env;
     if (shared) {
       this.state = shared.state;
     } else {
@@ -2205,7 +2494,7 @@ var GitHubClient = class _GitHubClient {
         token = opts.token;
         tokenResolved = true;
       } else {
-        const env = discoverEnvToken();
+        const env = discoverEnvToken(this.env, this.host);
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
       }
@@ -2224,7 +2513,13 @@ var GitHubClient = class _GitHubClient {
   /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
   forCheck(budget = this.budget, signal) {
     return new _GitHubClient(
-      { budget, waitOnSearchLimit: this.waitOnSearchLimit },
+      {
+        host: this.host,
+        apiBaseUrl: this.apiBaseUrl,
+        budget,
+        waitOnSearchLimit: this.waitOnSearchLimit,
+        env: this.env
+      },
       { http: this.http, state: this.state, signal: signal ?? this.signal }
     );
   }
@@ -2268,7 +2563,7 @@ var GitHubClient = class _GitHubClient {
     if (this.state.tokenInvalid) return null;
     if (this.state.tokenResolved) return this.state.token;
     if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      this.state.tokenPromise = discoverTokenAsync(this.env, this.host).then((tok) => {
         this.state.token = tok;
         this.state.tokenResolved = true;
         this.state.tokenPromise = null;
@@ -2321,7 +2616,7 @@ var GitHubClient = class _GitHubClient {
    */
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
     const pool = resourceFor(path);
-    const url = path.startsWith("http") ? path : `${API}${path}`;
+    const url = path.startsWith("http") ? path : `${this.apiBaseUrl}${path}`;
     const token = await this.activeToken();
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
@@ -2578,7 +2873,7 @@ var IocStore = class _IocStore {
       if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
       const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
       if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      const ref = repoRefFromString(first) ?? repoShortRefFromString(first, process.env, { defaultToConfiguredHost: false }) ?? githubRefFromString(`https://github.com/${first}`);
       if (ref) this.entries.set(refKey(ref), source);
     }
   }
@@ -2596,6 +2891,180 @@ var IocStore = class _IocStore {
   lookup(ref) {
     const source = this.entries.get(refKey(ref));
     return source ? { source } : null;
+  }
+};
+
+// src/gitlab/client.ts
+var DEFAULT_HOST2 = "gitlab.com";
+var API_TTL_MS2 = 15 * 60 * 1e3;
+var GITLAB_TOKEN_ENV_KEYS = ["LURECHECK_GITLAB_TOKEN", "GITLAB_TOKEN", "GITLAB_AUTH_TOKEN"];
+function normalizeGitLabHost(host) {
+  const clean = (host ?? DEFAULT_HOST2).trim().toLowerCase().replace(/\.+$/, "");
+  return !clean || clean === "www.gitlab.com" ? DEFAULT_HOST2 : clean;
+}
+function apiBaseForGitLabHost(host) {
+  return `https://${normalizeGitLabHost(host)}/api/v4`;
+}
+function encodeProjectPath(ref) {
+  return encodeURIComponent(`${ref.owner}/${ref.repo}`);
+}
+function discoverGitLabToken(env = process.env) {
+  for (const key of GITLAB_TOKEN_ENV_KEYS) {
+    const v = env[key]?.trim();
+    if (v) return v;
+  }
+  return null;
+}
+var GitLabClient = class _GitLabClient {
+  http;
+  host;
+  apiBaseUrl;
+  budget;
+  calls = 0;
+  stale = false;
+  staleFetchedAt = null;
+  signal;
+  state;
+  constructor(opts = {}, shared) {
+    this.http = shared?.http ?? new Http(opts);
+    this.host = normalizeGitLabHost(opts.host);
+    this.apiBaseUrl = (opts.apiBaseUrl ?? apiBaseForGitLabHost(this.host)).replace(/\/+$/, "");
+    this.budget = opts.budget ?? 14;
+    if (shared) {
+      this.state = shared.state;
+    } else {
+      const token = opts.token !== void 0 ? opts.token : discoverGitLabToken(opts.env);
+      this.state = {
+        limited: false,
+        remaining: null,
+        resetAt: null,
+        token,
+        tokenInvalid: false
+      };
+    }
+    this.signal = shared?.signal;
+  }
+  /** Creates a per-check view with its own call counter and budget, sharing cache, token and rate-limit state. */
+  forCheck(budget = this.budget, signal) {
+    return new _GitLabClient(
+      { host: this.host, apiBaseUrl: this.apiBaseUrl, budget },
+      { http: this.http, state: this.state, signal: signal ?? this.signal }
+    );
+  }
+  get token() {
+    return this.state.token;
+  }
+  get rateLimited() {
+    return this.state.limited;
+  }
+  get remaining() {
+    return this.state.remaining;
+  }
+  get tokenInvalid() {
+    return this.state.tokenInvalid;
+  }
+  get hasActiveToken() {
+    return !this.state.tokenInvalid && this.state.token !== null;
+  }
+  get coreResetAt() {
+    return this.state.resetAt ? this.state.resetAt * 1e3 : null;
+  }
+  recordStale(fetchedAt) {
+    this.stale = true;
+    if (fetchedAt !== void 0 && (this.staleFetchedAt === null || fetchedAt < this.staleFetchedAt)) {
+      this.staleFetchedAt = fetchedAt;
+    }
+  }
+  recordResponseHeaders(response, countCall) {
+    if (countCall) this.calls++;
+    const rem = response.headers["ratelimit-remaining"] ?? response.headers["x-ratelimit-remaining"];
+    if (rem !== void 0 && Number.isFinite(Number(rem))) this.state.remaining = Number(rem);
+    const reset = response.headers["ratelimit-reset"] ?? response.headers["x-ratelimit-reset"];
+    if (reset !== void 0 && Number.isFinite(Number(reset))) this.state.resetAt = Number(reset);
+    const retryAfter = response.headers["retry-after"];
+    if (retryAfter !== void 0) {
+      const secs = Number(retryAfter);
+      if (Number.isFinite(secs) && secs > 0) {
+        const until = Math.ceil(Date.now() / 1e3) + secs;
+        if (!this.state.resetAt || until > this.state.resetAt) {
+          this.state.resetAt = until;
+        }
+      }
+    }
+    if (isRateLimitResponse(response)) {
+      this.state.limited = true;
+    }
+  }
+  headers(accept, token) {
+    const h = { Accept: accept };
+    if (token) h["PRIVATE-TOKEN"] = token;
+    return h;
+  }
+  /**
+   * GET a GitLab REST API v4 path. Checks fresh disk cache before quota/budget gates.
+   * Returns null on 404. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
+   */
+  async get(path, accept = "application/json", allowRetry = true, maxBodyBytes) {
+    const url = path.startsWith("http") ? path : `${this.apiBaseUrl}${path}`;
+    const token = this.state.tokenInvalid ? null : this.state.token;
+    const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
+      url,
+      this.headers(accept, token),
+      API_TTL_MS2,
+      this.signal,
+      {
+        ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
+        beforeNetwork: () => {
+          if (this.state.limited) {
+            const resetMs = (this.state.resetAt ?? 0) * 1e3 - Date.now();
+            if (resetMs <= 0 && this.state.resetAt) {
+              this.state.limited = false;
+            } else {
+              throw new RateLimitError("GitLab API rate limit reached");
+            }
+          }
+          if (this.calls >= this.budget) throw new BudgetError();
+        },
+        onNetworkResponse: (res) => {
+          this.recordResponseHeaders(res, true);
+        }
+      }
+    );
+    if (stale) this.recordStale(fetchedAt);
+    if (fromNetwork) this.recordResponseHeaders(response, true);
+    if (response.status === 401) {
+      if (token && allowRetry) {
+        this.state.tokenInvalid = true;
+        return this.get(path, accept, false, maxBodyBytes);
+      }
+      throw new HttpStatusError(401, "token-invalid", `GitLab API 401 for ${path}`);
+    }
+    if (response.status === 403 || response.status === 429) {
+      if (isRateLimitResponse(response)) {
+        this.state.limited = true;
+        throw new RateLimitError("GitLab API rate limit reached");
+      }
+      throw new HttpStatusError(403, "forbidden", `GitLab API 403 for ${path}`);
+    }
+    if (response.status === 451) {
+      throw new HttpStatusError(451, "legal-unavailable", `GitLab API 451 for ${path}`);
+    }
+    if (response.status === 404) return null;
+    if (response.status === 599) throw new Error(response.body);
+    if (response.status >= 500 && response.status < 600) {
+      throw new HttpStatusError(response.status, "server-error", `GitLab API ${response.status} for ${path}`);
+    }
+    if (response.status >= 400) throw new Error(`GitLab API ${response.status} for ${path}`);
+    return { status: response.status, body: response.body };
+  }
+  async json(path, accept = "application/json") {
+    const res = await this.get(path, accept);
+    if (!res) return null;
+    return JSON.parse(res.body);
+  }
+  async text(path, accept = "text/plain", maxBodyBytes) {
+    const res = await this.get(path, accept, true, maxBodyBytes);
+    return res ? res.body : null;
   }
 };
 
@@ -2943,7 +3412,7 @@ async function lookupMcpRegistry(http, ref, signal, onStale) {
     const repoUrl = entry.server?.repository?.url ?? entry.repository?.url;
     const name = entry.server?.name ?? entry.name;
     if (!repoUrl || !name) continue;
-    const r = githubRefFromString(repoUrl);
+    const r = repoRefFromString(repoUrl);
     if (r && refKey(r) === want && !names.includes(name)) names.push(name);
   }
   return { listed: names.length > 0, names };
@@ -2952,8 +3421,7 @@ function isDomainNamespace(serverName) {
   const ns = serverName.split("/")[0] ?? "";
   return ns.includes(".") && !/^io\.github\./i.test(ns) && !/^ai\.smithery$/i.test(ns);
 }
-var NON_GITHUB_SHORTHAND_HOSTS = {
-  gitlab: "gitlab.com",
+var UNSUPPORTED_SHORTHAND_HOSTS = {
   bitbucket: "bitbucket.org",
   sourcehut: "git.sr.ht",
   gist: "gist.github.com"
@@ -2962,11 +3430,11 @@ var GITHUB_HOSTS = /* @__PURE__ */ new Set(["github.com", "raw.githubusercontent
 var REPO_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "git:", "ssh:"]);
 var SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
 var SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
-var SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
-function extractNonGithubRepo(raw) {
+var SHORTHAND_HOST_RE = /^(bitbucket|sourcehut|gist):[^\s]+$/i;
+function extractUnsupportedRepo(raw) {
   const shorthand = raw.match(SHORTHAND_HOST_RE);
   if (shorthand?.[1]) {
-    const host = NON_GITHUB_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
+    const host = UNSUPPORTED_SHORTHAND_HOSTS[shorthand[1].toLowerCase()];
     return host ? { url: raw, host } : null;
   }
   const normalized = raw.replace(/^git\+/i, "").replace(SCP_GENERIC_COLON, "$1/");
@@ -2986,21 +3454,21 @@ function extractNonGithubRepo(raw) {
   }
   return null;
 }
-function parseRepoField(raw) {
+function parseRepoField(raw, env = process.env) {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
-  const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
-  if (github) return { github };
-  const nonGithub = extractNonGithubRepo(repoUrl);
-  if (nonGithub) return { github: null, url: nonGithub.url, host: nonGithub.host };
+  const repo = repoRefFromString(repoUrl, env) ?? repoShortRefFromString(repoUrl.replace(/\/$/, ""), env, { defaultToConfiguredHost: false });
+  if (repo) return { repo };
+  const unsupported = extractUnsupportedRepo(repoUrl);
+  if (unsupported) return { repo: null, url: unsupported.url, host: unsupported.host };
   return null;
 }
-function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw) {
-  const repo = parseRepoField(repoRaw);
-  const bugs = parseRepoField(bugsRaw);
-  const homepage = parseRepoField(homepageRaw);
-  const github = repo?.github ?? bugs?.github ?? homepage?.github ?? null;
-  if (github) return { repository: github };
+function extractNpmRepoFields(repoRaw, bugsRaw, homepageRaw, env = process.env) {
+  const repo = parseRepoField(repoRaw, env);
+  const bugs = parseRepoField(bugsRaw, env);
+  const homepage = parseRepoField(homepageRaw, env);
+  const resolved = repo?.repo ?? bugs?.repo ?? homepage?.repo ?? null;
+  if (resolved) return { repository: resolved };
   const external = repo ?? bugs;
   return {
     repository: null,
@@ -3012,7 +3480,7 @@ function extractProvenance(version) {
   const att = version?.dist?.attestations;
   return Boolean(att && typeof att === "object" && (att.provenance || att.url));
 }
-async function lookupNpm(http, name, signal, onStale) {
+async function lookupNpm(http, name, signal, onStale, env = process.env) {
   const isScoped = name.startsWith("@");
   const packumentPath = isScoped ? name.replace("/", "%2F") : name;
   const fetchUrl = async (url) => {
@@ -3029,7 +3497,7 @@ async function lookupNpm(http, name, signal, onStale) {
       version2 = null;
     }
     if (version2) {
-      const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage);
+      const repoFields2 = extractNpmRepoFields(version2.repository, version2.bugs, version2.homepage, env);
       if (repoFields2.repository || repoFields2.repositoryHost) {
         return {
           name,
@@ -3049,7 +3517,8 @@ async function lookupNpm(http, name, signal, onStale) {
   const repoFields = extractNpmRepoFields(
     version?.repository ?? data.repository,
     version?.bugs ?? data.bugs,
-    version?.homepage ?? data.homepage
+    version?.homepage ?? data.homepage,
+    env
   );
   return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
 }
@@ -3059,14 +3528,32 @@ var PYPI_URL_PRIORITY = [
   "repository",
   "code",
   "github",
+  "gitlab",
   "homepage",
   "home",
   "bug tracker",
   "issues",
   "tracker"
 ];
-function extractPypiRepo(info) {
-  if (!info) return null;
+var PYPI_REPO_KEYS = /* @__PURE__ */ new Set([
+  "source",
+  "source code",
+  "repository",
+  "code",
+  "github",
+  "gitlab",
+  "bug tracker",
+  "issues",
+  "tracker"
+]);
+function extractPypiRepoFields(info, env = process.env) {
+  if (!info) return { repository: null };
+  let fallbackExternal = null;
+  const noteExternal = (parsed, eligible) => {
+    if (eligible && !fallbackExternal && parsed?.url && parsed.host) {
+      fallbackExternal = { url: parsed.url, host: parsed.host };
+    }
+  };
   const urls = info.project_urls;
   if (urls && typeof urls === "object") {
     const entries = [];
@@ -3076,22 +3563,29 @@ function extractPypiRepo(info) {
     for (const key of PYPI_URL_PRIORITY) {
       for (const [k, v] of entries) {
         if (k === key) {
-          const ref = githubRefFromString(v);
-          if (ref) return ref;
+          const parsed = parseRepoField(v, env);
+          if (parsed?.repo) return { repository: parsed.repo };
+          noteExternal(parsed, PYPI_REPO_KEYS.has(k));
         }
       }
     }
-    for (const [, v] of entries) {
-      const ref = githubRefFromString(v);
-      if (ref) return ref;
+    for (const [k, v] of entries) {
+      const parsed = parseRepoField(v, env);
+      if (parsed?.repo) return { repository: parsed.repo };
+      noteExternal(parsed, PYPI_REPO_KEYS.has(k));
     }
   }
   if (typeof info.home_page === "string" && info.home_page.trim()) {
-    return githubRefFromString(info.home_page);
+    const parsed = parseRepoField(info.home_page, env);
+    if (parsed?.repo) return { repository: parsed.repo };
   }
-  return null;
+  if (fallbackExternal) {
+    const ext = fallbackExternal;
+    return { repository: null, repositoryUrl: ext.url, repositoryHost: ext.host };
+  }
+  return { repository: null };
 }
-async function lookupPypi(http, name, signal, onStale) {
+async function lookupPypi(http, name, signal, onStale, env = process.env) {
   const normalized = normalizePypiName(name);
   const url = `https://pypi.org/pypi/${encodeURIComponent(normalized)}/json`;
   const { response, stale, fetchedAt } = await http.get(url, { Accept: "application/json" }, DAY / 4, signal);
@@ -3101,7 +3595,7 @@ async function lookupPypi(http, name, signal, onStale) {
   const data = JSON.parse(response.body);
   return {
     name: normalized,
-    repository: extractPypiRepo(data.info),
+    ...extractPypiRepoFields(data.info, env),
     latest: data.info?.version ?? null
   };
 }
@@ -4116,6 +4610,88 @@ function parseTree(j) {
     files: (j.tree ?? []).filter((t) => t.type === "blob").map((t) => ({ path: t.path, size: t.size ?? 0 }))
   };
 }
+function parseGitLabMeta(j) {
+  const fullName = String(j.path_with_namespace ?? "");
+  const owner = String(j.namespace?.full_path ?? fullName.split("/").slice(0, -1).join("/"));
+  const name = String(j.path ?? j.name ?? "");
+  return {
+    fullName,
+    owner,
+    ownerType: j.namespace?.kind === "group" ? "Organization" : "User",
+    name,
+    description: j.description ?? "",
+    fork: Boolean(j.forked_from_project),
+    parent: j.forked_from_project?.path_with_namespace ?? null,
+    archived: Boolean(j.archived),
+    stars: Number(j.star_count ?? 0),
+    forks: Number(j.forks_count ?? 0),
+    watchers: null,
+    openIssues: Number(j.open_issues_count ?? 0),
+    hasIssues: j.issues_enabled !== false,
+    topics: Array.isArray(j.topics) ? j.topics : Array.isArray(j.tag_list) ? j.tag_list : [],
+    createdAt: j.created_at,
+    defaultBranch: j.default_branch ?? "HEAD"
+  };
+}
+function parseGitLabGroupOwner(j, fallbackLogin) {
+  return {
+    login: j.full_path ?? j.path ?? fallbackLogin,
+    type: "Organization",
+    createdAt: j.created_at ?? null,
+    followers: null,
+    publicRepos: Array.isArray(j.projects) ? j.projects.length : null,
+    isVerified: null,
+    blog: j.web_url || null
+  };
+}
+function parseGitLabUserOwner(j, fallbackLogin) {
+  return {
+    login: j.username ?? fallbackLogin,
+    type: "User",
+    createdAt: j.created_at ?? null,
+    followers: typeof j.followers === "number" ? j.followers : null,
+    publicRepos: null,
+    isVerified: null,
+    blog: j.website_url || null
+  };
+}
+function parseGitLabCommits(list) {
+  return list.map((c) => ({
+    sha: String(c.id ?? ""),
+    authorLogin: c.author_username ?? null,
+    authorName: c.author_name ?? null,
+    message: String(c.title ?? c.message ?? "").split("\n")[0] ?? ""
+  }));
+}
+function parseGitLabReleases(list) {
+  return list.map((r) => ({
+    draft: Boolean(r.upcoming_release),
+    assets: (r.assets?.links ?? []).map((a) => ({
+      name: String(a.name ?? ""),
+      uploader: r.author?.username ?? null
+    }))
+  }));
+}
+function parseGitLabTree(list) {
+  return {
+    truncated: list.length >= 100,
+    files: list.filter((t) => t.type === "blob").map((t) => ({ path: String(t.path ?? ""), size: typeof t.size === "number" ? t.size : 0 }))
+  };
+}
+function extractGitLabReadmePath(readmeUrl) {
+  if (readmeUrl === null) return null;
+  if (typeof readmeUrl === "string" && readmeUrl.trim()) {
+    const m = /\/-\/blob\/[^/]+\/(.+)$/.exec(readmeUrl.trim());
+    if (m?.[1]) {
+      try {
+        return decodeURIComponent(m[1]);
+      } catch {
+        return m[1];
+      }
+    }
+  }
+  return "README.md";
+}
 function isBot(login) {
   return /\[bot\]$/i.test(login) || ["web-flow", "github-actions", "dependabot"].includes(login.toLowerCase());
 }
@@ -4184,8 +4760,218 @@ async function findImpersonation(gh, meta, commits) {
   }
   return null;
 }
+async function findGitLabImpersonation(gl, meta, commits) {
+  if (meta.fork || meta.stars >= 5e4) return null;
+  if (meta.stars >= 2e3 || meta.name.length < 4) return null;
+  const self = meta.fullName.toLowerCase();
+  const ownerL = meta.owner.toLowerCase();
+  let list;
+  try {
+    list = await gl.json(
+      `/projects?search=${encodeURIComponent(meta.name)}&order_by=star_count&sort=desc&per_page=5`
+    );
+  } catch (err) {
+    if (err instanceof HttpStatusError && (err.reason === "token-invalid" || err.reason === "forbidden")) {
+      return null;
+    }
+    throw err;
+  }
+  const hit = (list ?? []).find(
+    (i) => !i.forked_from_project && String(i.path ?? i.name ?? "").toLowerCase() === meta.name.toLowerCase() && String(i.path_with_namespace ?? "").toLowerCase() !== self && Number(i.star_count ?? 0) >= Math.max(200, meta.stars * 20)
+  );
+  if (!hit) return null;
+  const hitFullName = String(hit.path_with_namespace);
+  const hitOwner = String(hit.namespace?.full_path ?? hitFullName.split("/").slice(0, -1).join("/"));
+  const hitStars = Number(hit.star_count ?? 0);
+  const foreign = commits?.find(
+    (c) => c.authorLogin && c.authorLogin.toLowerCase() !== ownerL && !isBot(c.authorLogin)
+  );
+  if (foreign) {
+    try {
+      const commit = await gl.json(
+        `/projects/${encodeURIComponent(hitFullName)}/repository/commits/${encodeURIComponent(foreign.sha)}`
+      );
+      if (commit) {
+        return {
+          original: hitFullName,
+          originalStars: hitStars,
+          method: "copied-history",
+          copiedSha: foreign.sha,
+          ownerDistance: levenshtein(hitOwner, meta.owner)
+        };
+      }
+    } catch {
+    }
+  }
+  return {
+    original: hitFullName,
+    originalStars: hitStars,
+    method: "same-name",
+    ownerDistance: levenshtein(hitOwner, meta.owner)
+  };
+}
+function githubAdapter(gh) {
+  return {
+    forge: "github",
+    get host() {
+      return gh.host;
+    },
+    get http() {
+      return gh.http;
+    },
+    get signal() {
+      return gh.signal;
+    },
+    get calls() {
+      return gh.calls;
+    },
+    get stale() {
+      return gh.stale;
+    },
+    get staleFetchedAt() {
+      return gh.staleFetchedAt;
+    },
+    get tokenInvalid() {
+      return gh.tokenInvalid;
+    },
+    get rateLimited() {
+      return gh.rateLimited;
+    },
+    get coreResetAt() {
+      return gh.coreResetAt;
+    },
+    get hasActiveToken() {
+      return gh.hasActiveToken;
+    },
+    supportsStarHistory: true,
+    async fetchMeta(ref) {
+      const metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
+      return metaJson ? parseMeta(metaJson) : null;
+    },
+    async fetchReadme(_ref, meta) {
+      const raw = await gh.text(`/repos/${meta.fullName}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
+      return raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+    },
+    async fetchCommits(_ref, meta) {
+      const list = await gh.json(`/repos/${meta.fullName}/commits?per_page=100`);
+      return list ? parseCommits(list) : [];
+    },
+    async fetchTree(_ref, meta) {
+      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
+      const t = await gh.json(`/repos/${meta.fullName}/git/trees/${branch}?recursive=1`);
+      return t ? parseTree(t) : { truncated: false, files: [] };
+    },
+    async fetchReleases(_ref, meta) {
+      const list = await gh.json(`/repos/${meta.fullName}/releases?per_page=5`);
+      return list ? parseReleases(list) : [];
+    },
+    async fetchOwner(_ref, meta) {
+      const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+      const o = await gh.json(ownerPath);
+      return o ? parseOwner(o) : null;
+    },
+    async fetchStarHistory(_ref, meta) {
+      const weeks = await gh.json(`/repos/${meta.fullName}/stargazers/history?per_page=30`);
+      return weeks ? parseStarHistory(weeks) : null;
+    },
+    async findImpersonation(_ref, meta, commits) {
+      return findImpersonation(gh, meta, commits);
+    },
+    async fetchFileText(_ref, meta, path) {
+      const encoded = path.split("/").map(encodeURIComponent).join("/");
+      return gh.text(`/repos/${meta.fullName}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
+    }
+  };
+}
+function gitlabAdapter(gl) {
+  let readmePath = "README.md";
+  const projectId = (meta) => encodeURIComponent(meta.fullName);
+  return {
+    forge: "gitlab",
+    get host() {
+      return gl.host;
+    },
+    get http() {
+      return gl.http;
+    },
+    get signal() {
+      return gl.signal;
+    },
+    get calls() {
+      return gl.calls;
+    },
+    get stale() {
+      return gl.stale;
+    },
+    get staleFetchedAt() {
+      return gl.staleFetchedAt;
+    },
+    get tokenInvalid() {
+      return gl.tokenInvalid;
+    },
+    get rateLimited() {
+      return gl.rateLimited;
+    },
+    get coreResetAt() {
+      return gl.coreResetAt;
+    },
+    get hasActiveToken() {
+      return gl.hasActiveToken;
+    },
+    supportsStarHistory: false,
+    async fetchMeta(ref) {
+      const metaJson = await gl.json(`/projects/${encodeProjectPath(ref)}`);
+      if (!metaJson) return null;
+      readmePath = extractGitLabReadmePath(metaJson.readme_url);
+      return parseGitLabMeta(metaJson);
+    },
+    async fetchReadme(_ref, meta) {
+      if (!readmePath) return "";
+      const raw = await gl.text(
+        `/projects/${projectId(meta)}/repository/files/${encodeURIComponent(readmePath)}/raw?ref=${encodeURIComponent(meta.defaultBranch)}`,
+        "text/plain",
+        MAX_README_BYTES
+      ) ?? "";
+      return raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+    },
+    async fetchCommits(_ref, meta) {
+      const list = await gl.json(`/projects/${projectId(meta)}/repository/commits?per_page=100`);
+      return list ? parseGitLabCommits(list) : [];
+    },
+    async fetchTree(_ref, meta) {
+      const list = await gl.json(
+        `/projects/${projectId(meta)}/repository/tree?recursive=true&per_page=100&ref=${encodeURIComponent(meta.defaultBranch)}`
+      );
+      return list ? parseGitLabTree(list) : { truncated: false, files: [] };
+    },
+    async fetchReleases(_ref, meta) {
+      const list = await gl.json(`/projects/${projectId(meta)}/releases?per_page=5`);
+      return list ? parseGitLabReleases(list) : [];
+    },
+    async fetchOwner(_ref, meta) {
+      if (meta.ownerType === "Organization") {
+        const g = await gl.json(`/groups/${encodeURIComponent(meta.owner)}`);
+        return g ? parseGitLabGroupOwner(g, meta.owner) : null;
+      }
+      const users = await gl.json(`/users?username=${encodeURIComponent(meta.owner)}`);
+      const user = Array.isArray(users) ? users[0] : null;
+      return user ? parseGitLabUserOwner(user, meta.owner) : null;
+    },
+    async findImpersonation(_ref, meta, commits) {
+      return findGitLabImpersonation(gl, meta, commits);
+    },
+    async fetchFileText(_ref, meta, path) {
+      return gl.text(
+        `/projects/${projectId(meta)}/repository/files/${encodeURIComponent(path)}/raw?ref=${encodeURIComponent(meta.defaultBranch)}`,
+        "text/plain",
+        MAX_README_BYTES
+      );
+    }
+  };
+}
 async function collectRepo(ref, deps) {
-  const { gh } = deps;
+  const adapter = deps.forge ?? (deps.gh ? githubAdapter(deps.gh) : null);
+  if (!adapter) throw new Error("collectRepo requires a forge adapter or GitHubClient");
   const data = {
     ref,
     ...deps.npm ? { npm: deps.npm } : {},
@@ -4225,17 +5011,17 @@ async function collectRepo(ref, deps) {
   };
   const finalize = () => {
     if (failures.length > 0) data.failures = failures;
-    if (gh.tokenInvalid) data.tokenInvalid = true;
-    if ((data.rateLimited || gh.rateLimited) && gh.coreResetAt) {
-      data.resetAt = new Date(gh.coreResetAt).toISOString();
+    if (adapter.tokenInvalid) data.tokenInvalid = true;
+    if ((data.rateLimited || adapter.rateLimited) && adapter.coreResetAt) {
+      data.resetAt = new Date(adapter.coreResetAt).toISOString();
     }
-    const stale = gh.stale || extraStale;
+    const stale = adapter.stale || extraStale;
     if (stale) {
       data.stale = true;
-      const oldest = gh.staleFetchedAt !== null && extraStaleFetchedAt !== null ? Math.min(gh.staleFetchedAt, extraStaleFetchedAt) : gh.staleFetchedAt ?? extraStaleFetchedAt;
+      const oldest = adapter.staleFetchedAt !== null && extraStaleFetchedAt !== null ? Math.min(adapter.staleFetchedAt, extraStaleFetchedAt) : adapter.staleFetchedAt ?? extraStaleFetchedAt;
       if (oldest !== null) data.staleFetchedAt = new Date(oldest).toISOString();
     }
-    if (!gh.hasActiveToken) data.unauthenticated = true;
+    if (!adapter.hasActiveToken) data.unauthenticated = true;
     return data;
   };
   const note = (name, err) => {
@@ -4248,27 +5034,29 @@ async function collectRepo(ref, deps) {
     });
     if (err instanceof RateLimitError || classified.reason === "rate-limit") data.rateLimited = true;
   };
-  let metaJson;
+  let meta;
   try {
-    metaJson = await gh.json(`/repos/${ref.owner}/${ref.repo}`);
+    meta = await adapter.fetchMeta(ref);
   } catch (err) {
     note("meta", err);
     applyIoc(await iocPromise, ref);
     return finalize();
   }
-  if (!metaJson) {
+  if (!meta) {
     data.notFound = true;
     applyIoc(await iocPromise, ref);
     return finalize();
   }
-  const meta = parseMeta(metaJson);
   data.meta = meta;
-  const canonicalRef = { owner: meta.owner, repo: meta.name };
-  const base = `/repos/${meta.fullName}`;
-  const ownerPath = meta.ownerType === "Organization" ? `/orgs/${meta.owner}` : `/users/${meta.owner}`;
+  const canonicalRef = {
+    owner: meta.owner,
+    repo: meta.name,
+    ...ref.forge ? { forge: ref.forge } : {},
+    ...ref.host ? { host: ref.host } : {}
+  };
   const createdMs = Date.parse(meta.createdAt);
   const ageDays = Number.isFinite(createdMs) ? ((deps.now ?? /* @__PURE__ */ new Date()).getTime() - createdMs) / 864e5 : Number.NaN;
-  const needsStarHistory = meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
+  const needsStarHistory = adapter.supportsStarHistory && typeof adapter.fetchStarHistory === "function" && meta.stars >= 100 && Number.isFinite(ageDays) && ageDays <= 30 * 7 - 7;
   const needsMcpRegistry = !deps.skipRegistry && /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) && looksLikeAgentArtifact(meta);
   const runTask = async (name, fn) => {
     try {
@@ -4282,46 +5070,41 @@ async function collectRepo(ref, deps) {
       applyIoc(store, ref, canonicalRef);
     }),
     runTask("readme", async () => {
-      const raw = await gh.text(`${base}/readme`, "application/vnd.github.raw", MAX_README_BYTES) ?? "";
-      data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
+      data.readme = await adapter.fetchReadme(ref, meta);
     }),
     runTask("commits", async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
-      data.commits = list ? parseCommits(list) : [];
+      data.commits = await adapter.fetchCommits(ref, meta);
     }).then(() => {
-      if (gh.signal?.aborted) {
-        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+      if (adapter.signal?.aborted) {
+        note("impersonation", adapter.signal.reason ?? new Error("Aborted"));
         return;
       }
       return runTask("impersonation", async () => {
-        data.impersonation = await findImpersonation(gh, meta, data.commits);
+        data.impersonation = await adapter.findImpersonation(ref, meta, data.commits);
       });
     }),
     runTask("tree", async () => {
-      const branch = meta.defaultBranch.split("/").map(encodeURIComponent).join("/");
-      const t = await gh.json(`${base}/git/trees/${branch}?recursive=1`);
-      data.tree = t ? parseTree(t) : { truncated: false, files: [] };
+      data.tree = await adapter.fetchTree(ref, meta);
     }),
     runTask("releases", async () => {
-      const list = await gh.json(`${base}/releases?per_page=5`);
-      data.releases = list ? parseReleases(list) : [];
+      data.releases = await adapter.fetchReleases(ref, meta);
     }),
     ...needsStarHistory ? [
       runTask("starHistory", async () => {
-        const weeks = await gh.json(`${base}/stargazers/history?per_page=30`);
-        if (!weeks) throw new Error("star history unavailable");
-        data.starHistory = parseStarHistory(weeks);
+        const series = await adapter.fetchStarHistory(ref, meta);
+        if (!series) throw new Error("star history unavailable");
+        data.starHistory = series;
         data.starHistoryComplete = true;
       })
     ] : [],
     runTask("owner", async () => {
-      const o = await gh.json(ownerPath);
-      if (o) data.owner = parseOwner(o);
+      const o = await adapter.fetchOwner(ref, meta);
+      if (o) data.owner = o;
       else throw new Error("owner unavailable");
     }),
     ...needsMcpRegistry ? [
       runTask("mcpRegistry", async () => {
-        data.mcpRegistry = await lookupMcpRegistry(gh.http, canonicalRef, gh.signal, recordExtraStale);
+        data.mcpRegistry = await lookupMcpRegistry(adapter.http, canonicalRef, adapter.signal, recordExtraStale);
       })
     ] : []
   ];
@@ -4329,12 +5112,7 @@ async function collectRepo(ref, deps) {
   const linkFiles = npmLinkFiles(data);
   if (linkFiles.length > 0) {
     await runTask("npmLinkFiles", async () => {
-      const reads = await Promise.allSettled(
-        linkFiles.map(async (path) => {
-          const encoded = path.split("/").map(encodeURIComponent).join("/");
-          return gh.text(`${base}/contents/${encoded}`, "application/vnd.github.raw", MAX_README_BYTES);
-        })
-      );
+      const reads = await Promise.allSettled(linkFiles.map((path) => adapter.fetchFileText(ref, meta, path)));
       data.npmLinkFiles = reads.flatMap(
         (read, i) => read.status === "fulfilled" && read.value ? [{ path: linkFiles[i], text: read.value }] : []
       );
@@ -4379,6 +5157,8 @@ function raceWithSignal(promise, signal) {
 }
 var Checker = class {
   gh;
+  githubClients = /* @__PURE__ */ new Map();
+  gitlabClients = /* @__PURE__ */ new Map();
   iocPromise;
   iocLoadedAt = 0;
   iocNeedsRetry = false;
@@ -4390,9 +5170,86 @@ var Checker = class {
   constructor(opts = {}) {
     this.opts = opts;
     this.gh = new GitHubClient(opts);
+    this.githubClients.set(this.gh.host, this.gh);
     this.fixedIoc = opts.ioc !== void 0;
     this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
+  }
+  forgeFor(ref, signal) {
+    const forge = refForge(ref);
+    const host = refHost(ref);
+    if (forge === "gitlab") {
+      let client2 = this.gitlabClients.get(host);
+      if (!client2) {
+        const token = this.opts.gitlabToken !== void 0 ? this.opts.gitlabToken : this.opts.token === null ? null : void 0;
+        client2 = new GitLabClient(
+          {
+            host,
+            budget: this.opts.budget,
+            env: this.opts.env,
+            ...token !== void 0 ? { token } : {}
+          },
+          void 0
+        );
+        const sharedClient = new GitLabClient(
+          {
+            host: client2.host,
+            apiBaseUrl: client2.apiBaseUrl,
+            budget: client2.budget,
+            env: this.opts.env,
+            ...token !== void 0 ? { token } : {}
+          },
+          {
+            http: this.gh.http,
+            state: {
+              limited: false,
+              remaining: null,
+              resetAt: null,
+              token: client2.token,
+              tokenInvalid: false
+            }
+          }
+        );
+        this.gitlabClients.set(host, sharedClient);
+        client2 = sharedClient;
+      }
+      return gitlabAdapter(client2.forCheck(void 0, signal));
+    }
+    let client = this.githubClients.get(host);
+    if (!client) {
+      const tokenOpt = this.opts.token === null ? { token: null } : {};
+      const base = new GitHubClient({
+        host,
+        budget: this.opts.budget,
+        waitOnSearchLimit: this.opts.waitOnSearchLimit,
+        env: this.opts.env,
+        ...tokenOpt
+      });
+      client = new GitHubClient(
+        {
+          host: base.host,
+          apiBaseUrl: base.apiBaseUrl,
+          budget: base.budget,
+          waitOnSearchLimit: this.opts.waitOnSearchLimit,
+          env: this.opts.env,
+          ...tokenOpt
+        },
+        {
+          http: this.gh.http,
+          state: {
+            limited: /* @__PURE__ */ new Set(),
+            remainingBy: {},
+            resetBy: {},
+            token: base.token,
+            tokenResolved: base.token !== null || this.opts.token === null || this.opts.env?.LURECHECK_NO_GH === "1" || process.env.LURECHECK_NO_GH === "1",
+            tokenPromise: null,
+            tokenInvalid: false
+          }
+        }
+      );
+      this.githubClients.set(host, client);
+    }
+    return githubAdapter(client.forCheck(void 0, signal));
   }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
@@ -4422,7 +5279,7 @@ var Checker = class {
     return this.opts.now ? this.opts.now() : /* @__PURE__ */ new Date();
   }
   async check(input, opts = {}) {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const target = typeof input === "string" ? parseTarget(input, this.opts.env) : input;
     const raw = typeof input === "string" ? input : input.raw;
     const checkedAt = this.now().toISOString();
     const base = {
@@ -4446,16 +5303,22 @@ var Checker = class {
       };
     }
     const iocPromise = this.ioc(opts.signal);
-    const gh = this.gh.forCheck(void 0, opts.signal);
+    const http = this.gh.http;
     let npmInfo;
     let pypiInfo;
     let registryStaleFetchedAt = null;
     let ref;
     if (target.kind === "npm") {
       try {
-        npmInfo = await lookupNpm(gh.http, target.name, opts.signal, (ts) => {
-          registryStaleFetchedAt = ts;
-        }) ?? void 0;
+        npmInfo = await lookupNpm(
+          http,
+          target.name,
+          opts.signal,
+          (ts) => {
+            registryStaleFetchedAt = ts;
+          },
+          this.opts.env
+        ) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("npm", target.name, reason, status);
@@ -4521,9 +5384,15 @@ var Checker = class {
       ref = npmInfo.repository;
     } else if (target.kind === "pypi") {
       try {
-        pypiInfo = await lookupPypi(gh.http, target.name, opts.signal, (ts) => {
-          registryStaleFetchedAt = ts;
-        }) ?? void 0;
+        pypiInfo = await lookupPypi(
+          http,
+          target.name,
+          opts.signal,
+          (ts) => {
+            registryStaleFetchedAt = ts;
+          },
+          this.opts.env
+        ) ?? void 0;
       } catch (err) {
         const { reason, status } = classifyError(err);
         const errLoc = localizedLookupError("PyPI", target.name, reason, status);
@@ -4562,13 +5431,19 @@ var Checker = class {
         };
       }
       if (!pypiInfo.repository) {
-        const errLoc = localizedPackageWithoutRepo("PyPI");
+        const errLoc = localizedPackageWithoutRepo("PyPI", {
+          host: pypiInfo.repositoryHost,
+          latest: pypiInfo.latest
+        });
         return {
           ...base,
           repo: null,
           pypiPackage: target.name,
           verdict: "incomplete",
           ...pypiStaleIso ? { stale: true } : {},
+          ...pypiInfo.repositoryHost ? { repositoryHost: pypiInfo.repositoryHost } : {},
+          ...pypiInfo.repositoryUrl ? { repositoryUrl: pypiInfo.repositoryUrl } : {},
+          ...pypiInfo.latest !== null ? { latestVersion: pypiInfo.latest } : {},
           coverage: {
             complete: false,
             missing: ["repository"],
@@ -4582,8 +5457,9 @@ var Checker = class {
     } else {
       ref = target.ref;
     }
+    const forge = this.forgeFor(ref, opts.signal);
     const data = await collectRepo(ref, {
-      gh,
+      forge,
       ioc: iocPromise,
       iocDisabled: this.iocDisabled,
       skipRegistry: this.opts.skipRegistry,
@@ -4603,6 +5479,8 @@ var Checker = class {
     return {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
+      forge: forge.forge,
+      host: forge.host,
       ...npmInfo ? { npmPackage: npmInfo.name } : {},
       ...pypiInfo ? { pypiPackage: pypiInfo.name } : {},
       verdict: d.verdict,
@@ -4611,7 +5489,7 @@ var Checker = class {
       evidence: d.risk,
       trust: d.trust,
       coverage: d.coverage,
-      apiCalls: gh.calls,
+      apiCalls: forge.calls,
       checkedAt,
       ...primaryFailureReason ? { failureReason: primaryFailureReason } : {},
       ...d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {},
@@ -4640,8 +5518,12 @@ export {
   cliMissingTargetError,
   cliInvalidScopeError,
   cliLangError,
-  githubWebUrlRef,
+  refDisplayName,
+  isRepoTarget,
+  targetFromRepoRef,
+  repoWebUrlRef,
   githubRefFromString,
+  repoRefFromString,
   parseTarget,
   refKey,
   extractTargetsDetailed,

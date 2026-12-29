@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-IYVAPHLK.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -12,12 +12,15 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   formatCollectorName,
-  githubWebUrlRef,
   hookHelpText,
+  isRepoTarget,
   parseTarget,
+  refDisplayName,
   refKey,
-  sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+  repoWebUrlRef,
+  sanitizeInlineText,
+  targetFromRepoRef
+} from "./chunk-SKAM6MAL.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -31,8 +34,8 @@ function hookTargets(input) {
   const tool = input.tool_name ?? "";
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
     const url = input.tool_input.url;
-    const ref = githubWebUrlRef(url);
-    const targets = ref ? [{ kind: "github", ref, raw: url }] : [];
+    const ref = repoWebUrlRef(url);
+    const targets = ref ? [targetFromRepoRef(ref, url)] : [];
     return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
   }
   const cmd = rawCommandOf(input);
@@ -49,7 +52,7 @@ function inspectTarget(r) {
   return sanitizeInlineText(r.repo ?? r.target);
 }
 function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 function inspectTail(targets, lang, plugin) {
   const joined = targets.join(" ");
@@ -94,7 +97,7 @@ function canonicalAllowKey(raw) {
   if (!trimmed) return null;
   const parsed = parseTarget(trimmed);
   if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
+  return isRepoTarget(parsed) ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
 }
 function parseAllowlist(raw) {
   const allow = /* @__PURE__ */ new Set();
@@ -119,7 +122,7 @@ function isAllowlisted(r, allow) {
   }
   if (r.repo && allow.has(r.repo.toLowerCase())) return true;
   const asked = parseTarget(r.target);
-  return asked?.kind === "github" && allow.has(refKey(asked.ref));
+  return asked !== null && isRepoTarget(asked) && allow.has(refKey(asked.ref));
 }
 function overrideHint(allowTargets, lang) {
   return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u4EC5\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_ALLOW=${allowTargets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
@@ -329,7 +332,7 @@ async function runHookOnInput(input, opts = {}) {
     if (!opts.checker) checker.dispose();
     const timedOut = targets.map((t) => ({
       target: t.raw,
-      repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
+      repo: isRepoTarget(t) ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...t.kind === "npm" ? { npmPackage: t.name } : {},
       ...t.kind === "pypi" ? { pypiPackage: t.name } : {},
       verdict: "incomplete",

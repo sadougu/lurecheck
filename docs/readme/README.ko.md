@@ -260,13 +260,17 @@ lurecheck mcp                                 MCP 서버를 stdio로 실행
 lurecheck update-ioc                          알려진 악성 저장소 목록 갱신
 ```
 
-**대상:** `owner/repo`, 모든 GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, npmjs.com이나 pypi.org의 패키지 페이지, 또는 npm 패키지 이름.
+**대상:** `owner/repo`, 모든 GitHub·GHES·GitLab URL(중첩 하위 그룹 포함), `github:owner/repo`, `gitlab:group/repo`, `npm:<package>`, `pypi:<package>`, npmjs.com이나 pypi.org의 패키지 페이지, 또는 npm 패키지 이름.
 
 `--no-ioc`는 알려진 악성 저장소 목록을 끕니다. 파이프로 넘기거나 `--json`을 붙이면 JSON으로 출력합니다. CLI 표시 언어는 영어와 중국어입니다.
 
 | 환경 변수 | 기본값 | 용도 |
 |---|---|---|
-| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub 토큰. 먼저 발견된 것을 사용 |
+| `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub.com 토큰. 먼저 발견된 것을 사용 |
+| `LURECHECK_GITHUB_HOST`, `GH_HOST` | | GitHub Enterprise Server 호스트명(예: `github.corp.com`) |
+| `LURECHECK_GHES_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | `gh auth token --hostname <host>` | GHES 토큰(GitHub.com 토큰과 분리) |
+| `LURECHECK_GITLAB_HOST`, `GL_HOST` | `gitlab.com` | 자체 호스팅 GitLab 호스트명(예: `gitlab.corp.com`) |
+| `LURECHECK_GITLAB_TOKEN`, `GITLAB_TOKEN`, `GITLAB_AUTH_TOKEN` | | GitLab 토큰. 먼저 발견된 것을 사용(GitHub 토큰과 분리) |
 | `LURECHECK_ALLOW` | | `high`로 판정되어도 훅이 통과시킬 대상(쉼표로 구분) |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask`로 설정하면 `high` 대상을 거부하지 않고 확인을 요청 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 검사 제한 시간(밀리초) |
@@ -282,7 +286,8 @@ lurecheck는 자체 서버가 없고 아무것도 수집하지 않습니다. 다
 
 | 호스트 | 요청하는 내용 |
 |---|---|
-| `api.github.com` | 저장소와 소유자의 공개 정보. GitHub 토큰이 있으면 함께 전송 |
+| `api.github.com`(또는 `<GH_HOST>/api/v3`) | 저장소와 소유자의 공개 정보. 호스트별 GitHub 토큰이 있으면 함께 전송 |
+| `gitlab.com/api/v4`(또는 `<GL_HOST>/api/v4`) | 프로젝트 메타데이터, README, 커밋, 파일 트리, 릴리스, 소유자 정보. GitLab 토큰이 있으면 함께 전송 |
 | `registry.npmjs.org`, `pypi.org` | 확인하려는 패키지의 메타데이터 |
 | `registry.modelcontextprotocol.io` | 공식 MCP Registry 등록 여부 |
 | `raw.githubusercontent.com` | 알려진 악성 저장소 목록(매일 갱신) |

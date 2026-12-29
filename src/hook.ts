@@ -3,7 +3,7 @@ import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
 import { detectLang, resultSubject, VERDICT_LABEL } from "./report.js";
 import { emptyScoreBreakdown, VERDICT_RANK } from "./score.js";
-import { githubWebUrlRef, parseTarget, refKey } from "./target.js";
+import { isRepoTarget, parseTarget, refDisplayName, refKey, repoWebUrlRef, targetFromRepoRef } from "./target.js";
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
@@ -56,8 +56,8 @@ export function hookTargets(input: HookInput): HookTargetsResult {
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
     const url = input.tool_input.url;
     // Only repository pages, not raw files or API calls.
-    const ref = githubWebUrlRef(url);
-    const targets: Target[] = ref ? [{ kind: "github", ref, raw: url }] : [];
+    const ref = repoWebUrlRef(url);
+    const targets: Target[] = ref ? [targetFromRepoRef(ref, url)] : [];
     return { targets, mode: "context", truncated: false, totalCount: targets.length, uncheckedTargets: [] };
   }
   const cmd = rawCommandOf(input);
@@ -76,7 +76,7 @@ function inspectTarget(r: CheckResult): string {
 }
 
 function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+  return isRepoTarget(t) ? refDisplayName(t.ref) : `${t.kind}:${t.name}`;
 }
 
 function inspectTail(targets: string[], lang: Lang, plugin?: boolean): string {
@@ -147,7 +147,7 @@ function canonicalAllowKey(raw: string): string | null {
   if (!trimmed) return null;
   const parsed = parseTarget(trimmed);
   if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
+  return isRepoTarget(parsed) ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
 }
 
 /** Parses `LURECHECK_ALLOW` (comma-separated targets) into canonical lowercase keys. */
@@ -182,7 +182,7 @@ function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
   if (r.repo && allow.has(r.repo.toLowerCase())) return true;
   // `repo` is the current name; the command and the list may both use one from before a rename.
   const asked = parseTarget(r.target);
-  return asked?.kind === "github" && allow.has(refKey(asked.ref));
+  return asked !== null && isRepoTarget(asked) && allow.has(refKey(asked.ref));
 }
 
 /**
@@ -474,7 +474,7 @@ export async function runHookOnInput(
     if (!opts.checker) checker.dispose();
     const timedOut: CheckResult[] = targets.map((t) => ({
       target: t.raw,
-      repo: t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : null,
+      repo: isRepoTarget(t) ? `${t.ref.owner}/${t.ref.repo}` : null,
       ...(t.kind === "npm" ? { npmPackage: t.name } : {}),
       ...(t.kind === "pypi" ? { pypiPackage: t.name } : {}),
       verdict: "incomplete",
