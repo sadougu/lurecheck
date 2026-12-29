@@ -4,6 +4,7 @@ import type {
   CheckResult,
   Evidence,
   FailureReason,
+  InspectReport,
   Lang,
   ScanReport,
   ScoreBreakdown,
@@ -459,6 +460,107 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
       ),
     );
   }
+
+  return lines.join("\n");
+}
+
+export function formatInspectReport(report: InspectReport, lang: Lang, color = false): string {
+  const paint = painter(color);
+  const lines: string[] = [];
+
+  const scopeText = report.scope === "explicit" ? (lang === "zh" ? "指定路径" : "explicit paths") : report.scope;
+  lines.push(`${paint("bold", "lurecheck inspect")} · ${scopeText}`);
+
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+      ),
+    );
+  }
+
+  if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "未发现本地 MCP 配置文件或技能目录。" : "No local MCP config files or skill directories found.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  const s = report.summary;
+  const est =
+    s.uniqueTargets === 0
+      ? lang === "zh"
+        ? "预计 0 次 GitHub API 调用"
+        : "est. 0 GitHub API calls"
+      : lang === "zh"
+        ? `预计 ${s.estimatedApiCalls.min}–${s.estimatedApiCalls.max} 次 GitHub API 调用（本次未发起请求）`
+        : `est. ${s.estimatedApiCalls.min}–${s.estimatedApiCalls.max} GitHub API calls (0 made)`;
+  const summaryLine =
+    lang === "zh"
+      ? `发现 ${s.sources} 个配置/技能源 · ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 项 · ${est}`
+      : `Found ${s.sources} source(s) · ${s.targets} target(s) (${s.uniqueTargets} unique) · ${s.skipped} skipped · ${est}`;
+  lines.push(paint("dim", summaryLine));
+
+  if (s.targets === 0 && s.skipped === 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh"
+          ? "已扫描的配置文件中未发现可检查的 GitHub 仓库或 npm 包。"
+          : "No GitHub repositories or npm packages were found in the inspected configs.",
+      ),
+    );
+    return lines.join("\n");
+  }
+
+  for (const src of report.sources) {
+    if (src.entries.length === 0 && src.skipped.length === 0) continue;
+    lines.push("");
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
+
+    for (const entry of src.entries) {
+      const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(
+        `  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${sanitizeInlineText(entry.target)})`)}`,
+      );
+    }
+
+    for (const sk of src.skipped) {
+      const kindTag = sk.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
+      lines.push(paint("dim", `  · ${sanitizeInlineText(sk.name)} (${kindTag}) — ${skipReasonLabel(sk.reason, lang)}`));
+    }
+  }
+
+  if (report.truncated && report.uncheckedTargets.length > 0) {
+    const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
+    lines.push("");
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh"
+          ? `警告：部分配置或技能的目标数超过单次提取上限，以下 ${unchecked.length} 个目标未包含在内：${unchecked.join("、")}。请使用 \`lurecheck check\` 单独检查。`
+          : `WARNING: Some configs or skills exceeded the per-entry target extraction limit; ${unchecked.length} target(s) were NOT included: ${unchecked.join(", ")}. Check them individually with \`lurecheck check\`.`,
+      ),
+    );
+  }
+
+  lines.push("");
+  lines.push(
+    paint(
+      "dim",
+      lang === "zh"
+        ? "仅预览模式 —— 未发起任何网络请求。运行 `lurecheck scan` 以检查这些目标。"
+        : "Inspect mode only — no network requests were made. Run `lurecheck scan` to check these targets.",
+    ),
+  );
 
   return lines.join("\n");
 }

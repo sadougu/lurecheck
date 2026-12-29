@@ -1336,4 +1336,84 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("supports dryRun, noSkills, and agents filters in scan_local_config with zero network calls on dryRun", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-scan-filters-"));
+    const { mkdirSync } = await import("node:fs");
+    try {
+      writeFileSync(
+        join(dir, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            ghDocker: { command: "docker", args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server:latest"] },
+          },
+        }),
+      );
+      mkdirSync(join(dir, ".cursor"), { recursive: true });
+      writeFileSync(
+        join(dir, ".cursor", "mcp.json"),
+        JSON.stringify({ mcpServers: { cursorSrv: { command: "npx", args: ["-y", "cursor-mcp"] } } }),
+      );
+      mkdirSync(join(dir, "skills", "s1"), { recursive: true });
+      writeFileSync(join(dir, "skills", "s1", "SKILL.md"), "---\nname: s1\nrepository: acme/s1\n---\n");
+
+      let networkCalls = 0;
+      const transport: Transport = async (): Promise<HttpResponse> => {
+        networkCalls++;
+        return { status: 404, headers: {}, body: "{}" };
+      };
+      const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+      const server = createServer(checker);
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+      try {
+        // dryRun with no filters
+        const dryRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [dir], dryRun: true, lang: "en" },
+        });
+        expect(dryRes.isError).toBeFalsy();
+        expect(networkCalls).toBe(0);
+        const dryText = (dryRes.content as Array<{ type: string; text: string }>)[0]!.text;
+        expect(dryText).toContain("lurecheck inspect");
+        expect(dryText).toContain("github/github-mcp-server");
+        const drySc = dryRes.structuredContent as {
+          dryRun?: boolean;
+          summary: { targets: number; uniqueTargets: number; worstVerdict: string | null };
+          results: unknown[];
+          uniqueTargets?: string[];
+        };
+        expect(drySc.dryRun).toBe(true);
+        expect(drySc.results).toEqual([]);
+        expect(drySc.summary.worstVerdict).toBeNull();
+        expect(drySc.summary.uniqueTargets).toBe(3);
+        expect(drySc.uniqueTargets).toEqual(["github/github-mcp-server", "npm:cursor-mcp", "acme/s1"]);
+
+        // dryRun with noSkills and agents filter
+        const filteredRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [dir], dryRun: true, noSkills: true, agents: ["claude-code"], lang: "en" },
+        });
+        expect(filteredRes.isError).toBeFalsy();
+        expect(networkCalls).toBe(0);
+        const filteredSc = filteredRes.structuredContent as { uniqueTargets?: string[] };
+        expect(filteredSc.uniqueTargets).toEqual(["github/github-mcp-server"]);
+
+        // Invalid agent returns isError: true
+        const invalidRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [dir], agents: ["bogus-agent"], lang: "en" },
+        });
+        expect(invalidRes.isError).toBe(true);
+        expect((invalidRes.content as Array<{ type: string; text: string }>)[0]!.text).toContain("bogus-agent");
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

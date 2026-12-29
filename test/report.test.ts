@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult, oneLineReason, verdictLabel } from "../src/report.js";
-import type { CheckResult, FailureReason } from "../src/types.js";
+import { formatInspectReport, formatResult, oneLineReason, verdictLabel } from "../src/report.js";
+import type { CheckResult, FailureReason, InspectReport } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
   const httpDir = join(cacheDir, "http");
@@ -1026,5 +1026,82 @@ describe("score breakdown and localized presentation layer", () => {
     expect(missing.error).toContain("provenance: no");
     expect(formatResult(missing, "en")).toContain("missing repository metadata");
     expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+  });
+});
+
+describe("formatInspectReport", () => {
+  it("formats discovered sources, targets, skipped entries, unreadable files, truncation, and estimated API calls in en and zh", () => {
+    const report: InspectReport = {
+      mode: "inspect",
+      scope: "all",
+      inspectedAt: "2026-12-29T00:00:00Z",
+      summary: {
+        sources: 1,
+        unreadable: 1,
+        entries: 3,
+        targets: 2,
+        uniqueTargets: 2,
+        skipped: 1,
+        truncated: true,
+        uncheckedTargets: 1,
+        estimatedApiCalls: { min: 12, max: 20 },
+      },
+      sources: [
+        {
+          path: "/home/user/.mcp.json",
+          agent: "Claude Code",
+          kind: "mcp-config",
+          entries: [
+            {
+              source: "/home/user/.mcp.json",
+              agent: "Claude Code",
+              kind: "mcp-server",
+              name: "github",
+              target: "github/github-mcp-server",
+            },
+            {
+              source: "/home/user/.mcp.json",
+              agent: "Claude Code",
+              kind: "skill",
+              name: "pdf",
+              target: "anthropics/skills",
+            },
+          ],
+          skipped: [
+            {
+              source: "/home/user/.mcp.json",
+              agent: "Claude Code",
+              kind: "mcp-server",
+              name: "box",
+              reason: "unsupported-source",
+            },
+          ],
+        },
+      ],
+      entries: [],
+      uniqueTargets: ["github/github-mcp-server", "anthropics/skills"],
+      skipped: [],
+      unreadable: [{ source: "/home/user/.cursor/mcp.json", agent: "Cursor", error: "syntax error at line 1" }],
+      truncated: true,
+      uncheckedTargets: ["npm:extra-pkg"],
+    };
+
+    const en = formatInspectReport(report, "en", false);
+    expect(en).toContain("lurecheck inspect · all");
+    expect(en).toContain("Could not read, nothing in it was checked");
+    expect(en).toContain("est. 12–20 GitHub API calls (0 made)");
+    expect(en).toContain("github (mcp: github/github-mcp-server)");
+    expect(en).toContain("pdf (skill: anthropics/skills)");
+    expect(en).toContain("NOT checked");
+    expect(en).toContain("npm:extra-pkg");
+    expect(en).toContain("no network requests were made");
+
+    const zh = formatInspectReport(report, "zh", false);
+    expect(zh).toContain("lurecheck inspect · all");
+    expect(zh).toContain("无法读取，其中内容未检查");
+    expect(zh).toContain("预计 12–20 次 GitHub API 调用（本次未发起请求）");
+    expect(zh).toContain("pdf (技能: anthropics/skills)");
+    expect(zh).toContain("npm:extra-pkg");
+    expect(zh).toContain("未发起任何网络请求");
   });
 });

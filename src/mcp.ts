@@ -3,12 +3,18 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
-import { localizeCheckError } from "./i18n.js";
+import { cliInvalidScanAgentError, localizeCheckError } from "./i18n.js";
 import { extractTargetsDetailed } from "./parse-command.js";
-import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
-import { ScanPathError, scanLocalConfigs } from "./scan.js";
+import { detectLang, formatInspectReport, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
+import {
+  inspectLocalConfigs,
+  KNOWN_SCAN_AGENTS,
+  resolveScanAgentName,
+  ScanPathError,
+  scanLocalConfigs,
+} from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult, Evidence, Lang, ScanReport, Target } from "./types.js";
+import type { CheckResult, Evidence, InspectReport, Lang, ScanReport, Target } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
 const READ_ONLY_ANNOTATIONS = {
@@ -136,6 +142,7 @@ const rankCandidatesOutputShape = {
 const scanReportOutputShape = {
   scope: z.string(),
   scannedAt: z.string(),
+  dryRun: z.boolean().optional(),
   summary: z.looseObject({
     sources: z.number(),
     targets: z.number(),
@@ -147,6 +154,10 @@ const scanReportOutputShape = {
   results: z.array(
     z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), ...checkResultShape }),
   ),
+  discoveredTargets: z
+    .array(z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), target: z.string() }))
+    .optional(),
+  uniqueTargets: z.array(z.string()).optional(),
   skipped: z.array(
     z.object({ source: z.string(), agent: z.string(), kind: z.string(), name: z.string(), reason: z.string() }),
   ),
@@ -232,6 +243,28 @@ function serializeScanReport(report: ScanReport, lang: Lang) {
       name: entry.name,
       ...serializeResult(entry.result, lang),
     })),
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t)),
+  };
+}
+
+function serializeInspectReport(report: InspectReport) {
+  return {
+    scope: report.scope,
+    scannedAt: report.inspectedAt,
+    dryRun: true,
+    summary: { ...report.summary, worstVerdict: null },
+    results: [],
+    discoveredTargets: report.entries.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1000),
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      target: sanitizeInlineText(entry.target),
+    })),
+    uniqueTargets: report.uniqueTargets.map((t) => sanitizeInlineText(t)),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
     unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1000) })),
     truncated: report.truncated,
@@ -426,6 +459,15 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
           .enum(["user", "project", "all"])
           .optional()
           .describe("Discovery scope when paths is omitted (default: all)"),
+        noSkills: z.boolean().optional().describe("Skip skill directories and SKILL.md files (default: false)"),
+        agents: z
+          .array(z.string())
+          .optional()
+          .describe("Optional agent names or slugs to include (e.g. claude-code, cursor, codex, vs-code, gemini-cli)"),
+        dryRun: z
+          .boolean()
+          .optional()
+          .describe("Preview discovered sources and targets offline with zero network calls (default: false)"),
         lang: langSchema
           .optional()
           .describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale."),
@@ -433,13 +475,38 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ paths, scope, lang }) => {
+    async ({ paths, scope, noSkills, agents, dryRun, lang }) => {
       const activeLang = resolveLang(lang);
+      if (agents && agents.length > 0) {
+        for (const agent of agents) {
+          if (resolveScanAgentName(agent) === null) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: sanitizeInlineText(cliInvalidScanAgentError(agent, KNOWN_SCAN_AGENTS, activeLang), 1000),
+                },
+              ],
+            };
+          }
+        }
+      }
+      const opts = {
+        paths: paths && paths.length > 0 ? paths : undefined,
+        scope: scope ?? "all",
+        includeSkills: !noSkills,
+        agents: agents && agents.length > 0 ? agents : undefined,
+      };
       try {
-        const report = await scanLocalConfigs(checker, {
-          paths: paths && paths.length > 0 ? paths : undefined,
-          scope: scope ?? "all",
-        });
+        if (dryRun) {
+          const report = inspectLocalConfigs(opts);
+          return {
+            content: [{ type: "text", text: formatInspectReport(report, activeLang, false) }],
+            structuredContent: serializeInspectReport(report),
+          };
+        }
+        const report = await scanLocalConfigs(checker, opts);
         return {
           content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
           structuredContent: serializeScanReport(report, activeLang),

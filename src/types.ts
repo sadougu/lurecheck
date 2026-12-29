@@ -200,6 +200,51 @@ export interface ScanReport {
   uncheckedTargets: string[];
 }
 
+export interface InspectedEntry {
+  source: string;
+  agent: string;
+  kind: ScanEntryKind;
+  name: string;
+  target: string;
+}
+
+export interface InspectSourceReport {
+  path: string;
+  agent: string;
+  kind: ScanSourceKind;
+  entries: InspectedEntry[];
+  skipped: SkippedEntry[];
+}
+
+export interface InspectSummary {
+  sources: number;
+  unreadable: number;
+  entries: number;
+  targets: number;
+  uniqueTargets: number;
+  skipped: number;
+  truncated: boolean;
+  uncheckedTargets: number;
+  estimatedApiCalls: {
+    min: number;
+    max: number;
+  };
+}
+
+export interface InspectReport {
+  mode: "inspect";
+  scope: ScanScope | "explicit";
+  inspectedAt: string;
+  summary: InspectSummary;
+  sources: InspectSourceReport[];
+  entries: InspectedEntry[];
+  uniqueTargets: string[];
+  skipped: SkippedEntry[];
+  unreadable: UnreadableSource[];
+  truncated: boolean;
+  uncheckedTargets: string[];
+}
+
 // ---- collected data -------------------------------------------------------
 
 export interface RepoMeta {

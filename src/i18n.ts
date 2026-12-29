@@ -181,8 +181,10 @@ export function cliHelpText(version: string, lang: Lang): string {
 用法
   lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
-  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
+  lurecheck scan [路径...] [--scope user|project|all] [--inspect|--dry-run] [--no-skills] [--agent <名称>] [--json] [--lang en|zh] [--no-ioc]
+      审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现；--inspect/--dry-run 仅离线预览）
+  lurecheck inspect [路径...] [--scope user|project|all] [--no-skills] [--agent <名称>] [--json] [--lang en|zh]
+      离线预览本地发现的配置源与目标（不发起网络请求）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
@@ -197,8 +199,10 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
 Usage
   lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
-      audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck scan [path...] [--scope user|project|all] [--inspect|--dry-run] [--no-skills] [--agent <name>] [--json] [--lang en|zh] [--no-ioc]
+      audit local MCP configs and skill directories (auto-discovers when no paths are given; --inspect/--dry-run previews offline)
+  lurecheck inspect [path...] [--scope user|project|all] [--no-skills] [--agent <name>] [--json] [--lang en|zh]
+      preview discovered local sources and targets offline with zero network calls
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -271,10 +275,26 @@ export function cliMissingTargetError(lang: Lang): string {
     : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
 
-export function cliInvalidScopeError(value: string, lang: Lang): string {
+export function cliInvalidScopeError(value: string, lang: Lang, command = "scan"): string {
   return lang === "zh"
-    ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
-    : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+    ? `lurecheck ${command}: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
+    : `lurecheck ${command}: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+export function cliInvalidScanAgentError(
+  value: string | null,
+  validAgents: readonly string[],
+  lang: Lang,
+  command = "scan",
+): string {
+  if (value === null) {
+    return lang === "zh"
+      ? `lurecheck ${command}: --agent 需要指定 Agent 名称（可选：${validAgents.join("、")}）。`
+      : `lurecheck ${command}: --agent requires a value (valid agents: ${validAgents.join(", ")}).`;
+  }
+  return lang === "zh"
+    ? `lurecheck ${command}: 不支持的 --agent "${value}"（可选：${validAgents.join("、")}）。`
+    : `lurecheck ${command}: invalid --agent "${value}" (valid agents: ${validAgents.join(", ")}).`;
 }
 
 /** `value` is null when `--lang` came without one. */

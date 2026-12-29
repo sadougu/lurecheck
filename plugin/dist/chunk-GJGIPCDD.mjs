@@ -1,8 +1,9 @@
 import {
   detectLang,
+  formatInspectReport,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-KQDFWAS4.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -12,6 +13,7 @@ import {
   VERDICT_RANK,
   checkerOptionsFromEnv,
   cliHelpText,
+  cliInvalidScanAgentError,
   cliInvalidScopeError,
   cliLangError,
   cliMissingTargetError,
@@ -24,9 +26,10 @@ import {
   mapLimited,
   parseLang,
   parseTarget,
+  refFromMatch,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-PTBWC7CF.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -248,6 +251,63 @@ var ScanPathError = class extends Error {
     this.name = "ScanPathError";
   }
 };
+var KNOWN_SCAN_AGENTS = [
+  "claude-code",
+  "claude-desktop",
+  "cursor",
+  "vs-code",
+  "vs-code-insiders",
+  "codex",
+  "windsurf",
+  "gemini-cli",
+  "agents",
+  "project"
+];
+var AGENT_SLUG_TO_CANONICAL = {
+  "claude-code": "Claude Code",
+  claudecode: "Claude Code",
+  claude: "Claude Code",
+  "claude-desktop": "Claude Desktop",
+  claudedesktop: "Claude Desktop",
+  cursor: "Cursor",
+  "vs-code": "VS Code",
+  vscode: "VS Code",
+  code: "VS Code",
+  "vs-code-insiders": "VS Code Insiders",
+  "vscode-insiders": "VS Code Insiders",
+  "code-insiders": "VS Code Insiders",
+  codex: "Codex",
+  windsurf: "Windsurf",
+  "gemini-cli": "Gemini CLI",
+  geminicli: "Gemini CLI",
+  gemini: "Gemini CLI",
+  agents: "Agents",
+  project: "Project"
+};
+function toAgentSlug(raw) {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+function resolveScanAgentName(raw) {
+  const slug = toAgentSlug(raw);
+  if (!slug) return null;
+  return Object.hasOwn(AGENT_SLUG_TO_CANONICAL, slug) ? AGENT_SLUG_TO_CANONICAL[slug] : null;
+}
+function normalizeAgentFilters(agents) {
+  if (!agents || agents.length === 0) return null;
+  const set = /* @__PURE__ */ new Set();
+  for (const raw of agents) {
+    const canonical = resolveScanAgentName(raw);
+    const key = canonical ? canonical.toLowerCase() : toAgentSlug(raw);
+    if (key) set.add(key);
+  }
+  return set.size > 0 ? set : null;
+}
+function matchesAgentFilter(agentName, filterSet) {
+  if (!filterSet) return true;
+  const canonical = resolveScanAgentName(agentName);
+  const key = canonical ? canonical.toLowerCase() : toAgentSlug(agentName);
+  return filterSet.has(key);
+}
 function appConfigBase(home, platform, env) {
   if (platform === "darwin") return join(home, "Library", "Application Support");
   if (platform === "win32") return env.APPDATA || join(home, "AppData", "Roaming");
@@ -344,12 +404,16 @@ function discoverLocalSources(opts = {}) {
   const home = opts.homeDir ?? homedir();
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
+  const includeSkills = opts.includeSkills ?? true;
+  const agentFilter = normalizeAgentFilters(opts.agents);
   const candidates = [];
   if (scope === "user" || scope === "all") candidates.push(...userCandidates(home, platform, env));
   if (scope === "project" || scope === "all") candidates.push(...projectCandidates(cwd));
   const seen = /* @__PURE__ */ new Set();
   const sources = [];
   for (const c of candidates) {
+    if (!includeSkills && c.kind === "skills-root") continue;
+    if (!matchesAgentFilter(c.agent, agentFilter)) continue;
     const st = safeStat(c.path);
     if (!st) continue;
     if (c.kind === "mcp-config") {
@@ -364,10 +428,14 @@ function discoverLocalSources(opts = {}) {
   }
   return sources;
 }
-function resolveExplicitSources(paths, cwd = process.cwd()) {
+function resolveExplicitSources(paths, cwd = process.cwd(), opts = {}) {
+  const includeSkills = opts.includeSkills ?? true;
+  const agentFilter = normalizeAgentFilters(opts.agents);
   const seen = /* @__PURE__ */ new Set();
   const out = [];
   const pushUnique = (src) => {
+    if (!includeSkills && (src.kind === "skill-dir" || src.kind === "skill-file")) return;
+    if (!matchesAgentFilter(src.agent, agentFilter)) return;
     const key = canonicalPath(src.path);
     if (seen.has(key)) return;
     seen.add(key);
@@ -397,6 +465,8 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
       }
       const beforeCount = out.length;
       for (const c of projectCandidates(full)) {
+        if (!includeSkills && c.kind === "skills-root") continue;
+        if (!matchesAgentFilter(c.agent, agentFilter)) continue;
         const cst = safeStat(c.path);
         if (!cst) continue;
         if (c.kind === "mcp-config" && cst.isFile()) {
@@ -405,8 +475,10 @@ function resolveExplicitSources(paths, cwd = process.cwd()) {
           collectSkillDirsFromRoot(c.path, c.agent, seen, out);
         }
       }
-      collectSkillDirsFromRoot(full, "Skill", seen, out);
-      if (out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
+      if (includeSkills && matchesAgentFilter("Skill", agentFilter)) {
+        collectSkillDirsFromRoot(full, "Skill", seen, out);
+      }
+      if (includeSkills && out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
         pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
       }
       continue;
@@ -491,10 +563,203 @@ var UNSUPPORTED_LAUNCHERS = {
   podman: /^(run|pull)$/,
   dnx: /^/
 };
+var CONTAINER_GLOBAL_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "-H",
+  "--host",
+  "--context",
+  "--config",
+  "-l",
+  "--log-level",
+  "--tlscacert",
+  "--tlscert",
+  "--tlskey",
+  "--connection",
+  "-c",
+  "--url",
+  "--identity",
+  "--root",
+  "--runroot",
+  "--tmpdir",
+  "--storage-driver",
+  "--storage-opt",
+  "--runtime"
+]);
+var CONTAINER_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "-e",
+  "--env",
+  "-v",
+  "--volume",
+  "-p",
+  "--publish",
+  "--name",
+  "--network",
+  "--net",
+  "-w",
+  "--workdir",
+  "--platform",
+  "-u",
+  "--user",
+  "--mount",
+  "--env-file",
+  "--entrypoint",
+  "-l",
+  "--label",
+  "--label-file",
+  "-h",
+  "--hostname",
+  "--add-host",
+  "--cap-add",
+  "--cap-drop",
+  "--device",
+  "--dns",
+  "--dns-option",
+  "--dns-search",
+  "--expose",
+  "--group-add",
+  "--ipc",
+  "--link",
+  "--log-driver",
+  "--log-opt",
+  "-m",
+  "--memory",
+  "--memory-reservation",
+  "--memory-swap",
+  "--cpus",
+  "--cpuset-cpus",
+  "--cpuset-mems",
+  "--pid",
+  "--pids-limit",
+  "--pull",
+  "--restart",
+  "--runtime",
+  "--security-opt",
+  "--shm-size",
+  "--stop-signal",
+  "--stop-timeout",
+  "--tmpfs",
+  "--ulimit",
+  "--userns",
+  "--uts",
+  "--volumes-from",
+  "--cidfile",
+  "-a",
+  "--attach",
+  "--detach-keys",
+  "--gpus",
+  "--health-cmd",
+  "--health-interval",
+  "--health-retries",
+  "--health-start-period",
+  "--health-timeout",
+  "--isolation",
+  "--mac-address",
+  "--oom-score-adj",
+  "--storage-opt",
+  "--sysctl",
+  "--cgroupns",
+  "--cgroup-parent",
+  "--domainname",
+  "--annotation",
+  "--authfile",
+  "--cert-dir",
+  "--creds",
+  "--arch",
+  "--os",
+  "--variant"
+]);
+var CONTAINER_SHORT_VALUE_FLAGS = /* @__PURE__ */ new Set(["e", "v", "p", "w", "u", "h", "l", "m", "a"]);
+var CONTAINER_SHORT_BOOL_FLAGS = /* @__PURE__ */ new Set(["i", "t", "d", "P", "q"]);
+var GHCR_IMAGE_RE = /^(?:docker:\/\/)?ghcr\.io\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})(?:\/[A-Za-z0-9._/-]+)?(?::[A-Za-z0-9._-]+)?(?:@[a-z0-9]+:[a-f0-9]+)?$/i;
+function normalizeExeName(token) {
+  return (token.split(/[\\/]/).pop() ?? token).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+}
+function tokenizeShellWords(argv) {
+  const words = [];
+  for (const arg of argv) {
+    const matches = arg.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
+    if (!matches) continue;
+    for (const m of matches) {
+      if (m.startsWith('"') && m.endsWith('"') || m.startsWith("'") && m.endsWith("'")) {
+        words.push(m.slice(1, -1));
+      } else {
+        words.push(m);
+      }
+    }
+  }
+  return words;
+}
+function shortClusterConsumesValue(token) {
+  if (!/^-[a-zA-Z]{2,}$/.test(token)) return false;
+  const chars = token.slice(1);
+  const last = chars[chars.length - 1];
+  if (!CONTAINER_SHORT_VALUE_FLAGS.has(last)) return false;
+  for (let i = 0; i < chars.length - 1; i++) {
+    if (!CONTAINER_SHORT_BOOL_FLAGS.has(chars[i])) return false;
+  }
+  return true;
+}
+function parseGhcrImage(image) {
+  const m = GHCR_IMAGE_RE.exec(image.trim());
+  if (!m) return null;
+  const ref = refFromMatch(m[1], m[2]);
+  if (!ref) return null;
+  return { kind: "github", ref, raw: `${ref.owner}/${ref.repo}` };
+}
+function extractGhcrFromTokens(tokens) {
+  let binIdx = -1;
+  for (let i = 0; i < Math.min(tokens.length, 4); i++) {
+    const name = normalizeExeName(tokens[i]);
+    if (name === "docker" || name === "podman") {
+      binIdx = i;
+      break;
+    }
+  }
+  if (binIdx === -1) return [];
+  let idx = binIdx + 1;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (!tok.startsWith("-")) break;
+    if (CONTAINER_GLOBAL_VALUE_FLAGS.has(tok)) {
+      idx += 2;
+    } else {
+      idx += 1;
+    }
+  }
+  const subcmd = tokens[idx]?.toLowerCase();
+  if (subcmd !== "run" && subcmd !== "pull") return [];
+  idx += 1;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok === "--") {
+      idx += 1;
+      break;
+    }
+    if (!tok.startsWith("-") || tok === "-") break;
+    if (tok.includes("=")) {
+      idx += 1;
+    } else if (CONTAINER_VALUE_FLAGS.has(tok) || shortClusterConsumesValue(tok)) {
+      idx += 2;
+    } else {
+      idx += 1;
+    }
+  }
+  const image = tokens[idx];
+  if (!image) return [];
+  const target = parseGhcrImage(image);
+  return target ? [target] : [];
+}
+function extractGhcrTargetsFromArgv(argv) {
+  const direct = extractGhcrFromTokens(argv);
+  if (direct.length > 0) return direct;
+  if (argv.some((a) => /\s/.test(a))) {
+    return extractGhcrFromTokens(tokenizeShellWords(argv));
+  }
+  return [];
+}
 function usesUnsupportedLauncher(argv) {
   const words = argv.flatMap((a) => a.split(/\s+/)).filter(Boolean);
   return words.slice(0, 4).some((w, i) => {
-    const name = (w.split(/[\\/]/).pop() ?? w).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+    const name = normalizeExeName(w);
     const fetches = Object.hasOwn(UNSUPPORTED_LAUNCHERS, name) ? UNSUPPORTED_LAUNCHERS[name] : void 0;
     return fetches !== void 0 && words.slice(i + 1).some((arg) => fetches.test(arg));
   });
@@ -504,9 +769,14 @@ function extractTargetsFromServerSpec(spec) {
   const unchecked = [];
   if (spec.command) {
     const argv = [spec.command, ...spec.args ?? []];
-    const detailed = extractTargetsFromArgvDetailed(argv, { skipCommon: false, limit: 10 });
-    found.push(...detailed.targets);
-    unchecked.push(...detailed.uncheckedTargets);
+    const ghcrTargets = extractGhcrTargetsFromArgv(argv);
+    if (ghcrTargets.length > 0) {
+      found.push(...ghcrTargets);
+    } else {
+      const detailed = extractTargetsFromArgvDetailed(argv, { skipCommon: false, limit: 10 });
+      found.push(...detailed.targets);
+      unchecked.push(...detailed.uncheckedTargets);
+    }
   }
   if (spec.url) {
     const ref = githubRefFromString(spec.url);
@@ -770,9 +1040,9 @@ function parseDiscoveredSource(source) {
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
-async function scanLocalConfigs(checker, opts = {}) {
+function prepareLocalScan(opts) {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
-  const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd) : discoverLocalSources(opts);
+  const sources = explicit ? resolveExplicitSources(opts.paths, opts.cwd, { includeSkills: opts.includeSkills, agents: opts.agents }) : discoverLocalSources(opts);
   const itemsBySource = /* @__PURE__ */ new Map();
   const uniqueTargets = /* @__PURE__ */ new Map();
   const rawUnchecked = [];
@@ -800,7 +1070,91 @@ async function scanLocalConfigs(checker, opts = {}) {
   }
   const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
   const truncated = uncheckedTargets.length > 0;
-  const targetEntries = [...uniqueTargets.entries()];
+  return {
+    scope: explicit ? "explicit" : opts.scope ?? "all",
+    itemsBySource,
+    uniqueTargets,
+    unreadable,
+    uncheckedTargets,
+    truncated
+  };
+}
+var ESTIMATED_API_CALLS_MIN_PER_TARGET = 6;
+var ESTIMATED_API_CALLS_MAX_PER_TARGET = 10;
+function inspectLocalConfigs(opts = {}) {
+  const prepared = prepareLocalScan(opts);
+  const sourceReports = [];
+  const allEntries = [];
+  const allSkipped = [];
+  let totalEntries = 0;
+  for (const { source, items } of prepared.itemsBySource.values()) {
+    const entries = [];
+    const skipped = [];
+    for (const item of items) {
+      totalEntries++;
+      if (item.targets.length === 0) {
+        const sk = {
+          source: source.path,
+          agent: source.agent,
+          kind: item.kind,
+          name: item.name,
+          reason: item.skipReason ?? "no-targets"
+        };
+        skipped.push(sk);
+        allSkipped.push(sk);
+        continue;
+      }
+      for (const t of item.targets) {
+        const entry = {
+          source: source.path,
+          agent: source.agent,
+          kind: item.kind,
+          name: item.name,
+          target: targetLabel(t)
+        };
+        entries.push(entry);
+        allEntries.push(entry);
+      }
+    }
+    sourceReports.push({
+      path: source.path,
+      agent: source.agent,
+      kind: source.kind,
+      entries,
+      skipped
+    });
+  }
+  const uniqueTargetLabels = [...prepared.uniqueTargets.values()].map((t) => targetLabel(t));
+  return {
+    mode: "inspect",
+    scope: prepared.scope,
+    inspectedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
+    summary: {
+      sources: sourceReports.length,
+      unreadable: prepared.unreadable.length,
+      entries: totalEntries,
+      targets: allEntries.length,
+      uniqueTargets: uniqueTargetLabels.length,
+      skipped: allSkipped.length,
+      truncated: prepared.truncated,
+      uncheckedTargets: prepared.uncheckedTargets.length,
+      estimatedApiCalls: {
+        min: uniqueTargetLabels.length * ESTIMATED_API_CALLS_MIN_PER_TARGET,
+        max: uniqueTargetLabels.length * ESTIMATED_API_CALLS_MAX_PER_TARGET
+      }
+    },
+    sources: sourceReports,
+    entries: allEntries,
+    uniqueTargets: uniqueTargetLabels,
+    skipped: allSkipped,
+    unreadable: prepared.unreadable,
+    truncated: prepared.truncated,
+    uncheckedTargets: prepared.uncheckedTargets
+  };
+}
+async function scanLocalConfigs(checker, opts = {}) {
+  const prepared = prepareLocalScan(opts);
+  const targetEntries = [...prepared.uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
   const checkedList = await mapLimited(targetEntries, concurrency, async ([key, target]) => {
     const result = await checker.check(target);
@@ -813,7 +1167,7 @@ async function scanLocalConfigs(checker, opts = {}) {
   const verdictCounts = {};
   let worstVerdict = null;
   let totalEntries = 0;
-  for (const { source, items } of itemsBySource.values()) {
+  for (const { source, items } of prepared.itemsBySource.values()) {
     const entries = [];
     const skipped = [];
     for (const item of items) {
@@ -862,26 +1216,26 @@ async function scanLocalConfigs(checker, opts = {}) {
     });
   }
   return {
-    scope: explicit ? "explicit" : opts.scope ?? "all",
+    scope: prepared.scope,
     scannedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
     summary: {
       sources: sourceReports.length,
-      unreadable: unreadable.length,
+      unreadable: prepared.unreadable.length,
       entries: totalEntries,
       targets: allResults.length,
-      uniqueTargets: uniqueTargets.size,
+      uniqueTargets: prepared.uniqueTargets.size,
       skipped: allSkipped.length,
-      truncated,
-      uncheckedTargets: uncheckedTargets.length,
+      truncated: prepared.truncated,
+      uncheckedTargets: prepared.uncheckedTargets.length,
       verdicts: verdictCounts,
       worstVerdict
     },
     sources: sourceReports,
     results: allResults,
     skipped: allSkipped,
-    unreadable,
-    truncated,
-    uncheckedTargets
+    unreadable: prepared.unreadable,
+    truncated: prepared.truncated,
+    uncheckedTargets: prepared.uncheckedTargets
   };
 }
 
@@ -895,6 +1249,11 @@ function parseFlags(args) {
     langError: null,
     noIoc: false,
     scope: null,
+    inspect: false,
+    noSkills: false,
+    agents: [],
+    agentError: false,
+    scanOnly: [],
     help: false,
     unknown: [],
     positional: []
@@ -941,8 +1300,33 @@ function parseFlags(args) {
       }
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
+      f.scanOnly.push("--scope");
     } else if (a.startsWith("--scope=")) {
       f.scope = a.slice(8);
+      f.scanOnly.push("--scope");
+    } else if (a === "--inspect" || a === "--dry-run") {
+      f.inspect = true;
+      f.scanOnly.push(a);
+    } else if (a === "--no-skills") {
+      f.noSkills = true;
+      f.scanOnly.push("--no-skills");
+    } else if (a === "--agent") {
+      f.scanOnly.push("--agent");
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !next.trim()) {
+        f.agentError = true;
+      } else {
+        i++;
+        f.agents.push(next.trim());
+      }
+    } else if (a.startsWith("--agent=")) {
+      f.scanOnly.push("--agent");
+      const raw = a.slice(8).trim();
+      if (!raw) {
+        f.agentError = true;
+      } else {
+        f.agents.push(raw);
+      }
     } else if (a.startsWith("-")) {
       f.unknown.push(a);
     } else {
@@ -961,7 +1345,7 @@ async function cmdCheck(flags) {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = [...flags.unknown, ...flags.scanOnly];
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
@@ -984,38 +1368,72 @@ async function cmdCheck(flags) {
   return EXIT_CODES[worst.verdict];
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
-async function cmdScan(flags) {
+async function cmdScan(flags, command = "scan") {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
     return 0;
   }
   if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
+    console.error(cliUnknownOptionsError(command, flags.unknown, lang));
     return 1;
+  }
+  if (flags.agentError) {
+    console.error(cliInvalidScanAgentError(null, KNOWN_SCAN_AGENTS, lang, command));
+    return 1;
+  }
+  for (const agent of flags.agents) {
+    if (resolveScanAgentName(agent) === null) {
+      console.error(cliInvalidScanAgentError(agent, KNOWN_SCAN_AGENTS, lang, command));
+      return 1;
+    }
   }
   let scope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope)) {
-      console.error(cliInvalidScopeError(flags.scope, lang));
+      console.error(cliInvalidScopeError(flags.scope, lang, command));
       return 1;
     }
     scope = flags.scope;
   }
+  const commonOpts = {
+    paths: flags.positional.length > 0 ? flags.positional : void 0,
+    scope,
+    includeSkills: !flags.noSkills,
+    agents: flags.agents.length > 0 ? flags.agents : void 0
+  };
+  if (flags.inspect) {
+    let report2;
+    try {
+      report2 = inspectLocalConfigs(commonOpts);
+    } catch (err) {
+      if (err instanceof ScanPathError) {
+        console.error(`lurecheck ${command}: ${err.message}`);
+        return 1;
+      }
+      throw err;
+    }
+    if (flags.json || !process.stdout.isTTY) {
+      process.stdout.write(`${JSON.stringify(report2, null, 2)}
+`);
+    } else {
+      const color = !process.env.NO_COLOR;
+      process.stdout.write(`${formatInspectReport(report2, lang, color)}
+`);
+    }
+    return report2.unreadable.length > 0 || report2.truncated ? EXIT_CODES.incomplete : 0;
+  }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
   let report;
   try {
-    report = await scanLocalConfigs(checker, {
-      paths: flags.positional.length > 0 ? flags.positional : void 0,
-      scope
-    });
+    report = await scanLocalConfigs(checker, commonOpts);
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck ${command}: ${err.message}`);
       return 1;
     }
     throw err;
@@ -1073,15 +1491,17 @@ async function main(argv) {
     case "check":
       return cmdCheck(parseFlags(rest));
     case "scan":
-      return cmdScan(parseFlags(rest));
+      return cmdScan(parseFlags(rest), "scan");
+    case "inspect":
+      return cmdScan({ ...parseFlags(rest), inspect: true }, "inspect");
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-4LPPG3MH.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-VFZHDQSC.mjs");
       await runMcpServer();
       return -1;
     }
@@ -1106,6 +1526,9 @@ async function main(argv) {
 
 export {
   ScanPathError,
+  KNOWN_SCAN_AGENTS,
+  resolveScanAgentName,
+  inspectLocalConfigs,
   scanLocalConfigs,
   VERSION,
   main

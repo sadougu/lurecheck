@@ -2,6 +2,7 @@ import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
+  cliInvalidScanAgentError,
   cliInvalidScopeError,
   cliLangError,
   cliMissingTargetError,
@@ -9,11 +10,17 @@ import {
   parseLang,
 } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
-import { detectLang, formatResult, formatScanReport } from "./report.js";
-import { ScanPathError, scanLocalConfigs } from "./scan.js";
+import { detectLang, formatInspectReport, formatResult, formatScanReport } from "./report.js";
+import {
+  inspectLocalConfigs,
+  KNOWN_SCAN_AGENTS,
+  resolveScanAgentName,
+  ScanPathError,
+  scanLocalConfigs,
+} from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
-import type { Lang, ScanReport, ScanScope } from "./types.js";
+import type { InspectReport, Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
 
 const VERSION = "0.1.8";
@@ -26,6 +33,11 @@ interface Flags {
   langError: LangError | null;
   noIoc: boolean;
   scope: string | null;
+  inspect: boolean;
+  noSkills: boolean;
+  agents: string[];
+  agentError: boolean;
+  scanOnly: string[];
   help: boolean;
   unknown: string[];
   positional: string[];
@@ -41,6 +53,11 @@ function parseFlags(args: string[]): Flags {
     langError: null,
     noIoc: false,
     scope: null,
+    inspect: false,
+    noSkills: false,
+    agents: [],
+    agentError: false,
+    scanOnly: [],
     help: false,
     unknown: [],
     positional: [],
@@ -87,8 +104,33 @@ function parseFlags(args: string[]): Flags {
       }
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
+      f.scanOnly.push("--scope");
     } else if (a.startsWith("--scope=")) {
       f.scope = a.slice(8);
+      f.scanOnly.push("--scope");
+    } else if (a === "--inspect" || a === "--dry-run") {
+      f.inspect = true;
+      f.scanOnly.push(a);
+    } else if (a === "--no-skills") {
+      f.noSkills = true;
+      f.scanOnly.push("--no-skills");
+    } else if (a === "--agent") {
+      f.scanOnly.push("--agent");
+      const next = args[i + 1];
+      if (!next || next.startsWith("-") || !next.trim()) {
+        f.agentError = true;
+      } else {
+        i++;
+        f.agents.push(next.trim());
+      }
+    } else if (a.startsWith("--agent=")) {
+      f.scanOnly.push("--agent");
+      const raw = a.slice(8).trim();
+      if (!raw) {
+        f.agentError = true;
+      } else {
+        f.agents.push(raw);
+      }
     } else if (a.startsWith("-")) {
       f.unknown.push(a);
     } else {
@@ -108,7 +150,7 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = [...flags.unknown, ...flags.scanOnly];
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
@@ -132,39 +174,73 @@ async function cmdCheck(flags: Flags): Promise<number> {
 
 const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
 
-async function cmdScan(flags: Flags): Promise<number> {
+async function cmdScan(flags: Flags, command: "scan" | "inspect" = "scan"): Promise<number> {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
     return 0;
   }
   if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
   if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
+    console.error(cliUnknownOptionsError(command, flags.unknown, lang));
     return 1;
+  }
+  if (flags.agentError) {
+    console.error(cliInvalidScanAgentError(null, KNOWN_SCAN_AGENTS, lang, command));
+    return 1;
+  }
+  for (const agent of flags.agents) {
+    if (resolveScanAgentName(agent) === null) {
+      console.error(cliInvalidScanAgentError(agent, KNOWN_SCAN_AGENTS, lang, command));
+      return 1;
+    }
   }
   let scope: ScanScope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
-      console.error(cliInvalidScopeError(flags.scope, lang));
+      console.error(cliInvalidScopeError(flags.scope, lang, command));
       return 1;
     }
     scope = flags.scope as ScanScope;
   }
 
+  const commonOpts = {
+    paths: flags.positional.length > 0 ? flags.positional : undefined,
+    scope,
+    includeSkills: !flags.noSkills,
+    agents: flags.agents.length > 0 ? flags.agents : undefined,
+  };
+
+  if (flags.inspect) {
+    let report: InspectReport;
+    try {
+      report = inspectLocalConfigs(commonOpts);
+    } catch (err) {
+      if (err instanceof ScanPathError) {
+        console.error(`lurecheck ${command}: ${err.message}`);
+        return 1;
+      }
+      throw err;
+    }
+    if (flags.json || !process.stdout.isTTY) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      const color = !process.env.NO_COLOR;
+      process.stdout.write(`${formatInspectReport(report, lang, color)}\n`);
+    }
+    return report.unreadable.length > 0 || report.truncated ? EXIT_CODES.incomplete : 0;
+  }
+
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...(flags.noIoc ? { ioc: null } : {}) });
   let report: ScanReport;
   try {
-    report = await scanLocalConfigs(checker, {
-      paths: flags.positional.length > 0 ? flags.positional : undefined,
-      scope,
-    });
+    report = await scanLocalConfigs(checker, commonOpts);
   } catch (err) {
     if (err instanceof ScanPathError) {
-      console.error(`lurecheck scan: ${err.message}`);
+      console.error(`lurecheck ${command}: ${err.message}`);
       return 1;
     }
     throw err;
@@ -224,7 +300,9 @@ export async function main(argv: string[]): Promise<number> {
     case "check":
       return cmdCheck(parseFlags(rest));
     case "scan":
-      return cmdScan(parseFlags(rest));
+      return cmdScan(parseFlags(rest), "scan");
+    case "inspect":
+      return cmdScan({ ...parseFlags(rest), inspect: true }, "inspect");
     case "parse":
       return cmdParse(rest);
     case "hook": {

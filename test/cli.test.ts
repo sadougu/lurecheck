@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
-import type { CheckResult, ScanReport, Verdict } from "../src/types.js";
+import type { CheckResult, InspectReport, ScanReport, Verdict } from "../src/types.js";
 
 const FIX = join(import.meta.dirname, "fixtures");
 
@@ -288,6 +288,122 @@ describe("cli", () => {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
       rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports `lurecheck inspect`, `scan --inspect`, and `scan --dry-run` with zero network calls and filters", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-inspect-"));
+    try {
+      writeFileSync(
+        join(dir, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            ghDocker: { command: "docker", args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server:latest"] },
+          },
+        }),
+      );
+      const cursorDir = join(dir, ".cursor");
+      const skillsDir = join(dir, "skills", "demo-skill");
+      const { mkdirSync } = await import("node:fs");
+      mkdirSync(cursorDir, { recursive: true });
+      mkdirSync(skillsDir, { recursive: true });
+      writeFileSync(
+        join(cursorDir, "mcp.json"),
+        JSON.stringify({ mcpServers: { cursorSrv: { command: "npx", args: ["-y", "cursor-mcp"] } } }),
+      );
+      writeFileSync(join(skillsDir, "SKILL.md"), "---\nname: demo-skill\nrepository: acme/demo-skill\n---\n");
+
+      const checkSpy = vi.spyOn(Checker.prototype, "check");
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+
+      expect(await main(["inspect", dir, "--json"])).toBe(0);
+      const inspectReport = JSON.parse(out) as InspectReport;
+      expect(inspectReport.mode).toBe("inspect");
+      expect(inspectReport.summary.uniqueTargets).toBe(3);
+      expect(inspectReport.summary.estimatedApiCalls).toEqual({ min: 18, max: 30 });
+
+      // --no-skills excludes skills
+      out = "";
+      expect(await main(["scan", dir, "--dry-run", "--no-skills", "--json"])).toBe(0);
+      const noSkillsReport = JSON.parse(out) as InspectReport;
+      expect(noSkillsReport.summary.uniqueTargets).toBe(2);
+      expect(noSkillsReport.uniqueTargets).toEqual(["github/github-mcp-server", "npm:cursor-mcp"]);
+
+      // Repeatable --agent filters to selected agents
+      out = "";
+      expect(await main(["scan", dir, "--inspect", "--agent", "cursor", "--json"])).toBe(0);
+      const cursorOnly = JSON.parse(out) as InspectReport;
+      expect(cursorOnly.summary.uniqueTargets).toBe(1);
+      expect(cursorOnly.uniqueTargets).toEqual(["npm:cursor-mcp"]);
+
+      out = "";
+      expect(await main(["inspect", dir, "--agent=claude-code", "--agent", "cursor", "--no-skills", "--json"])).toBe(0);
+      const bothAgents = JSON.parse(out) as InspectReport;
+      expect(bothAgents.summary.uniqueTargets).toBe(2);
+
+      expect(checkSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects scan-only flags on check and validates --agent on scan/inspect", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checkSpy = vi.spyOn(Checker.prototype, "check");
+
+    for (const flagArgs of [
+      ["check", "--inspect", "owner/repo"],
+      ["check", "--dry-run", "owner/repo"],
+      ["check", "--no-skills", "owner/repo"],
+      ["check", "--agent", "cursor", "owner/repo"],
+      ["check", "--agent=cursor", "owner/repo"],
+    ]) {
+      expect(await main(flagArgs)).toBe(1);
+    }
+
+    expect(await main(["scan", "--agent"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--agent requires a value"));
+
+    expect(await main(["inspect", "--agent", "nonexistent-agent"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(
+      expect.stringContaining('lurecheck inspect: invalid --agent "nonexistent-agent"'),
+    );
+
+    expect(await main(["scan", "--lang", "zh", "--agent=bad"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('不支持的 --agent "bad"'));
+
+    expect(checkSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns exit code 4 in inspect mode when targets are truncated", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-inspect-trunc-"));
+    try {
+      const elevenLines = Array.from(
+        { length: 11 },
+        (_, i) => `npx -y insp-trunc-${String(i + 1).padStart(2, "0")}`,
+      ).join("\n");
+      const skillPath = join(dir, "SKILL.md");
+      writeFileSync(skillPath, `---\nname: trunc-skill\n---\n\n\`\`\`bash\n${elevenLines}\n\`\`\`\n`);
+
+      let out = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      const code = await main(["inspect", skillPath, "--json"]);
+      expect(code).toBe(4);
+      const report = JSON.parse(out) as InspectReport;
+      expect(report.truncated).toBe(true);
+      expect(report.uncheckedTargets).toEqual(["npm:insp-trunc-11"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

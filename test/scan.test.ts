@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { main } from "../src/cli.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
-import { formatScanReport } from "../src/report.js";
+import { formatInspectReport, formatScanReport } from "../src/report.js";
 import {
   discoverLocalSources,
+  extractGhcrTargetsFromArgv,
   extractTargetsFromGitConfig,
+  inspectLocalConfigs,
   parseSkillMarkdown,
+  resolveExplicitSources,
   ScanPathError,
   scanLocalConfigs,
 } from "../src/scan.js";
@@ -730,5 +733,226 @@ args = [
     expect(report.uncheckedTargets).toEqual(["npm:cli-trunc-11"]);
     expect(report.summary.truncated).toBe(true);
     expect(report.summary.uncheckedTargets).toBe(1);
+  });
+
+  it("filters discovered and explicit sources by includeSkills and agents (case-insensitive names and slugs)", () => {
+    const home = makeTempDir("lurecheck-filter-home-");
+    const cwd = makeTempDir("lurecheck-filter-proj-");
+
+    writeNested(home, ".claude.json", JSON.stringify({ mcpServers: { a: { command: "npx", args: ["-y", "pkg-a"] } } }));
+    writeNested(home, ".claude/skills/s1/SKILL.md", "---\nname: s1\nrepository: acme/s1\n---\n");
+    writeNested(
+      home,
+      ".cursor/mcp.json",
+      JSON.stringify({ mcpServers: { b: { command: "npx", args: ["-y", "pkg-b"] } } }),
+    );
+    writeNested(home, ".cursor/skills/s2/SKILL.md", "---\nname: s2\nrepository: acme/s2\n---\n");
+    writeNested(cwd, ".vscode/mcp.json", JSON.stringify({ servers: { c: { command: "npx", args: ["-y", "pkg-c"] } } }));
+    writeNested(cwd, ".mcp.json", JSON.stringify({ mcpServers: { d: { command: "npx", args: ["-y", "pkg-d"] } } }));
+    writeNested(cwd, "skills/proj-skill/SKILL.md", "---\nname: proj-skill\nrepository: acme/proj-skill\n---\n");
+
+    const noSkills = discoverLocalSources({
+      scope: "all",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+      includeSkills: false,
+    });
+    expect(noSkills.every((s) => s.kind === "mcp-config")).toBe(true);
+    expect(noSkills).toHaveLength(4);
+
+    const claudeBySlug = discoverLocalSources({
+      scope: "all",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+      agents: ["claude-code"],
+    });
+    expect(claudeBySlug.every((s) => s.agent === "Claude Code")).toBe(true);
+    expect(claudeBySlug).toHaveLength(3); // .claude.json, .claude/skills/s1, .mcp.json
+
+    const multiAgents = discoverLocalSources({
+      scope: "all",
+      cwd,
+      homeDir: home,
+      platform: "linux",
+      env: {},
+      includeSkills: false,
+      agents: ["Cursor", "vscode"],
+    });
+    expect(new Set(multiAgents.map((s) => s.agent))).toEqual(new Set(["Cursor", "VS Code"]));
+    expect(multiAgents).toHaveLength(2);
+
+    // Explicit directory filtering respects includeSkills and agents
+    const explicitNoSkills = resolveExplicitSources([cwd], cwd, { includeSkills: false });
+    expect(explicitNoSkills.every((s) => s.kind === "mcp-config")).toBe(true);
+    expect(explicitNoSkills).toHaveLength(2);
+
+    const explicitVsCode = resolveExplicitSources([cwd], cwd, { agents: ["VS Code"] });
+    expect(explicitVsCode).toHaveLength(1);
+    expect(explicitVsCode[0]!.agent).toBe("VS Code");
+  });
+
+  it("extracts ghcr.io/<owner>/<repo> from docker and podman commands while keeping non-ghcr containers unsupported", async () => {
+    // Unit-level tests for extractGhcrTargetsFromArgv
+    expect(
+      extractGhcrTargetsFromArgv([
+        "docker",
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "ghcr.io/github/github-mcp-server:latest",
+      ]),
+    ).toEqual([
+      { kind: "github", ref: { owner: "github", repo: "github-mcp-server" }, raw: "github/github-mcp-server" },
+    ]);
+
+    expect(
+      extractGhcrTargetsFromArgv([
+        "podman",
+        "run",
+        "-it",
+        "--rm",
+        "-v",
+        "/tmp:/data",
+        "--env-file",
+        ".env",
+        "--name",
+        "mcp-box",
+        "--network",
+        "host",
+        "-w",
+        "/app",
+        "--platform",
+        "linux/amd64",
+        "-u",
+        "1000:1000",
+        "--mount",
+        "type=bind,src=/a,dst=/b",
+        "ghcr.io/acme/mcp-server/subimg:v1.2.3@sha256:0123456789abcdef",
+        "--extra-arg",
+      ]),
+    ).toEqual([{ kind: "github", ref: { owner: "acme", repo: "mcp-server" }, raw: "acme/mcp-server" }]);
+
+    expect(extractGhcrTargetsFromArgv(["docker", "pull", "ghcr.io/acme/pull-only@sha256:abcdef0123456789"])).toEqual([
+      { kind: "github", ref: { owner: "acme", repo: "pull-only" }, raw: "acme/pull-only" },
+    ]);
+
+    expect(
+      extractGhcrTargetsFromArgv(["bash", "-lc", "docker run -i --rm -e 'SECRET=a b' ghcr.io/acme/wrapped-mcp"]),
+    ).toEqual([{ kind: "github", ref: { owner: "acme", repo: "wrapped-mcp" }, raw: "acme/wrapped-mcp" }]);
+
+    // Non-ghcr image with ghcr.io in container arguments must NOT be misread as image
+    expect(
+      extractGhcrTargetsFromArgv(["docker", "run", "-i", "--rm", "alpine:3.19", "echo", "ghcr.io/fake/target"]),
+    ).toEqual([]);
+
+    // End-to-end through scanLocalConfigs
+    const dir = makeTempDir("lurecheck-ghcr-");
+    const cfg = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          githubOfficial: {
+            command: "docker",
+            args: [
+              "run",
+              "-i",
+              "--rm",
+              "-e",
+              "GITHUB_TOKEN=SECRET_DO_NOT_LEAK",
+              "ghcr.io/github/github-mcp-server:v0.2.0",
+            ],
+            env: { GITHUB_TOKEN: "ENV_SECRET_DO_NOT_LEAK" },
+          },
+          podmanGhcr: {
+            command: "podman",
+            args: ["run", "-i", "--rm", "ghcr.io/acme/podman-mcp@sha256:deadbeef01234567"],
+          },
+          dockerHubImg: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "mcp/sqlite:latest"],
+          },
+          dnxTool: {
+            command: "dnx",
+            args: ["Some.Mcp.Tool"],
+          },
+        },
+      }),
+    );
+
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [cfg] });
+    expect(calls).toEqual(["github/github-mcp-server", "acme/podman-mcp"]);
+    expect(report.results.map((r) => ({ name: r.name, target: r.target }))).toEqual([
+      { name: "githubOfficial", target: "github/github-mcp-server" },
+      { name: "podmanGhcr", target: "acme/podman-mcp" },
+    ]);
+    const reasons = Object.fromEntries(report.skipped.map((s) => [s.name, s.reason]));
+    expect(reasons).toEqual({
+      dockerHubImg: "unsupported-source",
+      dnxTool: "unsupported-source",
+    });
+    const dumped = JSON.stringify(report) + formatScanReport(report, "en", false);
+    expect(dumped).not.toContain("SECRET_DO_NOT_LEAK");
+    expect(dumped).not.toContain("ENV_SECRET_DO_NOT_LEAK");
+  });
+
+  it("inspectLocalConfigs previews targets offline with zero network calls and preserves secret isolation", () => {
+    const dir = makeTempDir("lurecheck-inspect-");
+    const cfg = writeNested(
+      dir,
+      ".mcp.json",
+      JSON.stringify({
+        mcpServers: {
+          ghMcp: {
+            command: "docker",
+            args: ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server:latest"],
+            env: { TOKEN: "INSPECT_SECRET_VALUE" },
+            headers: { Authorization: "Bearer INSPECT_HEADER_SECRET" },
+          },
+          dupGh: {
+            url: "https://user:INSPECT_URL_SECRET@github.com/github/github-mcp-server?token=INSPECT_QUERY_SECRET",
+          },
+          npmMcp: {
+            command: "npx",
+            args: ["-y", "demo-mcp"],
+          },
+          localSrv: {
+            command: "node",
+            args: ["./local.js"],
+          },
+        },
+      }),
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const report = inspectLocalConfigs({ paths: [cfg] });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    expect(report.mode).toBe("inspect");
+    expect(report.scope).toBe("explicit");
+    expect(report.summary.sources).toBe(1);
+    expect(report.summary.targets).toBe(3);
+    expect(report.summary.uniqueTargets).toBe(2);
+    expect(report.summary.skipped).toBe(1);
+    expect(report.summary.estimatedApiCalls).toEqual({ min: 12, max: 20 });
+    expect(report.uniqueTargets).toEqual(["github/github-mcp-server", "npm:demo-mcp"]);
+
+    const serialized =
+      JSON.stringify(report) + formatInspectReport(report, "en", false) + formatInspectReport(report, "zh", false);
+    for (const secret of [
+      "INSPECT_SECRET_VALUE",
+      "INSPECT_HEADER_SECRET",
+      "INSPECT_URL_SECRET",
+      "INSPECT_QUERY_SECRET",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });

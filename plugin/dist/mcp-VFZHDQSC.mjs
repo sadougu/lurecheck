@@ -1,14 +1,18 @@
 import {
+  KNOWN_SCAN_AGENTS,
   ScanPathError,
   VERSION,
+  inspectLocalConfigs,
+  resolveScanAgentName,
   scanLocalConfigs
-} from "./chunk-47SHTHWF.mjs";
+} from "./chunk-GJGIPCDD.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
+  formatInspectReport,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-KQDFWAS4.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -16,11 +20,12 @@ import {
   __export,
   __toESM,
   checkerOptionsFromEnv,
+  cliInvalidScanAgentError,
   extractTargetsDetailed,
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-PTBWC7CF.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36754,6 +36759,7 @@ var rankCandidatesOutputShape = {
 var scanReportOutputShape = {
   scope: external_exports.string(),
   scannedAt: external_exports.string(),
+  dryRun: external_exports.boolean().optional(),
   summary: external_exports.looseObject({
     sources: external_exports.number(),
     targets: external_exports.number(),
@@ -36765,6 +36771,8 @@ var scanReportOutputShape = {
   results: external_exports.array(
     external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), ...checkResultShape })
   ),
+  discoveredTargets: external_exports.array(external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), target: external_exports.string() })).optional(),
+  uniqueTargets: external_exports.array(external_exports.string()).optional(),
   skipped: external_exports.array(
     external_exports.object({ source: external_exports.string(), agent: external_exports.string(), kind: external_exports.string(), name: external_exports.string(), reason: external_exports.string() })
   ),
@@ -36838,6 +36846,27 @@ function serializeScanReport(report, lang) {
       name: entry.name,
       ...serializeResult(entry.result, lang)
     })),
+    skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    truncated: report.truncated,
+    uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t))
+  };
+}
+function serializeInspectReport(report) {
+  return {
+    scope: report.scope,
+    scannedAt: report.inspectedAt,
+    dryRun: true,
+    summary: { ...report.summary, worstVerdict: null },
+    results: [],
+    discoveredTargets: report.entries.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1e3),
+      agent: entry.agent,
+      kind: entry.kind,
+      name: entry.name,
+      target: sanitizeInlineText(entry.target)
+    })),
+    uniqueTargets: report.uniqueTargets.map((t) => sanitizeInlineText(t)),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
     unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
     truncated: report.truncated,
@@ -36978,18 +37007,46 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       inputSchema: {
         paths: external_exports.array(external_exports.string()).optional().describe("Optional config files or skill directories to scan; omit to auto-discover local agent configs"),
         scope: external_exports.enum(["user", "project", "all"]).optional().describe("Discovery scope when paths is omitted (default: all)"),
+        noSkills: external_exports.boolean().optional().describe("Skip skill directories and SKILL.md files (default: false)"),
+        agents: external_exports.array(external_exports.string()).optional().describe("Optional agent names or slugs to include (e.g. claude-code, cursor, codex, vs-code, gemini-cli)"),
+        dryRun: external_exports.boolean().optional().describe("Preview discovered sources and targets offline with zero network calls (default: false)"),
         lang: langSchema.optional().describe("Response language ('en' or 'zh'). Defaults to LURECHECK_LANG/system locale.")
       },
       outputSchema: scanReportOutputShape,
       annotations: READ_ONLY_ANNOTATIONS
     },
-    async ({ paths, scope, lang }) => {
+    async ({ paths, scope, noSkills, agents, dryRun, lang }) => {
       const activeLang = resolveLang(lang);
+      if (agents && agents.length > 0) {
+        for (const agent of agents) {
+          if (resolveScanAgentName(agent) === null) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: sanitizeInlineText(cliInvalidScanAgentError(agent, KNOWN_SCAN_AGENTS, activeLang), 1e3)
+                }
+              ]
+            };
+          }
+        }
+      }
+      const opts = {
+        paths: paths && paths.length > 0 ? paths : void 0,
+        scope: scope ?? "all",
+        includeSkills: !noSkills,
+        agents: agents && agents.length > 0 ? agents : void 0
+      };
       try {
-        const report = await scanLocalConfigs(checker, {
-          paths: paths && paths.length > 0 ? paths : void 0,
-          scope: scope ?? "all"
-        });
+        if (dryRun) {
+          const report2 = inspectLocalConfigs(opts);
+          return {
+            content: [{ type: "text", text: formatInspectReport(report2, activeLang, false) }],
+            structuredContent: serializeInspectReport(report2)
+          };
+        }
+        const report = await scanLocalConfigs(checker, opts);
         return {
           content: [{ type: "text", text: formatScanReport(report, activeLang, false) }],
           structuredContent: serializeScanReport(report, activeLang)

@@ -4,7 +4,7 @@ import {
   localizeCheckError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-PTBWC7CF.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -330,11 +330,83 @@ function formatScanReport(report, lang, color = false) {
   }
   return lines.join("\n");
 }
+function formatInspectReport(report, lang, color = false) {
+  const paint = painter(color);
+  const lines = [];
+  const scopeText = report.scope === "explicit" ? lang === "zh" ? "\u6307\u5B9A\u8DEF\u5F84" : "explicit paths" : report.scope;
+  lines.push(`${paint("bold", "lurecheck inspect")} \xB7 ${scopeText}`);
+  for (const u of report.unreadable) {
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh" ? `\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u5176\u4E2D\u5185\u5BB9\u672A\u68C0\u67E5\uFF1A${sanitizeInlineText(u.source, Infinity)} [${u.agent}]\uFF08${u.error}\uFF09` : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`
+      )
+    );
+  }
+  if (report.sources.length === 0) {
+    if (report.unreadable.length > 0) return lines.join("\n");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "\u672A\u53D1\u73B0\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\u3002" : "No local MCP config files or skill directories found."
+      )
+    );
+    return lines.join("\n");
+  }
+  const s = report.summary;
+  const est = s.uniqueTargets === 0 ? lang === "zh" ? "\u9884\u8BA1 0 \u6B21 GitHub API \u8C03\u7528" : "est. 0 GitHub API calls" : lang === "zh" ? `\u9884\u8BA1 ${s.estimatedApiCalls.min}\u2013${s.estimatedApiCalls.max} \u6B21 GitHub API \u8C03\u7528\uFF08\u672C\u6B21\u672A\u53D1\u8D77\u8BF7\u6C42\uFF09` : `est. ${s.estimatedApiCalls.min}\u2013${s.estimatedApiCalls.max} GitHub API calls (0 made)`;
+  const summaryLine = lang === "zh" ? `\u53D1\u73B0 ${s.sources} \u4E2A\u914D\u7F6E/\u6280\u80FD\u6E90 \xB7 ${s.targets} \u4E2A\u76EE\u6807\uFF08\u53BB\u91CD\u540E ${s.uniqueTargets} \u4E2A\uFF09\xB7 \u8DF3\u8FC7 ${s.skipped} \u9879 \xB7 ${est}` : `Found ${s.sources} source(s) \xB7 ${s.targets} target(s) (${s.uniqueTargets} unique) \xB7 ${s.skipped} skipped \xB7 ${est}`;
+  lines.push(paint("dim", summaryLine));
+  if (s.targets === 0 && s.skipped === 0) {
+    lines.push("");
+    lines.push(
+      paint(
+        "dim",
+        lang === "zh" ? "\u5DF2\u626B\u63CF\u7684\u914D\u7F6E\u6587\u4EF6\u4E2D\u672A\u53D1\u73B0\u53EF\u68C0\u67E5\u7684 GitHub \u4ED3\u5E93\u6216 npm \u5305\u3002" : "No GitHub repositories or npm packages were found in the inspected configs."
+      )
+    );
+    return lines.join("\n");
+  }
+  for (const src of report.sources) {
+    if (src.entries.length === 0 && src.skipped.length === 0) continue;
+    lines.push("");
+    lines.push(`${paint("bold", sanitizeInlineText(src.path, Infinity))} ${paint("dim", `[${src.agent}]`)}`);
+    for (const entry of src.entries) {
+      const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      lines.push(
+        `  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${sanitizeInlineText(entry.target)})`)}`
+      );
+    }
+    for (const sk of src.skipped) {
+      const kindTag = sk.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
+      lines.push(paint("dim", `  \xB7 ${sanitizeInlineText(sk.name)} (${kindTag}) \u2014 ${skipReasonLabel(sk.reason, lang)}`));
+    }
+  }
+  if (report.truncated && report.uncheckedTargets.length > 0) {
+    const unchecked = report.uncheckedTargets.map((t) => sanitizeInlineText(t));
+    lines.push("");
+    lines.push(
+      paint(
+        "yellow",
+        lang === "zh" ? `\u8B66\u544A\uFF1A\u90E8\u5206\u914D\u7F6E\u6216\u6280\u80FD\u7684\u76EE\u6807\u6570\u8D85\u8FC7\u5355\u6B21\u63D0\u53D6\u4E0A\u9650\uFF0C\u4EE5\u4E0B ${unchecked.length} \u4E2A\u76EE\u6807\u672A\u5305\u542B\u5728\u5185\uFF1A${unchecked.join("\u3001")}\u3002\u8BF7\u4F7F\u7528 \`lurecheck check\` \u5355\u72EC\u68C0\u67E5\u3002` : `WARNING: Some configs or skills exceeded the per-entry target extraction limit; ${unchecked.length} target(s) were NOT included: ${unchecked.join(", ")}. Check them individually with \`lurecheck check\`.`
+      )
+    );
+  }
+  lines.push("");
+  lines.push(
+    paint(
+      "dim",
+      lang === "zh" ? "\u4EC5\u9884\u89C8\u6A21\u5F0F \u2014\u2014 \u672A\u53D1\u8D77\u4EFB\u4F55\u7F51\u7EDC\u8BF7\u6C42\u3002\u8FD0\u884C `lurecheck scan` \u4EE5\u68C0\u67E5\u8FD9\u4E9B\u76EE\u6807\u3002" : "Inspect mode only \u2014 no network requests were made. Run `lurecheck scan` to check these targets."
+    )
+  );
+  return lines.join("\n");
+}
 
 export {
   detectLang,
   VERDICT_LABEL,
   resultSubject,
   formatResult,
-  formatScanReport
+  formatScanReport,
+  formatInspectReport
 };
