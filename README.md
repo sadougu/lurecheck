@@ -16,7 +16,7 @@ Checks where code comes from *before* you or your coding agent clone, run or ins
 
 </div>
 
-- **Stops your agent, not just you.** A hook for Claude Code, Cursor and Codex checks install commands before they run.
+- **Stops your agent, not just you.** A hook for Claude Code, Cursor, Codex and Copilot CLI checks install commands before they run.
 - **Audits what is already there.** `lurecheck scan` checks the MCP servers and skills configured on your machine.
 - **Explains every verdict.** You see which signals fired, the evidence and the points each one added.
 - **Free and private.** No account, no telemetry, nothing to install besides Node.js 20+.
@@ -115,19 +115,39 @@ Add this to `~/.codex/hooks.json`, or to `.codex/hooks.json` in a trusted projec
 
 Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you have not reviewed.
 
+### Copilot CLI *(experimental)*
+
+Save this as `~/.copilot/hooks/lurecheck.json`, or as `.github/hooks/lurecheck.json` in a project:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### What the hook does
 
-| Verdict | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | Denies, always | Denies, always | Denies, always |
-| `high` | Denies | Denies | Denies |
-| `review` | Asks you | Asks you | Lets it through¹ |
-| `incomplete` | Lets it through, with a warning | Lets it through, with a warning | Lets it through, warning on stderr |
-| `no-lure-signals`, `not-found` | Silent | Silent | Silent |
+| Verdict | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | Denies, always | Denies, always | Denies, always | Denies, always |
+| `high` | Denies | Denies | Denies | Denies |
+| `review` | Asks you | Asks you | Lets it through¹ | Asks you |
+| `incomplete` | Lets it through, with a warning | Lets it through, with a warning | Lets it through, warning on stderr | Lets it through, with a warning |
+| `no-lure-signals`, `not-found` | Silent | Silent | Silent | Silent |
 
 ¹ Codex hooks can deny but not ask, so Codex's own approval settings decide.
 
-To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
+To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code, Cursor and Copilot CLI). Neither setting unblocks a `known-malicious` target.
 
 If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work. What it found before the time ran out still counts.
 
@@ -257,7 +277,7 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    preview hook targets (default --hook; --all for all)
-lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
+lurecheck hook [--agent claude|codex|cursor|copilot]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
 lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 ```

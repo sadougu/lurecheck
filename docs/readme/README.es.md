@@ -115,19 +115,39 @@ Añade esto a `~/.codex/hooks.json`, o a `.codex/hooks.json` dentro de un proyec
 
 Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Codex omite los hooks que no hayas revisado.
 
+### Copilot CLI *(experimental)*
+
+Guarda esto como `~/.copilot/hooks/lurecheck.json`, o como `.github/hooks/lurecheck.json` dentro de un proyecto:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### Qué hace el hook
 
-| Veredicto | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre |
-| `high` | Rechaza | Rechaza | Rechaza |
-| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ |
-| `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr |
-| `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes |
+| Veredicto | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre | Rechaza siempre |
+| `high` | Rechaza | Rechaza | Rechaza | Rechaza |
+| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ | Te pregunta |
+| `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr | Lo deja pasar con un aviso |
+| `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes | Sin mensajes |
 
 ¹ Los hooks de Codex pueden rechazar, pero no preguntar, así que decide la configuración de aprobación del propio Codex.
 
-Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
+Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code, Cursor y Copilot CLI). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
 
 Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo. Lo que haya encontrado antes de agotarse el tiempo sigue contando.
 
@@ -257,7 +277,7 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<comando>"    previsualiza objetivos del hook (por defecto --hook; --all para todos)
-lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
+lurecheck hook [--agent claude|codex|cursor|copilot]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
 lurecheck update-ioc [--lang en|zh]           actualiza las listas de maliciosos conocidos
 ```

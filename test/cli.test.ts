@@ -206,15 +206,19 @@ describe("cli", () => {
     });
 
     expect(await main(["--help", "--lang", "en"])).toBe(0);
-    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot]"),
+    );
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["--help", "--lang", "zh"])).toBe(0);
-    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck hook [--agent claude|codex|cursor]"));
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("lurecheck hook [--agent claude|codex|cursor|copilot]"),
+    );
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck parse [--hook|--all]"));
 
     expect(await main(["hook", "--help"])).toBe(0);
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot]");
   });
 
   it("scans explicit MCP config files with recorded fixtures and returns worst exit code", async () => {
@@ -599,7 +603,7 @@ describe("cli", () => {
     expect(helpEn).toContain("-v");
     expect(helpEn).toContain("gh:owner/repo");
     expect(helpEn).toContain("npmjs.com");
-    expect(helpEn).toContain("hook [--agent claude|codex|cursor]");
+    expect(helpEn).toContain("hook [--agent claude|codex|cursor|copilot]");
     expect(helpEn).toContain("lurecheck <target...>");
 
     expect(await main(["--help", "--lang", "zh"])).toBe(0);
@@ -608,7 +612,7 @@ describe("cli", () => {
     expect(helpZh).toContain("-v");
     expect(helpZh).toContain("gh:owner/repo");
     expect(helpZh).toContain("npmjs.com");
-    expect(helpZh).toContain("hook [--agent claude|codex|cursor]");
+    expect(helpZh).toContain("hook [--agent claude|codex|cursor|copilot]");
     expect(helpZh).toContain("lurecheck <目标...>");
   });
 

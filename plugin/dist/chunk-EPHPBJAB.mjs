@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-HTURDLQ3.mjs";
+} from "./chunk-YDU52THT.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -45,7 +45,7 @@ import {
   refKey,
   runLocalMarkdownRules,
   sanitizeInlineText
-} from "./chunk-NMO4VTJI.mjs";
+} from "./chunk-XCOB6R2B.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -1281,11 +1281,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-XF5XDOJN.mjs");
+      const { runHook } = await import("./hook-JVBPGSBL.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-NSX4BLHM.mjs");
+      const { runMcpServer } = await import("./mcp-743GLRVH.mjs");
       await runMcpServer();
       return -1;
     }

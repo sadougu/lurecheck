@@ -117,19 +117,39 @@ npx lurecheck scan
 
 然后在 Codex 里运行 `/hooks`，信任这个新 hook。没有经过你确认的 hook，Codex 会直接跳过。
 
+### Copilot CLI *（实验性）*
+
+把下面的内容存为 `~/.copilot/hooks/lurecheck.json`，或项目里的 `.github/hooks/lurecheck.json`：
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### hook 会怎么处理
 
-| 结论 | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious`（已知恶意） | 一律拦截 | 一律拦截 | 一律拦截 |
-| `high`（高风险） | 拦截 | 拦截 | 拦截 |
-| `review`（需要核实） | 询问你 | 询问你 | 放行¹ |
-| `incomplete`（没查完） | 放行并警告 | 放行并警告 | 放行，警告写到 stderr |
-| `no-lure-signals`、`not-found` | 不提示 | 不提示 | 不提示 |
+| 结论 | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious`（已知恶意） | 一律拦截 | 一律拦截 | 一律拦截 | 一律拦截 |
+| `high`（高风险） | 拦截 | 拦截 | 拦截 | 拦截 |
+| `review`（需要核实） | 询问你 | 询问你 | 放行¹ | 询问你 |
+| `incomplete`（没查完） | 放行并警告 | 放行并警告 | 放行，警告写到 stderr | 放行并警告 |
+| `no-lure-signals`、`not-found` | 不提示 | 不提示 | 不提示 | 不提示 |
 
 ¹ Codex 的 hook 只能拦截，不能询问，所以由 Codex 自己的审批设置决定。
 
-要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这两个设置都不能放行 `known-malicious`。
+要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code、Cursor 和 Copilot CLI）。这两个设置都不能放行 `known-malicious`。
 
 如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。超时之前已经查出的问题仍然有效。
 
@@ -259,7 +279,7 @@ lurecheck scan · project
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
 lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
 lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
-lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
+lurecheck hook [--agent claude|codex|cursor|copilot]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
 lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 ```

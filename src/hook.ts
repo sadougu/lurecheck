@@ -9,9 +9,9 @@ import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./targe
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
-export type Agent = "claude" | "codex" | "cursor";
+export type Agent = "claude" | "codex" | "cursor" | "copilot";
 
-export const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor"];
+export const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor", "copilot"];
 
 const CURSOR_ALLOW_JSON = JSON.stringify({ permission: "allow" });
 const DEFAULT_HOOK_TIMEOUT_MS = 15000;
@@ -22,6 +22,9 @@ export interface HookInput {
   tool_input?: { command?: string | string[]; url?: string; [k: string]: unknown };
   /** Cursor beforeShellExecution */
   command?: string;
+  /** Copilot CLI preToolUse; the arguments arrive as an object or as JSON text. */
+  toolName?: string;
+  toolArgs?: unknown;
   [k: string]: unknown;
 }
 
@@ -40,8 +43,25 @@ export interface HookDecision {
   results: CheckResult[];
 }
 
+function detectAgent(input: HookInput): Agent {
+  if (input.hook_event_name === "beforeShellExecution") return "cursor";
+  return typeof input.toolName === "string" && input.tool_name === undefined ? "copilot" : "claude";
+}
+
+function toolArguments(input: HookInput): { command?: unknown; url?: unknown } {
+  let args: unknown = input.tool_input ?? input.toolArgs;
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return {};
+    }
+  }
+  return args && typeof args === "object" ? args : {};
+}
+
 function rawCommandOf(input: HookInput): string | string[] | null {
-  const c = input.tool_input?.command ?? input.command;
+  const c = toolArguments(input).command ?? input.command;
   if (Array.isArray(c)) return c.filter((x): x is string => typeof x === "string");
   return typeof c === "string" ? c : null;
 }
@@ -56,9 +76,9 @@ export interface HookTargetsResult {
 }
 
 export function hookTargets(input: HookInput): HookTargetsResult {
-  const tool = input.tool_name ?? "";
-  if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
-    const url = input.tool_input.url;
+  const tool = input.tool_name ?? input.toolName ?? "";
+  const { url } = toolArguments(input);
+  if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof url === "string") {
     // Only repository pages, not raw files or API calls.
     const ref = githubWebUrlRef(url);
     const targets: Target[] = ref ? [{ kind: "github", ref, raw: url }] : [];
@@ -262,6 +282,10 @@ function serializeGateDecision(opts: {
           },
         })
       : null;
+  }
+  if (agent === "copilot") {
+    // Copilot shows the reason to the agent and has no field for the user alone, so the override hint is left out.
+    return JSON.stringify({ permissionDecision: action, permissionDecisionReason: reason });
   }
   // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
   return JSON.stringify({
@@ -519,6 +543,10 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
         stderr: null,
       };
     }
+    if (opts.agent === "copilot") {
+      // An "allow" would also skip Copilot's own prompt; a progress line warns and leaves the decision to it.
+      return { stdout: JSON.stringify({ type: "progress", message: note }), stderr: null };
+    }
     // Codex PreToolUse stdout is deny-only; emit the fail-open warning on stderr instead.
     return { stdout: null, stderr: note };
   }
@@ -585,7 +613,7 @@ export async function runHookOnInput(
   input: HookInput,
   opts: { agent?: Agent; checker?: Checker; lang?: Lang; timeoutMs?: number; plugin?: boolean } = {},
 ): Promise<HookDecision> {
-  const agent: Agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
+  const agent = opts.agent ?? detectAgent(input);
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
   const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
@@ -669,7 +697,7 @@ interface ParsedHookArgs {
 }
 
 function isValidAgent(value: string): value is Agent {
-  return value === "claude" || value === "codex" || value === "cursor";
+  return (VALID_AGENTS as readonly string[]).includes(value);
 }
 
 function parseHookArgs(argv: string[]): ParsedHookArgs {
@@ -708,7 +736,7 @@ function parseHookArgs(argv: string[]): ParsedHookArgs {
   return parsed;
 }
 
-/** `lurecheck hook [--agent claude|codex|cursor] [--plugin]`. Never blocks a command because lurecheck itself failed. */
+/** `lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]`. Never blocks a command because lurecheck itself failed. */
 export async function runHook(argv: string[] = process.argv.slice(3)): Promise<number> {
   const args = parseHookArgs(argv);
   const lang = detectLang(null);
@@ -740,9 +768,7 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
       throw new Error(hookExpectedJsonObjectError(lang));
     }
     const input = parsed as HookInput;
-    if (!effectiveAgent && input.hook_event_name === "beforeShellExecution") {
-      effectiveAgent = "cursor";
-    }
+    effectiveAgent ??= detectAgent(input);
     const { stdout, stderr } = await runHookOnInput(input, { agent: effectiveAgent, plugin });
     if (stderr) process.stderr.write(`${stderr}\n`);
     const out = stdout ?? (effectiveAgent === "cursor" ? CURSOR_ALLOW_JSON : null);

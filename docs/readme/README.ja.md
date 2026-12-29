@@ -115,19 +115,39 @@ npx lurecheck scan
 
 その後、Codex で `/hooks` を実行し、新しいフックを信頼済みにしてください。確認していないフックは Codex にスキップされます。
 
+### Copilot CLI *（試験的）*
+
+次の内容を `~/.copilot/hooks/lurecheck.json`、またはプロジェクトの `.github/hooks/lurecheck.json` として保存します。
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### フックの動作
 
-| 判定 | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | 常に拒否 | 常に拒否 | 常に拒否 |
-| `high` | 拒否 | 拒否 | 拒否 |
-| `review` | 確認を求める | 確認を求める | 通す¹ |
-| `incomplete` | 警告付きで通す | 警告付きで通す | 通す（警告は stderr） |
-| `no-lure-signals`、`not-found` | 何も表示しない | 何も表示しない | 何も表示しない |
+| 判定 | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | 常に拒否 | 常に拒否 | 常に拒否 | 常に拒否 |
+| `high` | 拒否 | 拒否 | 拒否 | 拒否 |
+| `review` | 確認を求める | 確認を求める | 通す¹ | 確認を求める |
+| `incomplete` | 警告付きで通す | 警告付きで通す | 通す（警告は stderr） | 警告付きで通す |
+| `no-lure-signals`、`not-found` | 何も表示しない | 何も表示しない | 何も表示しない | 何も表示しない |
 
 ¹ Codex のフックは拒否のみ可能で、確認を求めることはできません。そのため Codex 自身の承認設定に従います。
 
-特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。どちらを設定しても `known-malicious` は通りません。
+特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code、Cursor、Copilot CLI）。どちらを設定しても `known-malicious` は通りません。
 
 1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。時間切れの前に見つかった問題は有効です。
 
@@ -257,7 +277,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    フックの検査対象をプレビュー（既定は --hook、`--all` で全対象）
-lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
+lurecheck hook [--agent claude|codex|cursor|copilot]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
 lurecheck update-ioc [--lang en|zh]           既知の悪性リポジトリ一覧を更新
 ```

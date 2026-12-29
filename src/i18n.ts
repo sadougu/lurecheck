@@ -298,7 +298,7 @@ export function cliHelpText(version: string, lang: Lang): string {
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse [--hook|--all] "<shell 命令>"
       预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
-  lurecheck hook [--agent claude|codex|cursor]
+  lurecheck hook [--agent claude|codex|cursor|copilot]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
   lurecheck update-ioc [--lang en|zh]   刷新公开的已知恶意仓库列表
@@ -320,7 +320,7 @@ Usage
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
-  lurecheck hook [--agent claude|codex|cursor]
+  lurecheck hook [--agent claude|codex|cursor|copilot]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
@@ -334,14 +334,14 @@ GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests
 export function hookHelpText(lang: Lang): string {
   if (lang === "zh") {
     return `用法
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
 
 说明
-  从标准输入读取 Agent 的 PreToolUse / beforeShellExecution hook JSON，检查命令或 URL 中的目标来源。
+  从标准输入读取 Agent 的 PreToolUse / beforeShellExecution / preToolUse hook JSON，检查命令或 URL 中的目标来源。
   检查出错、超时或数据不全时保持 fail-open（不阻塞命令）。
 
 选项
-  --agent <name>   指定 Agent 协议：claude、codex 或 cursor（默认自动识别）
+  --agent <name>   指定 Agent 协议：claude、codex、cursor 或 copilot（默认自动识别）
   --plugin         以 Claude Code 插件模式输出排查建议
   -h, --help       显示此帮助信息
 
@@ -352,14 +352,14 @@ export function hookHelpText(lang: Lang): string {
   LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式高风险生效）`;
   }
   return `Usage
-  lurecheck hook [--agent claude|codex|cursor] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
 
 Description
-  Reads agent PreToolUse / beforeShellExecution hook JSON from stdin and checks target provenance.
+  Reads agent PreToolUse / beforeShellExecution / preToolUse hook JSON from stdin and checks target provenance.
   Stays fail-open on runtime errors, timeouts, or incomplete checks.
 
 Options
-  --agent <name>   Agent protocol: claude, codex, or cursor (auto-detected by default)
+  --agent <name>   Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
   --plugin         Format inspection hints for Claude Code plugin mode
   -h, --help       Show this help message
 

@@ -115,19 +115,39 @@ npx lurecheck scan
 
 그런 다음 Codex에서 `/hooks`를 실행해 새 훅을 신뢰하도록 설정하세요. 검토하지 않은 훅은 Codex가 건너뜁니다.
 
+### Copilot CLI *(실험적)*
+
+다음 내용을 `~/.copilot/hooks/lurecheck.json` 또는 프로젝트의 `.github/hooks/lurecheck.json`으로 저장합니다.
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "npx -y lurecheck hook --agent copilot",
+        "powershell": "npx -y lurecheck hook --agent copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
+```
+
 ### 훅의 동작
 
-| 판정 | Claude Code | Cursor | Codex CLI |
-|---|---|---|---|
-| `known-malicious` | 항상 거부 | 항상 거부 | 항상 거부 |
-| `high` | 거부 | 거부 | 거부 |
-| `review` | 확인 요청 | 확인 요청 | 통과¹ |
-| `incomplete` | 경고와 함께 통과 | 경고와 함께 통과 | 통과 (경고는 stderr) |
-| `no-lure-signals`, `not-found` | 표시 없음 | 표시 없음 | 표시 없음 |
+| 판정 | Claude Code | Cursor | Codex CLI | Copilot CLI |
+|---|---|---|---|---|
+| `known-malicious` | 항상 거부 | 항상 거부 | 항상 거부 | 항상 거부 |
+| `high` | 거부 | 거부 | 거부 | 거부 |
+| `review` | 확인 요청 | 확인 요청 | 통과¹ | 확인 요청 |
+| `incomplete` | 경고와 함께 통과 | 경고와 함께 통과 | 통과 (경고는 stderr) | 경고와 함께 통과 |
+| `no-lure-signals`, `not-found` | 표시 없음 | 표시 없음 | 표시 없음 | 표시 없음 |
 
 ¹ Codex 훅은 거부만 할 수 있고 확인을 요청할 수 없습니다. 따라서 Codex 자체의 승인 설정을 따릅니다.
 
-특정 `high` 대상만 통과시키려면 `LURECHECK_ALLOW=owner/repo`를 설정하세요. 차단 대신 확인을 받으려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code와 Cursor). 두 설정 모두 `known-malicious` 대상은 통과시키지 않습니다.
+특정 `high` 대상만 통과시키려면 `LURECHECK_ALLOW=owner/repo`를 설정하세요. 차단 대신 확인을 받으려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code, Cursor, Copilot CLI). 두 설정 모두 `known-malicious` 대상은 통과시키지 않습니다.
 
 명령 하나가 네 개 이상을 설치하면 처음 세 개를 확인한 뒤 여러분에게 확인을 요청합니다(Codex에서는 거부). lurecheck 자체에 오류가 나거나 15초를 넘기면 명령은 그대로 실행됩니다. 검사가 실패해도 작업을 막지 않습니다. 시간이 다 되기 전에 찾은 문제는 그대로 적용됩니다.
 
@@ -257,7 +277,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
 lurecheck parse [--hook|--all] "<command>"    훅 검사 대상 미리보기(기본 --hook, --all로 전체 표시)
-lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
+lurecheck hook [--agent claude|codex|cursor|copilot]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
 lurecheck update-ioc [--lang en|zh]           알려진 악성 저장소 목록 갱신
 ```

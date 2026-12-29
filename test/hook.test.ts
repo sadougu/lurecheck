@@ -8,6 +8,7 @@ import type { HttpResponse, Transport } from "../src/github/http.js";
 import {
   decideHook,
   decideHookWithStderr,
+  type HookInput,
   hookTargets,
   incompleteNotice,
   parseAllowlist,
@@ -98,6 +99,31 @@ function countOccurrences(haystack: string, needle: string): number {
 
 const parse = (s: string | null) => (s ? JSON.parse(s) : null);
 
+describe("Copilot CLI input", () => {
+  const url = "https://github.com/x/y";
+  const names = (input: HookInput) => hookTargets(input).targets.map((t) => t.raw);
+
+  it("reads the command from an object or from JSON text", () => {
+    const args = { command: `git clone ${url}`, description: "Clone it" };
+    expect(names({ toolName: "bash", toolArgs: args })).toHaveLength(1);
+    expect(names({ toolName: "bash", toolArgs: JSON.stringify(args) })).toHaveLength(1);
+    expect(names({ toolName: "powershell", toolArgs: { command: `git clone ${url}` } })).toHaveLength(1);
+    for (const toolArgs of [undefined, null, "", "{not json", "[]", '"text"', 3, {}, { command: 3 }]) {
+      expect(names({ toolName: "bash", toolArgs }), String(toolArgs)).toEqual([]);
+    }
+  });
+
+  it("is told apart from the other agents by its field names", async () => {
+    const checker = { check: async () => result("review") } as unknown as Checker;
+    const run = async (input: HookInput) => parse((await runHookOnInput(input, { checker, lang: "en" })).stdout);
+    const command = `git clone ${url}`;
+    expect((await run({ toolName: "bash", toolArgs: { command } })).permissionDecision).toBe("ask");
+    expect((await run({ hook_event_name: "beforeShellExecution", command })).permission).toBe("ask");
+    const claude = await run({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+    expect(claude.hookSpecificOutput.permissionDecision).toBe("ask");
+  });
+});
+
 describe("decideHook", () => {
   const base = { agent: "claude" as const, mode: "gate" as const, lang: "en" as const };
 
@@ -112,6 +138,33 @@ describe("decideHook", () => {
     expect(
       parse(decideHook([result("high")], { ...base, highAction: "ask" })).hookSpecificOutput.permissionDecision,
     ).toBe("ask");
+  });
+
+  it("answers Copilot CLI in its own format and never allows a command on its behalf", () => {
+    const copilot = { ...base, agent: "copilot" as const };
+    for (const [verdict, decision] of [
+      ["known-malicious", "deny"],
+      ["high", "deny"],
+      ["review", "ask"],
+    ] as const) {
+      const text = decideHook([result(verdict)], copilot)!;
+      expect(text).not.toContain("\n");
+      expect(Object.keys(parse(text))).toEqual(["permissionDecision", "permissionDecisionReason"]);
+      expect(parse(text).permissionDecision).toBe(decision);
+      // The reason is read by the agent, which must not learn how to get past the hook.
+      expect(text).not.toContain("LURECHECK_");
+    }
+    expect(parse(decideHook([result("high")], { ...copilot, highAction: "ask" })).permissionDecision).toBe("ask");
+    expect(parse(decideHook([], { ...copilot, depthExceeded: true })).permissionDecision).toBe("ask");
+
+    const warning = decideHookWithStderr([result("incomplete")], copilot);
+    expect(parse(warning.stdout)).toEqual({ type: "progress", message: expect.stringContaining("x/y") });
+    expect(warning.stderr).toBeNull();
+    for (const verdict of ["no-lure-signals", "not-found"] as const) {
+      expect(decideHook([result(verdict)], copilot)).toBeNull();
+    }
+    expect(decideHook([], copilot)).toBeNull();
+    expect(decideHook([result("high")], { ...copilot, mode: "context" })).toBeNull();
   });
 
   it("stays silent when nothing is wrong or the repo does not exist", () => {
@@ -2290,7 +2343,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
 
     process.env.LURECHECK_LANG = "en";
     expect(await runHook(["--help"])).toBe(0);
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot]");
     expect(stdout).toContain("claude");
     expect(stdout).toContain("codex");
     expect(stdout).toContain("cursor");
@@ -2300,7 +2353,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     process.env.LURECHECK_LANG = "zh";
     expect(await runHook(["-h"])).toBe(0);
     expect(stdout).toContain("用法");
-    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor]");
+    expect(stdout).toContain("lurecheck hook [--agent claude|codex|cursor|copilot]");
   });
 
   it("warns about an invalid or missing --agent value and still checks the command", async () => {
@@ -2320,7 +2373,7 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     mockStdin(benign);
     expect(await runHook(["--agent=cursr"])).toBe(0);
     expect(stderr).toContain('invalid --agent "cursr"');
-    expect(stderr).toContain("claude, codex, cursor");
+    expect(stderr).toContain("claude, codex, cursor, copilot");
     // The agent is detected from the input instead.
     expect(stdout).toBe('{"permission":"allow"}\n');
 

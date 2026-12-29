@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-HTURDLQ3.mjs";
+} from "./chunk-YDU52THT.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -20,21 +20,36 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-NMO4VTJI.mjs";
+} from "./chunk-XCOB6R2B.mjs";
 
 // src/hook.ts
-var VALID_AGENTS = ["claude", "codex", "cursor"];
+var VALID_AGENTS = ["claude", "codex", "cursor", "copilot"];
 var CURSOR_ALLOW_JSON = JSON.stringify({ permission: "allow" });
 var DEFAULT_HOOK_TIMEOUT_MS = 15e3;
+function detectAgent(input) {
+  if (input.hook_event_name === "beforeShellExecution") return "cursor";
+  return typeof input.toolName === "string" && input.tool_name === void 0 ? "copilot" : "claude";
+}
+function toolArguments(input) {
+  let args = input.tool_input ?? input.toolArgs;
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return {};
+    }
+  }
+  return args && typeof args === "object" ? args : {};
+}
 function rawCommandOf(input) {
-  const c = input.tool_input?.command ?? input.command;
+  const c = toolArguments(input).command ?? input.command;
   if (Array.isArray(c)) return c.filter((x) => typeof x === "string");
   return typeof c === "string" ? c : null;
 }
 function hookTargets(input) {
-  const tool = input.tool_name ?? "";
-  if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof input.tool_input?.url === "string") {
-    const url = input.tool_input.url;
+  const tool = input.tool_name ?? input.toolName ?? "";
+  const { url } = toolArguments(input);
+  if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof url === "string") {
     const ref = githubWebUrlRef(url);
     const targets = ref ? [{ kind: "github", ref, raw: url }] : [];
     return {
@@ -168,6 +183,9 @@ ${userHint}` : reason;
         permissionDecisionReason: reason
       }
     }) : null;
+  }
+  if (agent === "copilot") {
+    return JSON.stringify({ permissionDecision: action, permissionDecisionReason: reason });
   }
   return JSON.stringify({
     ...userHint ? { systemMessage: userHint } : {},
@@ -331,6 +349,9 @@ function decideHookWithStderr(results, opts) {
         stderr: null
       };
     }
+    if (opts.agent === "copilot") {
+      return { stdout: JSON.stringify({ type: "progress", message: note }), stderr: null };
+    }
     return { stdout: null, stderr: note };
   }
   return { stdout: opts.agent === "cursor" ? CURSOR_ALLOW_JSON : null, stderr: null };
@@ -387,7 +408,7 @@ function makeTimeoutResult(t, checkedAt) {
   };
 }
 async function runHookOnInput(input, opts = {}) {
-  const agent = opts.agent ?? (input.hook_event_name === "beforeShellExecution" ? "cursor" : "claude");
+  const agent = opts.agent ?? detectAgent(input);
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
   const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
@@ -459,7 +480,7 @@ async function runHookOnInput(input, opts = {}) {
   return { stdout, ...stderr ? { stderr } : {}, results };
 }
 function isValidAgent(value) {
-  return value === "claude" || value === "codex" || value === "cursor";
+  return VALID_AGENTS.includes(value);
 }
 function parseHookArgs(argv) {
   const parsed = { plugin: false, help: false };
@@ -528,9 +549,7 @@ async function runHook(argv = process.argv.slice(3)) {
       throw new Error(hookExpectedJsonObjectError(lang));
     }
     const input = parsed;
-    if (!effectiveAgent && input.hook_event_name === "beforeShellExecution") {
-      effectiveAgent = "cursor";
-    }
+    effectiveAgent ??= detectAgent(input);
     const { stdout, stderr } = await runHookOnInput(input, { agent: effectiveAgent, plugin });
     if (stderr) process.stderr.write(`${stderr}
 `);
