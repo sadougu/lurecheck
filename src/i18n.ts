@@ -201,7 +201,8 @@ export function cliHelpText(version: string, lang: Lang): string {
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
-  lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
+  lurecheck parse [--hook|--all] "<shell 命令>"
+      预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
@@ -217,7 +218,8 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
-  lurecheck parse "<shell command>"     show which repos/packages a command would install
+  lurecheck parse [--hook|--all] "<shell command>"
+      preview what the hook would inspect (default --hook; pass --all for all targets)
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)

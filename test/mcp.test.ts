@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
@@ -784,7 +785,7 @@ describe("MCP server diagnostics", () => {
       }),
     );
 
-    const fixtureDir = join(import.meta.dirname, "fixtures", "sadougu_lurecheck-demo-lure");
+    const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "sadougu_lurecheck-demo-lure");
     const checker = new Checker({ fixtureDir, cacheDir: null, token: null, ioc: null });
     const server = createServer(checker);
     const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -1360,6 +1361,47 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       expect(truncSc.uncheckedTargets).toEqual(["acme/repo6", "acme/repo7"]);
       expect(truncSc.results).toHaveLength(5);
       expect(truncSc.results[0]?.trust.some((t) => t.ruleId === "VERIFIED_ORGANIZATION" && t.weight < 0)).toBe(true);
+
+      const depthOnlyRes = await client.callTool({
+        name: "check_install_command",
+        arguments: {
+          command: "eval eval eval eval git clone https://github.com/example-lure/malicious-repo",
+          lang: "en",
+        },
+      });
+      const depthOnlyContent = depthOnlyRes.content as Array<{ type: string; text: string }>;
+      expect(depthOnlyContent).toHaveLength(1);
+      expect(depthOnlyContent[0]!.text).toContain("WARNING:");
+      expect(depthOnlyContent[0]!.text).toContain("depth limit");
+      expect(depthOnlyRes.structuredContent).toEqual({
+        results: [],
+        truncated: true,
+        totalTargets: 0,
+        uncheckedTargets: [],
+      });
+
+      const depthWithTargetRes = await client.callTool({
+        name: "check_install_command",
+        arguments: {
+          command:
+            "git clone https://github.com/acme/repo1 && eval eval eval eval git clone https://github.com/example-lure/malicious-repo",
+          lang: "en",
+        },
+      });
+      const depthWithTargetContent = depthWithTargetRes.content as Array<{ type: string; text: string }>;
+      expect(depthWithTargetContent[0]!.text).toContain("WARNING:");
+      expect(depthWithTargetContent[0]!.text).toContain("depth limit");
+      expect(depthWithTargetContent[0]!.text).not.toContain("Unchecked targets");
+      const depthWithTargetSc = depthWithTargetRes.structuredContent as {
+        results: unknown[];
+        truncated: boolean;
+        totalTargets: number;
+        uncheckedTargets: string[];
+      };
+      expect(depthWithTargetSc.truncated).toBe(true);
+      expect(depthWithTargetSc.totalTargets).toBe(1);
+      expect(depthWithTargetSc.uncheckedTargets).toEqual([]);
+      expect(depthWithTargetSc.results).toHaveLength(1);
     });
   });
 
