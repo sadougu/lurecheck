@@ -121,13 +121,13 @@ Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you ha
 |---|---|---|---|
 | `known-malicious` | Denies, always | Denies, always | Denies, always |
 | `high` | Denies | Denies | Denies |
-| `review` | Asks you | Asks you | Lets it through¹ |
+| `review` | Asks you | Asks you | Lets it through, warning on stderr¹ |
 | `incomplete` | Lets it through, with a warning | Lets it through, with a warning | Lets it through, warning on stderr |
 | `no-lure-signals`, `not-found` | Silent | Silent | Silent |
 
 ¹ Codex hooks can deny but not ask, so Codex's own approval settings decide.
 
-To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
+To allow a `high` or `review` target permanently without restarting your agent, run `lurecheck allow add owner/repo` (or set `LURECHECK_ALLOW=owner/repo` for one session). To be asked instead of blocked on `high` targets, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
 
 If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work.
 
@@ -254,6 +254,7 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             show what a command would install
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
@@ -267,7 +268,8 @@ lurecheck update-ioc                          refresh the known-malicious lists
 | Environment variable | Default | Purpose |
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub token, first one found wins |
-| `LURECHECK_ALLOW` | | Comma-separated targets that the hook lets through even when rated `high` |
+| `LURECHECK_ALLOW` | | Comma-separated targets that the hook lets through when rated `high` or `review` |
+| `LURECHECK_ALLOW_FILE` | `~/.config/lurecheck/allowlist` | Persistent allowlist file, one target per line (managed by `lurecheck allow`) |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` makes the hook ask about `high` targets instead of denying them |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Time limit for a hook check |
 | `LURECHECK_IOC_FILE` | | Your own blocklist, one `owner/repo` or URL per line |

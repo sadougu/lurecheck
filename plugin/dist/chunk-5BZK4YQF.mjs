@@ -1,8 +1,12 @@
 import {
+  canonicalAllowKey,
+  defaultAllowlistFile,
   detectLang,
   formatResult,
-  formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+  formatScanReport,
+  readAllowlistFile,
+  writeAllowlistFile
+} from "./chunk-ELGMIJLR.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -10,7 +14,12 @@ import {
   IOC_SOURCES,
   IocStore,
   VERDICT_RANK,
+  allowHelpText,
   checkerOptionsFromEnv,
+  cliAllowInvalidTargetError,
+  cliAllowMissingTargetError,
+  cliAllowNonInteractiveError,
+  cliAllowUnknownActionError,
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
@@ -26,7 +35,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-DCYYO3PP.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -888,13 +897,14 @@ async function scanLocalConfigs(checker, opts = {}) {
 // src/cli.ts
 var VERSION = "0.1.8";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
-function parseFlags(args) {
+function parseFlags(args, opts = {}) {
   const f = {
     json: false,
     lang: null,
     langError: null,
     noIoc: false,
     scope: null,
+    yes: false,
     help: false,
     unknown: [],
     positional: []
@@ -910,6 +920,8 @@ function parseFlags(args) {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (opts.allowYes && (a === "--yes" || a === "-y")) {
+      f.yes = true;
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -1067,6 +1079,129 @@ async function cmdUpdateIoc(args) {
   for (const src of IOC_SOURCES) console.log(`  \xB7 ${src.attribution}`);
   return failed ? 1 : 0;
 }
+function cmdAllow(args) {
+  const flags = parseFlags(args, { allowYes: true });
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help || flags.positional.length === 0 && flags.unknown.length === 0 && !flags.langError) {
+    console.log(allowHelpText(lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("allow", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...flags.scope !== null ? ["--scope"] : [],
+    ...flags.noIoc ? ["--no-ioc"] : []
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("allow", unknown, lang));
+    return 1;
+  }
+  const [action, ...targets] = flags.positional;
+  if (action !== "add" && action !== "remove" && action !== "list") {
+    console.error(cliAllowUnknownActionError(action ?? "", lang));
+    return 1;
+  }
+  const filePath = defaultAllowlistFile();
+  if (action === "list") {
+    if (targets.length > 0) {
+      console.error(cliUnknownOptionsError("allow list", targets, lang));
+      return 1;
+    }
+    let entries;
+    try {
+      entries = readAllowlistFile(filePath);
+    } catch (err) {
+      console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify({ file: filePath, entries }, null, 2)}
+`);
+    } else if (entries.length === 0) {
+      console.log(lang === "zh" ? `\u653E\u884C\u5217\u8868\u4E3A\u7A7A\uFF08${filePath}\uFF09\u3002` : `Allowlist is empty (${filePath}).`);
+    } else {
+      process.stdout.write(`${entries.join("\n")}
+`);
+    }
+    return 0;
+  }
+  if (targets.length === 0) {
+    console.error(cliAllowMissingTargetError(action, lang));
+    return 1;
+  }
+  const canonical = [];
+  for (const raw of targets) {
+    const key = canonicalAllowKey(raw);
+    if (!key) {
+      console.error(cliAllowInvalidTargetError(raw, lang));
+      return 1;
+    }
+    if (!canonical.includes(key)) canonical.push(key);
+  }
+  if (action === "add") {
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!flags.yes && !interactive) {
+      console.error(cliAllowNonInteractiveError(lang));
+      return 1;
+    }
+    try {
+      const current = new Set(readAllowlistFile(filePath));
+      const added = [];
+      for (const key of canonical) {
+        if (!current.has(key)) {
+          current.add(key);
+          added.push(key);
+        }
+      }
+      writeAllowlistFile([...current], filePath);
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify({ file: filePath, added, entries: [...current].sort() }, null, 2)}
+`);
+      } else if (added.length > 0) {
+        console.log(
+          lang === "zh" ? `\u5DF2\u6DFB\u52A0\u5230\u653E\u884C\u5217\u8868\uFF08${filePath}\uFF09\uFF1A${added.join("\u3001")}` : `Added to allowlist (${filePath}): ${added.join(", ")}`
+        );
+      } else {
+        console.log(
+          lang === "zh" ? `\u76EE\u6807\u5DF2\u5728\u653E\u884C\u5217\u8868\u4E2D\uFF08${filePath}\uFF09\uFF1A${canonical.join("\u3001")}` : `Already in allowlist (${filePath}): ${canonical.join(", ")}`
+        );
+      }
+      return 0;
+    } catch (err) {
+      console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+  try {
+    const current = new Set(readAllowlistFile(filePath));
+    const removed = [];
+    for (const key of canonical) {
+      if (current.delete(key)) removed.push(key);
+    }
+    if (removed.length > 0) {
+      writeAllowlistFile([...current], filePath);
+    }
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify({ file: filePath, removed, entries: [...current].sort() }, null, 2)}
+`);
+    } else if (removed.length > 0) {
+      console.log(
+        lang === "zh" ? `\u5DF2\u4ECE\u653E\u884C\u5217\u8868\u79FB\u9664\uFF08${filePath}\uFF09\uFF1A${removed.join("\u3001")}` : `Removed from allowlist (${filePath}): ${removed.join(", ")}`
+      );
+    } else {
+      console.log(
+        lang === "zh" ? `\u76EE\u6807\u4E0D\u5728\u653E\u884C\u5217\u8868\u4E2D\uFF08${filePath}\uFF09\uFF1A${canonical.join("\u3001")}` : `Not in allowlist (${filePath}): ${canonical.join(", ")}`
+      );
+    }
+    return 0;
+  } catch (err) {
+    console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
 async function main(argv) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -1074,14 +1209,16 @@ async function main(argv) {
       return cmdCheck(parseFlags(rest));
     case "scan":
       return cmdScan(parseFlags(rest));
+    case "allow":
+      return cmdAllow(rest);
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-22FCD4CM.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-5RVH5HCA.mjs");
       await runMcpServer();
       return -1;
     }

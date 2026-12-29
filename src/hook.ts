@@ -1,3 +1,4 @@
+import { loadAllowlist, parseAllowlist } from "./allowlist.js";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { cliInvalidAgentError, formatCollectorName, hookHelpText } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
@@ -142,24 +143,7 @@ function reasonText(
   return `[lurecheck]\n${lines.join("\n\n")}\n${tail}`;
 }
 
-function canonicalAllowKey(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = parseTarget(trimmed);
-  if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
-}
-
-/** Parses `LURECHECK_ALLOW` (comma-separated targets) into canonical lowercase keys. */
-export function parseAllowlist(raw: string | undefined): Set<string> {
-  const allow = new Set<string>();
-  if (!raw) return allow;
-  for (const part of raw.split(",")) {
-    const key = canonicalAllowKey(part);
-    if (key) allow.add(key);
-  }
-  return allow;
-}
+export { parseAllowlist };
 
 function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
   if (allow.size === 0) return false;
@@ -189,10 +173,12 @@ function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
  * How to relax a hard deny on heuristic `high` verdicts. Only ever sent through user-facing fields:
  * the agent being blocked (possibly by a prompt injection) must not be told how to weaken its own gate.
  */
-function overrideHint(allowTargets: string, lang: Lang): string {
+function overrideHint(allowTargets: string[], lang: Lang, plugin?: boolean): string {
+  const cmd = plugin ? "npx lurecheck allow add" : "lurecheck allow add";
+  const targets = allowTargets.join(" ");
   return lang === "zh"
-    ? `[lurecheck] 已拦截高风险目标。如需仅放行此目标，请设置 LURECHECK_ALLOW=${allowTargets}；如需改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。`
-    : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
+    ? `[lurecheck] 已拦截高风险目标。如需永久放行此目标，请运行 ${cmd} ${targets}；如需改为确认提示而非直接拦截，请设置 LURECHECK_HIGH_ACTION=ask。`
+    : `[lurecheck] Blocked a high-risk target. To allow this target, run ${cmd} ${targets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
 }
 
 /** Shared bilingual fail-open notice for `incomplete` verdicts with cause-specific remediation. */
@@ -268,7 +254,7 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
   const allow = opts.allow;
   const effective =
     opts.mode === "gate" && allow && allow.size > 0
-      ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow)))
+      ? results.filter((r) => !((r.verdict === "high" || r.verdict === "review") && isAllowlisted(r, allow)))
       : results;
   // An allowed target clears only itself: targets nobody checked still need an answer.
   if (effective.length === 0 && !isTruncated) {
@@ -304,9 +290,12 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     const action: "deny" | "ask" = isKnownMalicious ? "deny" : isHeuristicHigh ? (opts.highAction ?? "deny") : "ask";
     const reason = reasonText(effective, lang, reasonOpts);
     const allowTargets = isHeuristicHigh
-      ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",")
-      : "";
-    const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
+      ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))]
+      : [];
+    const userHint =
+      isHeuristicHigh && action === "deny" && allowTargets.length > 0
+        ? overrideHint(allowTargets, lang, opts.plugin)
+        : null;
     if (opts.agent === "cursor") {
       // Cursor reads the snake_case names only; anything else is dropped without a warning.
       const userMessage = userHint ? `${reason}\n${userHint}` : reason;
@@ -318,18 +307,20 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
     if (opts.agent === "codex") {
       // Codex hooks only support deny; a review result is left to Codex's own approval flow
       // unless targets were truncated and remain unchecked.
+      const deny = isKnownMalicious || isHeuristicHigh || isTruncated;
+      const codexHint =
+        isHeuristicHigh && allowTargets.length > 0 ? overrideHint(allowTargets, lang, opts.plugin) : null;
       return {
-        stdout:
-          isKnownMalicious || isHeuristicHigh || isTruncated
-            ? JSON.stringify({
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse",
-                  permissionDecision: "deny",
-                  permissionDecisionReason: reason,
-                },
-              })
-            : null,
-        stderr: null,
+        stdout: deny
+          ? JSON.stringify({
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: reason,
+              },
+            })
+          : null,
+        stderr: deny ? codexHint : reason,
       };
     }
     // `permissionDecisionReason` goes to Claude; `systemMessage` is shown to the user only.
@@ -490,7 +481,7 @@ export async function runHookOnInput(
     return { stdout, ...(stderr ? { stderr } : {}), results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const allow = loadAllowlist();
   const { stdout, stderr } = decideHookWithStderr(results, {
     agent,
     mode,

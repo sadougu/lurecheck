@@ -183,6 +183,8 @@ export function cliHelpText(version: string, lang: Lang): string {
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
+  lurecheck allow <add|remove|list> [目标...] [--yes] [--json] [--lang en|zh]
+      管理 hook 持久化放行列表（对 high 和 review 生效，不影响 known-malicious）
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
@@ -199,6 +201,8 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
+      manage the persistent hook allowlist (applies to high and review, never known-malicious)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -207,6 +211,58 @@ Usage
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
+}
+
+export function allowHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck allow add <目标...> [--yes] [--json] [--lang en|zh]
+  lurecheck allow remove <目标...> [--json] [--lang en|zh]
+  lurecheck allow list [--json] [--lang en|zh]
+
+说明
+  管理 hook 的持久化放行列表。放行目标可跳过 high 与 review 提示，但无法绕过 known-malicious。
+  非交互式终端下执行 \`add\` 需显式传入 --yes。
+
+环境变量
+  LURECHECK_ALLOW_FILE   放行列表文件路径（默认：$XDG_CONFIG_HOME/lurecheck/allowlist 或 ~/.config/lurecheck/allowlist）`;
+  }
+  return `Usage
+  lurecheck allow add <target...> [--yes] [--json] [--lang en|zh]
+  lurecheck allow remove <target...> [--json] [--lang en|zh]
+  lurecheck allow list [--json] [--lang en|zh]
+
+Description
+  Manage the persistent hook allowlist. Allowlisted targets bypass high and review prompts,
+  but known-malicious targets are never bypassed.
+  Running \`add\` without an interactive terminal requires --yes.
+
+Environment
+  LURECHECK_ALLOW_FILE   Allowlist file path (default: $XDG_CONFIG_HOME/lurecheck/allowlist or ~/.config/lurecheck/allowlist)`;
+}
+
+export function cliAllowUnknownActionError(action: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck allow: 不支持的子命令 "${action}"（应为 add、remove 或 list）。`
+    : `lurecheck allow: unknown action "${action}" (expected add, remove, or list).`;
+}
+
+export function cliAllowMissingTargetError(action: "add" | "remove", lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck allow ${action}: 请至少提供一个目标，例如 lurecheck allow ${action} owner/repo`
+    : `lurecheck allow ${action}: give at least one target, e.g. lurecheck allow ${action} owner/repo`;
+}
+
+export function cliAllowInvalidTargetError(raw: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck allow: 无效目标 "${raw}"（应为 owner/repo、GitHub URL、npm:<包名> 或 pypi:<包名>）。`
+    : `lurecheck allow: invalid target "${raw}" (expected owner/repo, a GitHub URL, npm:<package>, or pypi:<package>).`;
+}
+
+export function cliAllowNonInteractiveError(lang: Lang): string {
+  return lang === "zh"
+    ? "lurecheck allow add: 需要在交互式终端中运行，或显式传入 --yes 以修改放行列表。"
+    : "lurecheck allow add: requires an interactive terminal or --yes to modify the allowlist.";
 }
 
 export function hookHelpText(lang: Lang): string {
@@ -227,7 +283,8 @@ export function hookHelpText(lang: Lang): string {
   GITHUB_TOKEN / GH_TOKEN     提高 GitHub API 额度（60 → 5,000 次/小时）
   LURECHECK_HOOK_TIMEOUT_MS   钩子超时毫秒数（默认 15000）
   LURECHECK_HIGH_ACTION       高风险处理方式：deny（默认）或 ask
-  LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式高风险生效）`;
+  LURECHECK_ALLOW             逗号分隔的放行目标列表（对 high 和 review 生效，不影响 known-malicious）
+  LURECHECK_ALLOW_FILE        持久化放行列表文件路径（默认：~/.config/lurecheck/allowlist，可用 lurecheck allow 管理）`;
   }
   return `Usage
   lurecheck hook [--agent claude|codex|cursor] [--plugin]
@@ -245,7 +302,8 @@ Environment
   GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 → 5,000 requests/hour)
   LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
   LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
-  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
+  LURECHECK_ALLOW             Comma-separated allowlist for high and review targets (never known-malicious)
+  LURECHECK_ALLOW_FILE        Persistent allowlist file path (default: ~/.config/lurecheck/allowlist, managed by lurecheck allow)`;
 }
 
 export function cliInvalidAgentError(value: string | null, validAgents: readonly string[], lang: Lang): string {

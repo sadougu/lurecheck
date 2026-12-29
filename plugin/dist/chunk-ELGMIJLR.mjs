@@ -3,8 +3,100 @@ import {
   formatCollectorName,
   localizeCheckError,
   parseLang,
+  parseTarget,
+  refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-DCYYO3PP.mjs";
+
+// src/allowlist.ts
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { homedir } from "os";
+import { basename, dirname, join } from "path";
+function defaultAllowlistFile(env = process.env) {
+  const explicit = env.LURECHECK_ALLOW_FILE?.trim();
+  if (explicit) return explicit;
+  const base = env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
+  return join(base, "lurecheck", "allowlist");
+}
+function canonicalAllowKey(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseTarget(trimmed);
+  if (!parsed) return null;
+  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
+}
+function parseAllowlist(raw) {
+  const allow = /* @__PURE__ */ new Set();
+  if (!raw) return allow;
+  for (const part of raw.split(",")) {
+    const key = canonicalAllowKey(part);
+    if (key) allow.add(key);
+  }
+  return allow;
+}
+function parseAllowlistFileContent(content) {
+  const seen = /* @__PURE__ */ new Set();
+  const entries = [];
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const candidate = trimmed.replace(/\s+#.*$/, "").trim();
+    const key = canonicalAllowKey(candidate);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      entries.push(key);
+    }
+  }
+  return entries;
+}
+function readAllowlistFile(filePath = defaultAllowlistFile()) {
+  try {
+    return parseAllowlistFileContent(readFileSync(filePath, "utf8"));
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+}
+function loadAllowlist(env = process.env) {
+  const allow = parseAllowlist(env.LURECHECK_ALLOW);
+  const filePath = defaultAllowlistFile(env);
+  try {
+    const entries = parseAllowlistFileContent(readFileSync(filePath, "utf8"));
+    for (const key of entries) allow.add(key);
+  } catch {
+  }
+  return allow;
+}
+function writeAllowlistFile(entries, filePath = defaultAllowlistFile()) {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  if (process.platform !== "win32" && basename(dir) === "lurecheck") {
+    try {
+      chmodSync(dir, 448);
+    } catch {
+    }
+  }
+  const unique = [...new Set(entries)].sort();
+  const body = unique.length > 0 ? `${unique.join("\n")}
+` : "";
+  const tmp = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    writeFileSync(tmp, body, { encoding: "utf8", mode: 384 });
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(tmp, 384);
+      } catch {
+      }
+    }
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw err;
+  }
+}
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -332,6 +424,12 @@ function formatScanReport(report, lang, color = false) {
 }
 
 export {
+  defaultAllowlistFile,
+  canonicalAllowKey,
+  parseAllowlist,
+  readAllowlistFile,
+  loadAllowlist,
+  writeAllowlistFile,
   detectLang,
   VERDICT_LABEL,
   resultSubject,

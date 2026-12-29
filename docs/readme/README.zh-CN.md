@@ -123,13 +123,13 @@ npx lurecheck scan
 |---|---|---|---|
 | `known-malicious`（已知恶意） | 一律拦截 | 一律拦截 | 一律拦截 |
 | `high`（高风险） | 拦截 | 拦截 | 拦截 |
-| `review`（需要核实） | 询问你 | 询问你 | 放行¹ |
+| `review`（需要核实） | 询问你 | 询问你 | 放行，警告写到 stderr¹ |
 | `incomplete`（没查完） | 放行并警告 | 放行并警告 | 放行，警告写到 stderr |
 | `no-lure-signals`、`not-found` | 不提示 | 不提示 | 不提示 |
 
 ¹ Codex 的 hook 只能拦截，不能询问，所以由 Codex 自己的审批设置决定。
 
-要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这两个设置都不能放行 `known-malicious`。
+要永久放行某个 `high` 或 `review` 目标且无需重启 agent，运行 `lurecheck allow add owner/repo`（或设置 `LURECHECK_ALLOW=owner/repo` 仅对当前会话生效）。想对 `high` 目标改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这些设置都不能放行 `known-malicious`。
 
 如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。
 
@@ -256,6 +256,7 @@ lurecheck scan · project
 ```text
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck allow <add|remove|list> [目标...] [--yes] [--json] [--lang en|zh]
 lurecheck parse "<shell 命令>"                显示一条命令会安装什么
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
@@ -269,7 +270,8 @@ lurecheck update-ioc                          刷新已知恶意名单
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub token，使用最先找到的那个 |
-| `LURECHECK_ALLOW` | | 即使是 `high`，hook 也放行的目标，用逗号分隔 |
+| `LURECHECK_ALLOW` | | 评为 `high` 或 `review` 时 hook 也放行的目标，用逗号分隔 |
+| `LURECHECK_ALLOW_FILE` | `~/.config/lurecheck/allowlist` | 持久化放行列表文件，每行一个目标（可用 `lurecheck allow` 管理） |
 | `LURECHECK_HIGH_ACTION` | `deny` | 设为 `ask` 时，hook 对 `high` 目标改为询问 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | hook 检查的时间上限（毫秒） |
 | `LURECHECK_IOC_FILE` | | 你自己的黑名单，每行一个 `owner/repo` 或链接 |

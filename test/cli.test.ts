@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,9 @@ describe("cli", () => {
     vi.restoreAllMocks();
     delete process.env.LURECHECK_FIXTURE_DIR;
     delete process.env.LURECHECK_NO_IOC;
+    delete process.env.LURECHECK_ALLOW_FILE;
+    delete process.env.XDG_CONFIG_HOME;
+    delete process.env.LURECHECK_LANG;
   });
 
   it("does not swallow flags belonging to the command passed to `lurecheck parse`", async () => {
@@ -288,6 +291,94 @@ describe("cli", () => {
       if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
       else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
       rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("manages persistent allowlist via `lurecheck allow add|list|remove` with TTY/--yes guardrail and owner-only permissions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-allow-"));
+    const allowFile = join(dir, "lurecheck", "allowlist");
+    process.env.LURECHECK_ALLOW_FILE = allowFile;
+
+    const origStdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    const origStdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const setTty = (val: boolean) => {
+      Object.defineProperty(process.stdin, "isTTY", { value: val, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: val, configurable: true });
+    };
+
+    try {
+      let stdout = "";
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        stdout += String(chunk);
+        return true;
+      });
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      // Help works in en and zh
+      expect(await main(["allow", "--help", "--lang", "en"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck allow add"));
+      expect(await main(["allow", "--help", "--lang", "zh"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("放行列表"));
+
+      // Non-interactive `add` without --yes is rejected in both en and zh
+      setTty(false);
+      expect(await main(["allow", "add", "Owner/Repo", "--lang", "en"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--yes"));
+      expect(await main(["allow", "add", "Owner/Repo", "--lang", "zh"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--yes"));
+
+      // `add --yes` persists canonical entries with owner-only permissions
+      expect(
+        await main([
+          "allow",
+          "add",
+          "--yes",
+          "https://github.com/Owner/Repo.git",
+          "npm:My-Pkg",
+          "pypi:Some_Tool",
+          "owner/repo",
+        ]),
+      ).toBe(0);
+      expect(readFileSync(allowFile, "utf8")).toBe("npm:my-pkg\nowner/repo\npypi:some-tool\n");
+      if (process.platform !== "win32") {
+        expect(statSync(allowFile).mode & 0o777).toBe(0o600);
+      }
+
+      // `list` displays canonical entries (plain and JSON)
+      stdout = "";
+      expect(await main(["allow", "list"])).toBe(0);
+      expect(stdout).toBe("npm:my-pkg\nowner/repo\npypi:some-tool\n");
+
+      stdout = "";
+      expect(await main(["allow", "list", "--json"])).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({
+        file: allowFile,
+        entries: ["npm:my-pkg", "owner/repo", "pypi:some-tool"],
+      });
+
+      // Interactive TTY allows `add` without `--yes`
+      setTty(true);
+      expect(await main(["allow", "add", "another/repo"])).toBe(0);
+      expect(readFileSync(allowFile, "utf8")).toBe("another/repo\nnpm:my-pkg\nowner/repo\npypi:some-tool\n");
+
+      // `remove` canonicalizes input and updates file
+      expect(await main(["allow", "remove", "https://github.com/OWNER/REPO", "pypi:some.tool"])).toBe(0);
+      expect(readFileSync(allowFile, "utf8")).toBe("another/repo\nnpm:my-pkg\n");
+
+      // Removing a target not present exits 0 without error
+      expect(await main(["allow", "remove", "missing/repo"])).toBe(0);
+
+      // Validation errors
+      expect(await main(["allow", "bogus"])).toBe(1);
+      expect(await main(["allow", "add", "--yes"])).toBe(1);
+      expect(await main(["allow", "remove"])).toBe(1);
+      expect(await main(["allow", "add", "--yes", "settings/tokens"])).toBe(1);
+      expect(await main(["allow", "list", "--bogus-flag"])).toBe(1);
+    } finally {
+      if (origStdinTty) Object.defineProperty(process.stdin, "isTTY", origStdinTty);
+      if (origStdoutTty) Object.defineProperty(process.stdout, "isTTY", origStdoutTty);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

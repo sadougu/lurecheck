@@ -1,8 +1,10 @@
 import {
   VERDICT_LABEL,
   detectLang,
+  loadAllowlist,
+  parseAllowlist,
   resultSubject
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-ELGMIJLR.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,7 +19,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-DCYYO3PP.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor"];
@@ -89,22 +91,6 @@ function reasonText(results, lang, opts = {}) {
 ${lines.join("\n\n")}
 ${tail}`;
 }
-function canonicalAllowKey(raw) {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = parseTarget(trimmed);
-  if (!parsed) return null;
-  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
-}
-function parseAllowlist(raw) {
-  const allow = /* @__PURE__ */ new Set();
-  if (!raw) return allow;
-  for (const part of raw.split(",")) {
-    const key = canonicalAllowKey(part);
-    if (key) allow.add(key);
-  }
-  return allow;
-}
 function isAllowlisted(r, allow) {
   if (allow.size === 0) return false;
   if (r.npmPackage) {
@@ -121,8 +107,10 @@ function isAllowlisted(r, allow) {
   const asked = parseTarget(r.target);
   return asked?.kind === "github" && allow.has(refKey(asked.ref));
 }
-function overrideHint(allowTargets, lang) {
-  return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u4EC5\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_ALLOW=${allowTargets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
+function overrideHint(allowTargets, lang, plugin) {
+  const cmd = plugin ? "npx lurecheck allow add" : "lurecheck allow add";
+  const targets = allowTargets.join(" ");
+  return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u6C38\u4E45\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8FD0\u884C ${cmd} ${targets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To allow this target, run ${cmd} ${targets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
 }
 function incompleteNotice(r, lang) {
   const subject = resultSubject(r);
@@ -157,7 +145,7 @@ function decideHookWithStderr(results, opts) {
   const unchecked = opts.uncheckedTargets ?? [];
   const isTruncated = unchecked.length > 0;
   const allow = opts.allow;
-  const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow))) : results;
+  const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !((r.verdict === "high" || r.verdict === "review") && isAllowlisted(r, allow))) : results;
   if (effective.length === 0 && !isTruncated) {
     return { stdout: opts.agent === "cursor" ? CURSOR_ALLOW_JSON : null, stderr: null };
   }
@@ -179,8 +167,8 @@ function decideHookWithStderr(results, opts) {
   if (isKnownMalicious || isHeuristicHigh || isReview) {
     const action = isKnownMalicious ? "deny" : isHeuristicHigh ? opts.highAction ?? "deny" : "ask";
     const reason = reasonText(effective, lang, reasonOpts);
-    const allowTargets = isHeuristicHigh ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))].join(",") : "";
-    const userHint = isHeuristicHigh && action === "deny" && allowTargets ? overrideHint(allowTargets, lang) : null;
+    const allowTargets = isHeuristicHigh ? [...new Set(effective.filter((r) => r.verdict === "high").map(inspectTarget))] : [];
+    const userHint = isHeuristicHigh && action === "deny" && allowTargets.length > 0 ? overrideHint(allowTargets, lang, opts.plugin) : null;
     if (opts.agent === "cursor") {
       const userMessage = userHint ? `${reason}
 ${userHint}` : reason;
@@ -190,15 +178,17 @@ ${userHint}` : reason;
       };
     }
     if (opts.agent === "codex") {
+      const deny = isKnownMalicious || isHeuristicHigh || isTruncated;
+      const codexHint = isHeuristicHigh && allowTargets.length > 0 ? overrideHint(allowTargets, lang, opts.plugin) : null;
       return {
-        stdout: isKnownMalicious || isHeuristicHigh || isTruncated ? JSON.stringify({
+        stdout: deny ? JSON.stringify({
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
             permissionDecision: "deny",
             permissionDecisionReason: reason
           }
         }) : null,
-        stderr: null
+        stderr: deny ? codexHint : reason
       };
     }
     return {
@@ -345,7 +335,7 @@ async function runHookOnInput(input, opts = {}) {
     return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: timedOut };
   }
   const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const allow = loadAllowlist();
   const { stdout, stderr } = decideHookWithStderr(results, {
     agent,
     mode,

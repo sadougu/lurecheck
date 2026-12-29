@@ -121,13 +121,13 @@ npx lurecheck scan
 |---|---|---|---|
 | `known-malicious` | 항상 거부 | 항상 거부 | 항상 거부 |
 | `high` | 거부 | 거부 | 거부 |
-| `review` | 확인 요청 | 확인 요청 | 통과¹ |
+| `review` | 확인 요청 | 확인 요청 | 통과 (경고는 stderr)¹ |
 | `incomplete` | 경고와 함께 통과 | 경고와 함께 통과 | 통과 (경고는 stderr) |
 | `no-lure-signals`, `not-found` | 표시 없음 | 표시 없음 | 표시 없음 |
 
 ¹ Codex 훅은 거부만 할 수 있고 확인을 요청할 수 없습니다. 따라서 Codex 자체의 승인 설정을 따릅니다.
 
-특정 `high` 대상만 통과시키려면 `LURECHECK_ALLOW=owner/repo`를 설정하세요. 차단 대신 확인을 받으려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code와 Cursor). 두 설정 모두 `known-malicious` 대상은 통과시키지 않습니다.
+특정 `high` 또는 `review` 대상을 에이전트 재시작 없이 영구적으로 통과시키려면 `lurecheck allow add owner/repo`를 실행하세요(현재 세션에만 적용하려면 `LURECHECK_ALLOW=owner/repo`). `high` 대상을 차단 대신 확인으로 바꾸려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code와 Cursor). 어떤 설정도 `known-malicious` 대상은 통과시키지 않습니다.
 
 명령 하나가 네 개 이상을 설치하면 처음 세 개를 확인한 뒤 여러분에게 확인을 요청합니다(Codex에서는 거부). lurecheck 자체에 오류가 나거나 15초를 넘기면 명령은 그대로 실행됩니다. 검사가 실패해도 작업을 막지 않습니다.
 
@@ -254,6 +254,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             명령이 무엇을 설치하는지 표시
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행
@@ -267,7 +268,8 @@ lurecheck update-ioc                          알려진 악성 저장소 목록 
 | 환경 변수 | 기본값 | 용도 |
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | GitHub 토큰. 먼저 발견된 것을 사용 |
-| `LURECHECK_ALLOW` | | `high`로 판정되어도 훅이 통과시킬 대상(쉼표로 구분) |
+| `LURECHECK_ALLOW` | | `high` 또는 `review`로 판정되어도 훅이 통과시킬 대상(쉼표로 구분) |
+| `LURECHECK_ALLOW_FILE` | `~/.config/lurecheck/allowlist` | 영구 허용 목록 파일, 한 줄에 대상 하나(`lurecheck allow`로 관리) |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask`로 설정하면 `high` 대상을 거부하지 않고 확인을 요청 |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | 훅 검사 제한 시간(밀리초) |
 | `LURECHECK_IOC_FILE` | | 직접 만든 차단 목록. 한 줄에 `owner/repo` 또는 URL 하나 |

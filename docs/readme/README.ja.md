@@ -121,13 +121,13 @@ npx lurecheck scan
 |---|---|---|---|
 | `known-malicious` | 常に拒否 | 常に拒否 | 常に拒否 |
 | `high` | 拒否 | 拒否 | 拒否 |
-| `review` | 確認を求める | 確認を求める | 通す¹ |
+| `review` | 確認を求める | 確認を求める | 通す（警告は stderr）¹ |
 | `incomplete` | 警告付きで通す | 警告付きで通す | 通す（警告は stderr） |
 | `no-lure-signals`、`not-found` | 何も表示しない | 何も表示しない | 何も表示しない |
 
 ¹ Codex のフックは拒否のみ可能で、確認を求めることはできません。そのため Codex 自身の承認設定に従います。
 
-特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。どちらを設定しても `known-malicious` は通りません。
+特定の `high` または `review` 対象をエージェント再起動なしで恒久的に通すには `lurecheck allow add owner/repo` を実行します（一時的に通す場合は `LURECHECK_ALLOW=owner/repo`）。`high` 対象を拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。いずれを設定しても `known-malicious` は通りません。
 
 1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。
 
@@ -254,6 +254,7 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             コマンドがインストールするものを表示
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動
@@ -267,7 +268,8 @@ lurecheck update-ioc                          既知の悪性リポジトリ一�
 | 環境変数 | 既定値 | 用途 |
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` | `gh auth token` | GitHub トークン。最初に見つかったものを使用 |
-| `LURECHECK_ALLOW` | | `high` 判定でもフックが通す対象（カンマ区切り） |
+| `LURECHECK_ALLOW` | | `high` や `review` 判定でもフックが通す対象（カンマ区切り） |
+| `LURECHECK_ALLOW_FILE` | `~/.config/lurecheck/allowlist` | 永続的な許可リストファイル。1 行に 1 対象（`lurecheck allow` で管理） |
 | `LURECHECK_HIGH_ACTION` | `deny` | `ask` にすると、`high` の対象を拒否せず確認を求める |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | フックの確認の制限時間（ミリ秒） |
 | `LURECHECK_IOC_FILE` | | 独自のブロックリスト。1 行に `owner/repo` か URL を 1 つ |

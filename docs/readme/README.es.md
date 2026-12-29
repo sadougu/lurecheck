@@ -121,13 +121,13 @@ Después ejecuta `/hooks` en Codex y marca el nuevo hook como de confianza. Code
 |---|---|---|---|
 | `known-malicious` | Rechaza siempre | Rechaza siempre | Rechaza siempre |
 | `high` | Rechaza | Rechaza | Rechaza |
-| `review` | Te pregunta | Te pregunta | Lo deja pasar¹ |
+| `review` | Te pregunta | Te pregunta | Lo deja pasar, aviso en stderr¹ |
 | `incomplete` | Lo deja pasar con un aviso | Lo deja pasar con un aviso | Lo deja pasar, aviso en stderr |
 | `no-lure-signals`, `not-found` | Sin mensajes | Sin mensajes | Sin mensajes |
 
 ¹ Los hooks de Codex pueden rechazar, pero no preguntar, así que decide la configuración de aprobación del propio Codex.
 
-Para dejar pasar un objetivo `high` concreto, define `LURECHECK_ALLOW=owner/repo`. Para que te pregunte en lugar de bloquear, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de las dos opciones desbloquea un objetivo `known-malicious`.
+Para dejar pasar un objetivo `high` o `review` de forma permanente sin reiniciar tu agente, ejecuta `lurecheck allow add owner/repo` (o define `LURECHECK_ALLOW=owner/repo` para una sesión). Para que te pregunte en lugar de bloquear en objetivos `high`, define `LURECHECK_HIGH_ACTION=ask` (Claude Code y Cursor). Ninguna de estas opciones desbloquea un objetivo `known-malicious`.
 
 Si un comando instala más de tres cosas, lurecheck comprueba las tres primeras y luego te pregunta, o lo rechaza en Codex. Si lurecheck falla o tarda más de 15 segundos, el comando se ejecuta: un fallo de la comprobación nunca bloquea tu trabajo.
 
@@ -254,6 +254,7 @@ La confianza nunca anula una regla decisiva. Tampoco cuenta cuando un paquete se
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             muestra qué instalaría un comando
 lurecheck hook [--agent claude|codex|cursor]  lee por stdin la entrada del hook de un agente
 lurecheck mcp                                 ejecuta el servidor MCP por stdio
@@ -267,7 +268,8 @@ lurecheck update-ioc                          actualiza las listas de maliciosos
 | Variable de entorno | Por defecto | Uso |
 |---|---|---|
 | `LURECHECK_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | `gh auth token` | Token de GitHub; se usa el primero que se encuentre |
-| `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar aunque sean `high` |
+| `LURECHECK_ALLOW` | | Objetivos, separados por comas, que el hook deja pasar cuando son `high` o `review` |
+| `LURECHECK_ALLOW_FILE` | `~/.config/lurecheck/allowlist` | Archivo persistente de permitidos, un objetivo por línea (gestionado con `lurecheck allow`) |
 | `LURECHECK_HIGH_ACTION` | `deny` | Con `ask`, el hook pregunta por los objetivos `high` en lugar de rechazarlos |
 | `LURECHECK_HOOK_TIMEOUT_MS` | `15000` | Tiempo máximo de una comprobación del hook, en milisegundos |
 | `LURECHECK_IOC_FILE` | | Tu propia lista de bloqueo, con un `owner/repo` o una URL por línea |

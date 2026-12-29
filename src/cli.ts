@@ -1,6 +1,12 @@
+import { canonicalAllowKey, defaultAllowlistFile, readAllowlistFile, writeAllowlistFile } from "./allowlist.js";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
+  allowHelpText,
+  cliAllowInvalidTargetError,
+  cliAllowMissingTargetError,
+  cliAllowNonInteractiveError,
+  cliAllowUnknownActionError,
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
@@ -26,6 +32,7 @@ interface Flags {
   langError: LangError | null;
   noIoc: boolean;
   scope: string | null;
+  yes: boolean;
   help: boolean;
   unknown: string[];
   positional: string[];
@@ -34,13 +41,14 @@ interface Flags {
 /** Looks like a BCP-47-ish language code (e.g. "en", "zh", "fr", "zh-CN"), not a repo/URL/flag. */
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 
-function parseFlags(args: string[]): Flags {
+function parseFlags(args: string[], opts: { allowYes?: boolean } = {}): Flags {
   const f: Flags = {
     json: false,
     lang: null,
     langError: null,
     noIoc: false,
     scope: null,
+    yes: false,
     help: false,
     unknown: [],
     positional: [],
@@ -56,6 +64,8 @@ function parseFlags(args: string[]): Flags {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (opts.allowYes && (a === "--yes" || a === "-y")) {
+      f.yes = true;
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -218,6 +228,142 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
   return failed ? 1 : 0;
 }
 
+function cmdAllow(args: string[]): number {
+  const flags = parseFlags(args, { allowYes: true });
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help || (flags.positional.length === 0 && flags.unknown.length === 0 && !flags.langError)) {
+    console.log(allowHelpText(lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("allow", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [
+    ...flags.unknown,
+    ...(flags.scope !== null ? ["--scope"] : []),
+    ...(flags.noIoc ? ["--no-ioc"] : []),
+  ];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("allow", unknown, lang));
+    return 1;
+  }
+
+  const [action, ...targets] = flags.positional;
+  if (action !== "add" && action !== "remove" && action !== "list") {
+    console.error(cliAllowUnknownActionError(action ?? "", lang));
+    return 1;
+  }
+
+  const filePath = defaultAllowlistFile();
+
+  if (action === "list") {
+    if (targets.length > 0) {
+      console.error(cliUnknownOptionsError("allow list", targets, lang));
+      return 1;
+    }
+    let entries: string[];
+    try {
+      entries = readAllowlistFile(filePath);
+    } catch (err) {
+      console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify({ file: filePath, entries }, null, 2)}\n`);
+    } else if (entries.length === 0) {
+      console.log(lang === "zh" ? `放行列表为空（${filePath}）。` : `Allowlist is empty (${filePath}).`);
+    } else {
+      process.stdout.write(`${entries.join("\n")}\n`);
+    }
+    return 0;
+  }
+
+  if (targets.length === 0) {
+    console.error(cliAllowMissingTargetError(action, lang));
+    return 1;
+  }
+
+  const canonical: string[] = [];
+  for (const raw of targets) {
+    const key = canonicalAllowKey(raw);
+    if (!key) {
+      console.error(cliAllowInvalidTargetError(raw, lang));
+      return 1;
+    }
+    if (!canonical.includes(key)) canonical.push(key);
+  }
+
+  if (action === "add") {
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!flags.yes && !interactive) {
+      console.error(cliAllowNonInteractiveError(lang));
+      return 1;
+    }
+    try {
+      const current = new Set(readAllowlistFile(filePath));
+      const added: string[] = [];
+      for (const key of canonical) {
+        if (!current.has(key)) {
+          current.add(key);
+          added.push(key);
+        }
+      }
+      writeAllowlistFile([...current], filePath);
+      if (flags.json) {
+        process.stdout.write(`${JSON.stringify({ file: filePath, added, entries: [...current].sort() }, null, 2)}\n`);
+      } else if (added.length > 0) {
+        console.log(
+          lang === "zh"
+            ? `已添加到放行列表（${filePath}）：${added.join("、")}`
+            : `Added to allowlist (${filePath}): ${added.join(", ")}`,
+        );
+      } else {
+        console.log(
+          lang === "zh"
+            ? `目标已在放行列表中（${filePath}）：${canonical.join("、")}`
+            : `Already in allowlist (${filePath}): ${canonical.join(", ")}`,
+        );
+      }
+      return 0;
+    } catch (err) {
+      console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+      return 1;
+    }
+  }
+
+  // action === "remove"
+  try {
+    const current = new Set(readAllowlistFile(filePath));
+    const removed: string[] = [];
+    for (const key of canonical) {
+      if (current.delete(key)) removed.push(key);
+    }
+    if (removed.length > 0) {
+      writeAllowlistFile([...current], filePath);
+    }
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify({ file: filePath, removed, entries: [...current].sort() }, null, 2)}\n`);
+    } else if (removed.length > 0) {
+      console.log(
+        lang === "zh"
+          ? `已从放行列表移除（${filePath}）：${removed.join("、")}`
+          : `Removed from allowlist (${filePath}): ${removed.join(", ")}`,
+      );
+    } else {
+      console.log(
+        lang === "zh"
+          ? `目标不在放行列表中（${filePath}）：${canonical.join("、")}`
+          : `Not in allowlist (${filePath}): ${canonical.join(", ")}`,
+      );
+    }
+    return 0;
+  } catch (err) {
+    console.error(`lurecheck allow: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -225,6 +371,8 @@ export async function main(argv: string[]): Promise<number> {
       return cmdCheck(parseFlags(rest));
     case "scan":
       return cmdScan(parseFlags(rest));
+    case "allow":
+      return cmdAllow(rest);
     case "parse":
       return cmdParse(rest);
     case "hook": {

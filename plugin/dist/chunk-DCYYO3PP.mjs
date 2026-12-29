@@ -32,6 +32,168 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
+// src/target.ts
+var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
+var REPO = "[A-Za-z0-9._-]{1,100}";
+var OWNER_RE = new RegExp(`^${OWNER}$`);
+var REPO_RE = new RegExp(`^${REPO}$`);
+var EMBEDDED_URL = /(?:git\+)?(?:https?|ssh|git):\/\/[^\s"'<>`|;(){}]+/gi;
+var SCP_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?(?:www\.)?github\.com\.?):(?!\d{1,5}\/+[^/]+\/+[^/])/i;
+var PROXIED_URL = /https?:\/\/(?:www\.|codeload\.)?github\.com[.:/].*|https?:\/\/raw\.githubusercontent\.com[.:/].*/i;
+var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
+var GITHUB_PAGE_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com"]);
+var GITHUB_ALL_HOSTS = /* @__PURE__ */ new Set([...GITHUB_PAGE_HOSTS, "raw.githubusercontent.com", "codeload.github.com"]);
+var GITHUB_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`, "i");
+var CODELOAD_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
+var RAW_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
+var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com\.?:/*(${OWNER})/+(${REPO})`, "i");
+var RESERVED_OWNERS = /* @__PURE__ */ new Set([
+  "orgs",
+  "organizations",
+  "settings",
+  "marketplace",
+  "topics",
+  "collections",
+  "trending",
+  "search",
+  "sponsors",
+  "features",
+  "about",
+  "login",
+  "join",
+  "signup",
+  "explore",
+  "notifications",
+  "apps",
+  "site",
+  "pricing",
+  "enterprise",
+  "security",
+  "advisories",
+  "readme",
+  "codespaces",
+  "issues",
+  "pulls",
+  "new",
+  "repos",
+  "users",
+  "account",
+  "dashboard",
+  "customer-stories",
+  "resources",
+  "solutions",
+  "team",
+  "events",
+  "contact"
+]);
+function normalizeHost(hostname) {
+  return hostname.toLowerCase().replace(/\.+$/, "");
+}
+function cleanRepoName(name) {
+  return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
+}
+function refFromMatch(owner, repo) {
+  if (!owner || !repo) return null;
+  if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
+  const r = cleanRepoName(repo);
+  if (!r || r === "." || r === "..") return null;
+  return { owner, repo: r };
+}
+function parseUrl(raw) {
+  try {
+    return new URL(raw.replace(/^git\+/i, "").replace(SCP_COLON, "$1/"));
+  } catch {
+    return null;
+  }
+}
+function refFromUrl(url, hosts) {
+  if (!hosts.has(normalizeHost(url.hostname))) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  let owner;
+  let rawRepo;
+  try {
+    owner = decodeURIComponent(segments[0]);
+    rawRepo = decodeURIComponent(segments[1]);
+  } catch {
+    return null;
+  }
+  const repo = cleanRepoName(rawRepo.replace(/[@,:&=+$!*~)\]].*$/s, ""));
+  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo)) return null;
+  return refFromMatch(owner, repo);
+}
+function refFromSchemeUrl(raw) {
+  const url = parseUrl(raw);
+  if (!url) return null;
+  const direct = refFromUrl(url, GITHUB_ALL_HOSTS);
+  if (direct || GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) return direct;
+  const proxied = url.pathname.match(PROXIED_URL);
+  const inner = proxied ? parseUrl(proxied[0]) : null;
+  return inner ? refFromUrl(inner, GITHUB_ALL_HOSTS) : null;
+}
+function githubWebUrlRef(s) {
+  const trimmed = s.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  const url = parseUrl(trimmed);
+  return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
+}
+function githubRefFromString(s) {
+  for (const m of s.matchAll(EMBEDDED_URL)) {
+    const ref = refFromSchemeUrl(m[0]);
+    if (ref) return ref;
+  }
+  const rest = s.replace(EMBEDDED_URL, " ");
+  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
+    const m = rest.match(re);
+    if (m) {
+      const ref = refFromMatch(m[1], m[2]);
+      if (ref) return ref;
+    }
+  }
+  return null;
+}
+var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
+var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
+var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
+var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+var PYPI_URL = /^https?:\/\/(?:www\.)?pypi\.org\/project\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\/|$|\?|#)/i;
+var PYPI_PREFIX_NAME = /^pypi:([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\[[^\]]*\])?(?:(?:===?|!=|~=|<=?|>=?|@)[^/]*)?$/i;
+function normalizePypiName(name) {
+  return name.replace(/[-_.]+/g, "-").toLowerCase();
+}
+function githubShortRefFromString(s) {
+  const m = s.trim().match(SHORT_REF);
+  return m ? refFromMatch(m[1], m[2]) : null;
+}
+function parseTarget(input) {
+  const raw = input.trim();
+  if (!raw) return null;
+  const npmUrl = raw.match(NPM_URL);
+  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
+  const pypiUrl = raw.match(PYPI_URL);
+  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
+  if (/github\.com|githubusercontent\.com/i.test(raw)) {
+    const ref = githubRefFromString(raw);
+    return ref ? { kind: "github", ref, raw } : null;
+  }
+  if (/^pypi:/i.test(raw)) {
+    const m = raw.match(PYPI_PREFIX_NAME);
+    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
+  }
+  if (raw.startsWith("npm:") || raw.startsWith("@")) {
+    const m = raw.match(NPM_NAME);
+    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
+  }
+  const short2 = githubShortRefFromString(raw);
+  if (short2) return { kind: "github", ref: short2, raw };
+  const npm = raw.match(NPM_NAME);
+  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
+  return null;
+}
+function refKey(ref) {
+  return `${ref.owner}/${ref.repo}`.toLowerCase();
+}
+
 // src/github/http.ts
 import { createHash } from "crypto";
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
@@ -697,6 +859,8 @@ function cliHelpText(version, lang) {
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck allow <add|remove|list> [\u76EE\u6807...] [--yes] [--json] [--lang en|zh]
+      \u7BA1\u7406 hook \u6301\u4E45\u5316\u653E\u884C\u5217\u8868\uFF08\u5BF9 high \u548C review \u751F\u6548\uFF0C\u4E0D\u5F71\u54CD known-malicious\uFF09
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
@@ -713,6 +877,8 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck allow <add|remove|list> [target...] [--yes] [--json] [--lang en|zh]
+      manage the persistent hook allowlist (applies to high and review, never known-malicious)
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -721,6 +887,45 @@ Usage
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function allowHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck allow add <\u76EE\u6807...> [--yes] [--json] [--lang en|zh]
+  lurecheck allow remove <\u76EE\u6807...> [--json] [--lang en|zh]
+  lurecheck allow list [--json] [--lang en|zh]
+
+\u8BF4\u660E
+  \u7BA1\u7406 hook \u7684\u6301\u4E45\u5316\u653E\u884C\u5217\u8868\u3002\u653E\u884C\u76EE\u6807\u53EF\u8DF3\u8FC7 high \u4E0E review \u63D0\u793A\uFF0C\u4F46\u65E0\u6CD5\u7ED5\u8FC7 known-malicious\u3002
+  \u975E\u4EA4\u4E92\u5F0F\u7EC8\u7AEF\u4E0B\u6267\u884C \`add\` \u9700\u663E\u5F0F\u4F20\u5165 --yes\u3002
+
+\u73AF\u5883\u53D8\u91CF
+  LURECHECK_ALLOW_FILE   \u653E\u884C\u5217\u8868\u6587\u4EF6\u8DEF\u5F84\uFF08\u9ED8\u8BA4\uFF1A$XDG_CONFIG_HOME/lurecheck/allowlist \u6216 ~/.config/lurecheck/allowlist\uFF09`;
+  }
+  return `Usage
+  lurecheck allow add <target...> [--yes] [--json] [--lang en|zh]
+  lurecheck allow remove <target...> [--json] [--lang en|zh]
+  lurecheck allow list [--json] [--lang en|zh]
+
+Description
+  Manage the persistent hook allowlist. Allowlisted targets bypass high and review prompts,
+  but known-malicious targets are never bypassed.
+  Running \`add\` without an interactive terminal requires --yes.
+
+Environment
+  LURECHECK_ALLOW_FILE   Allowlist file path (default: $XDG_CONFIG_HOME/lurecheck/allowlist or ~/.config/lurecheck/allowlist)`;
+}
+function cliAllowUnknownActionError(action, lang) {
+  return lang === "zh" ? `lurecheck allow: \u4E0D\u652F\u6301\u7684\u5B50\u547D\u4EE4 "${action}"\uFF08\u5E94\u4E3A add\u3001remove \u6216 list\uFF09\u3002` : `lurecheck allow: unknown action "${action}" (expected add, remove, or list).`;
+}
+function cliAllowMissingTargetError(action, lang) {
+  return lang === "zh" ? `lurecheck allow ${action}: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck allow ${action} owner/repo` : `lurecheck allow ${action}: give at least one target, e.g. lurecheck allow ${action} owner/repo`;
+}
+function cliAllowInvalidTargetError(raw, lang) {
+  return lang === "zh" ? `lurecheck allow: \u65E0\u6548\u76EE\u6807 "${raw}"\uFF08\u5E94\u4E3A owner/repo\u3001GitHub URL\u3001npm:<\u5305\u540D> \u6216 pypi:<\u5305\u540D>\uFF09\u3002` : `lurecheck allow: invalid target "${raw}" (expected owner/repo, a GitHub URL, npm:<package>, or pypi:<package>).`;
+}
+function cliAllowNonInteractiveError(lang) {
+  return lang === "zh" ? "lurecheck allow add: \u9700\u8981\u5728\u4EA4\u4E92\u5F0F\u7EC8\u7AEF\u4E2D\u8FD0\u884C\uFF0C\u6216\u663E\u5F0F\u4F20\u5165 --yes \u4EE5\u4FEE\u6539\u653E\u884C\u5217\u8868\u3002" : "lurecheck allow add: requires an interactive terminal or --yes to modify the allowlist.";
 }
 function hookHelpText(lang) {
   if (lang === "zh") {
@@ -740,7 +945,8 @@ function hookHelpText(lang) {
   GITHUB_TOKEN / GH_TOKEN     \u63D0\u9AD8 GitHub API \u989D\u5EA6\uFF0860 \u2192 5,000 \u6B21/\u5C0F\u65F6\uFF09
   LURECHECK_HOOK_TIMEOUT_MS   \u94A9\u5B50\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 15000\uFF09
   LURECHECK_HIGH_ACTION       \u9AD8\u98CE\u9669\u5904\u7406\u65B9\u5F0F\uFF1Adeny\uFF08\u9ED8\u8BA4\uFF09\u6216 ask
-  LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u9AD8\u98CE\u9669\u751F\u6548\uFF09`;
+  LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u5BF9 high \u548C review \u751F\u6548\uFF0C\u4E0D\u5F71\u54CD known-malicious\uFF09
+  LURECHECK_ALLOW_FILE        \u6301\u4E45\u5316\u653E\u884C\u5217\u8868\u6587\u4EF6\u8DEF\u5F84\uFF08\u9ED8\u8BA4\uFF1A~/.config/lurecheck/allowlist\uFF0C\u53EF\u7528 lurecheck allow \u7BA1\u7406\uFF09`;
   }
   return `Usage
   lurecheck hook [--agent claude|codex|cursor] [--plugin]
@@ -758,7 +964,8 @@ Environment
   GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 \u2192 5,000 requests/hour)
   LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
   LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
-  LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
+  LURECHECK_ALLOW             Comma-separated allowlist for high and review targets (never known-malicious)
+  LURECHECK_ALLOW_FILE        Persistent allowlist file path (default: ~/.config/lurecheck/allowlist, managed by lurecheck allow)`;
 }
 function cliInvalidAgentError(value, validAgents, lang) {
   if (value === null) {
@@ -780,168 +987,6 @@ function cliLangError(command, value, lang) {
     return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
   }
   return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
-}
-
-// src/target.ts
-var OWNER = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})";
-var REPO = "[A-Za-z0-9._-]{1,100}";
-var OWNER_RE = new RegExp(`^${OWNER}$`);
-var REPO_RE = new RegExp(`^${REPO}$`);
-var EMBEDDED_URL = /(?:git\+)?(?:https?|ssh|git):\/\/[^\s"'<>`|;(){}]+/gi;
-var SCP_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?(?:www\.)?github\.com\.?):(?!\d{1,5}\/+[^/]+\/+[^/])/i;
-var PROXIED_URL = /https?:\/\/(?:www\.|codeload\.)?github\.com[.:/].*|https?:\/\/raw\.githubusercontent\.com[.:/].*/i;
-var HTTP_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
-var GITHUB_PAGE_HOSTS = /* @__PURE__ */ new Set(["github.com", "www.github.com"]);
-var GITHUB_ALL_HOSTS = /* @__PURE__ */ new Set([...GITHUB_PAGE_HOSTS, "raw.githubusercontent.com", "codeload.github.com"]);
-var GITHUB_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])(?:www\.)?github\.com\.?/+(${OWNER})/+(${REPO})`, "i");
-var CODELOAD_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])codeload\.github\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
-var RAW_BARE_URL = new RegExp(String.raw`(?<![\w./:@-])raw\.githubusercontent\.com\.?/+(${OWNER})/+(${REPO})/`, "i");
-var SSH_URL = new RegExp(String.raw`(?<![\w.-])git@github\.com\.?:/*(${OWNER})/+(${REPO})`, "i");
-var RESERVED_OWNERS = /* @__PURE__ */ new Set([
-  "orgs",
-  "organizations",
-  "settings",
-  "marketplace",
-  "topics",
-  "collections",
-  "trending",
-  "search",
-  "sponsors",
-  "features",
-  "about",
-  "login",
-  "join",
-  "signup",
-  "explore",
-  "notifications",
-  "apps",
-  "site",
-  "pricing",
-  "enterprise",
-  "security",
-  "advisories",
-  "readme",
-  "codespaces",
-  "issues",
-  "pulls",
-  "new",
-  "repos",
-  "users",
-  "account",
-  "dashboard",
-  "customer-stories",
-  "resources",
-  "solutions",
-  "team",
-  "events",
-  "contact"
-]);
-function normalizeHost(hostname) {
-  return hostname.toLowerCase().replace(/\.+$/, "");
-}
-function cleanRepoName(name) {
-  return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
-}
-function refFromMatch(owner, repo) {
-  if (!owner || !repo) return null;
-  if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
-  const r = cleanRepoName(repo);
-  if (!r || r === "." || r === "..") return null;
-  return { owner, repo: r };
-}
-function parseUrl(raw) {
-  try {
-    return new URL(raw.replace(/^git\+/i, "").replace(SCP_COLON, "$1/"));
-  } catch {
-    return null;
-  }
-}
-function refFromUrl(url, hosts) {
-  if (!hosts.has(normalizeHost(url.hostname))) return null;
-  const segments = url.pathname.split("/").filter(Boolean);
-  if (segments.length < 2) return null;
-  let owner;
-  let rawRepo;
-  try {
-    owner = decodeURIComponent(segments[0]);
-    rawRepo = decodeURIComponent(segments[1]);
-  } catch {
-    return null;
-  }
-  const repo = cleanRepoName(rawRepo.replace(/[@,:&=+$!*~)\]].*$/s, ""));
-  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo)) return null;
-  return refFromMatch(owner, repo);
-}
-function refFromSchemeUrl(raw) {
-  const url = parseUrl(raw);
-  if (!url) return null;
-  const direct = refFromUrl(url, GITHUB_ALL_HOSTS);
-  if (direct || GITHUB_ALL_HOSTS.has(normalizeHost(url.hostname))) return direct;
-  const proxied = url.pathname.match(PROXIED_URL);
-  const inner = proxied ? parseUrl(proxied[0]) : null;
-  return inner ? refFromUrl(inner, GITHUB_ALL_HOSTS) : null;
-}
-function githubWebUrlRef(s) {
-  const trimmed = s.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
-  const url = parseUrl(trimmed);
-  return url && HTTP_PROTOCOLS.has(url.protocol) ? refFromUrl(url, GITHUB_PAGE_HOSTS) : null;
-}
-function githubRefFromString(s) {
-  for (const m of s.matchAll(EMBEDDED_URL)) {
-    const ref = refFromSchemeUrl(m[0]);
-    if (ref) return ref;
-  }
-  const rest = s.replace(EMBEDDED_URL, " ");
-  for (const re of [SSH_URL, RAW_BARE_URL, CODELOAD_BARE_URL, GITHUB_BARE_URL]) {
-    const m = rest.match(re);
-    if (m) {
-      const ref = refFromMatch(m[1], m[2]);
-      if (ref) return ref;
-    }
-  }
-  return null;
-}
-var SHORT_REF = new RegExp(`^(?:(?:github|gh):)?(${OWNER})/(${REPO})(?:#.*)?$`, "i");
-var NPM_URL = /^https?:\/\/(?:www\.)?npmjs\.com\/package\/((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:\/|$|\?|#)/i;
-var NPM_NAME = /^(?:npm:)?((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@[^/]+)?$/i;
-var PYPI_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
-var PYPI_URL = /^https?:\/\/(?:www\.)?pypi\.org\/project\/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\/|$|\?|#)/i;
-var PYPI_PREFIX_NAME = /^pypi:([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\[[^\]]*\])?(?:(?:===?|!=|~=|<=?|>=?|@)[^/]*)?$/i;
-function normalizePypiName(name) {
-  return name.replace(/[-_.]+/g, "-").toLowerCase();
-}
-function githubShortRefFromString(s) {
-  const m = s.trim().match(SHORT_REF);
-  return m ? refFromMatch(m[1], m[2]) : null;
-}
-function parseTarget(input) {
-  const raw = input.trim();
-  if (!raw) return null;
-  const npmUrl = raw.match(NPM_URL);
-  if (npmUrl?.[1]) return { kind: "npm", name: npmUrl[1].toLowerCase(), raw };
-  const pypiUrl = raw.match(PYPI_URL);
-  if (pypiUrl?.[1]) return { kind: "pypi", name: normalizePypiName(pypiUrl[1]), raw };
-  if (/github\.com|githubusercontent\.com/i.test(raw)) {
-    const ref = githubRefFromString(raw);
-    return ref ? { kind: "github", ref, raw } : null;
-  }
-  if (/^pypi:/i.test(raw)) {
-    const m = raw.match(PYPI_PREFIX_NAME);
-    return m?.[1] ? { kind: "pypi", name: normalizePypiName(m[1]), raw } : null;
-  }
-  if (raw.startsWith("npm:") || raw.startsWith("@")) {
-    const m = raw.match(NPM_NAME);
-    return m?.[1] ? { kind: "npm", name: m[1].toLowerCase(), raw } : null;
-  }
-  const short2 = githubShortRefFromString(raw);
-  if (short2) return { kind: "github", ref: short2, raw };
-  const npm = raw.match(NPM_NAME);
-  if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
-  return null;
-}
-function refKey(ref) {
-  return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
 
 // src/parse-command.ts
@@ -4626,6 +4671,10 @@ export {
   __commonJS,
   __export,
   __toESM,
+  githubWebUrlRef,
+  githubRefFromString,
+  parseTarget,
+  refKey,
   defaultCacheDir,
   Http,
   mapLimited,
@@ -4634,16 +4683,17 @@ export {
   formatCollectorName,
   localizeCheckError,
   cliHelpText,
+  allowHelpText,
+  cliAllowUnknownActionError,
+  cliAllowMissingTargetError,
+  cliAllowInvalidTargetError,
+  cliAllowNonInteractiveError,
   hookHelpText,
   cliInvalidAgentError,
   cliUnknownOptionsError,
   cliMissingTargetError,
   cliInvalidScopeError,
   cliLangError,
-  githubWebUrlRef,
-  githubRefFromString,
-  parseTarget,
-  refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   extractTargets,

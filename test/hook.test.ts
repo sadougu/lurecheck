@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultAllowlistFile, loadAllowlist, parseAllowlistFileContent } from "../src/allowlist.js";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import {
@@ -229,56 +231,162 @@ describe("decideHook", () => {
     }
   });
 
-  it("shows LURECHECK_ALLOW and LURECHECK_HIGH_ACTION=ask hints to the user on heuristic high deny only, and never to the agent or on known-malicious", () => {
+  it("shows allow add and LURECHECK_HIGH_ACTION=ask hints to the user on heuristic high deny only, and never to the agent or on known-malicious", () => {
     const HIGH_HINT = "LURECHECK_HIGH_ACTION";
-    const ALLOW_HINT = "LURECHECK_ALLOW";
+    const ALLOW_CMD = "lurecheck allow add";
     for (const lang of ["en", "zh"] as const) {
       const claude = parse(decideHook([result("high")], { ...base, lang }));
       expect(claude.hookSpecificOutput.permissionDecision).toBe("deny");
-      expect(claude.systemMessage).toContain(`${ALLOW_HINT}=x/y`);
+      expect(claude.systemMessage).toContain(`${ALLOW_CMD} x/y`);
+      expect(claude.systemMessage).not.toContain(`npx ${ALLOW_CMD}`);
       expect(claude.systemMessage).toContain(`${HIGH_HINT}=ask`);
       expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(HIGH_HINT);
-      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(ALLOW_HINT);
+      expect(JSON.stringify(claude.hookSpecificOutput)).not.toContain(ALLOW_CMD);
+
+      const claudePlugin = parse(decideHook([result("high")], { ...base, lang, plugin: true }));
+      expect(claudePlugin.systemMessage).toContain(`npx ${ALLOW_CMD} x/y`);
+      expect(claudePlugin.systemMessage).toContain(`${HIGH_HINT}=ask`);
+      expect(JSON.stringify(claudePlugin.hookSpecificOutput)).not.toContain(ALLOW_CMD);
 
       const cursor = parse(decideHook([result("high")], { ...base, lang, agent: "cursor" }));
       expect(cursor.permission).toBe("deny");
-      expect(cursor.user_message).toContain(`${ALLOW_HINT}=x/y`);
+      expect(cursor.user_message).toContain(`${ALLOW_CMD} x/y`);
       expect(cursor.user_message).toContain(`${HIGH_HINT}=ask`);
       expect(cursor.agent_message).not.toContain(HIGH_HINT);
-      expect(cursor.agent_message).not.toContain(ALLOW_HINT);
+      expect(cursor.agent_message).not.toContain(ALLOW_CMD);
 
-      const codex = decideHook([result("high")], { ...base, lang, agent: "codex" }) ?? "";
-      expect(codex).not.toContain(HIGH_HINT);
-      expect(codex).not.toContain(ALLOW_HINT);
+      const codex = decideHookWithStderr([result("high")], { ...base, lang, agent: "codex" });
+      expect(codex.stdout).not.toBeNull();
+      expect(codex.stdout).not.toContain(HIGH_HINT);
+      expect(codex.stdout).not.toContain(ALLOW_CMD);
+      expect(codex.stderr).toContain(`${ALLOW_CMD} x/y`);
+      expect(codex.stderr).toContain(`${HIGH_HINT}=ask`);
+
+      const codexPlugin = decideHookWithStderr([result("high")], { ...base, lang, agent: "codex", plugin: true });
+      expect(codexPlugin.stdout).not.toContain(ALLOW_CMD);
+      expect(codexPlugin.stderr).toContain(`npx ${ALLOW_CMD} x/y`);
 
       // known-malicious cannot be bypassed or downgraded, so no override hint is emitted anywhere.
       for (const agent of ["claude", "cursor", "codex"] as const) {
-        const out = decideHook([result("known-malicious")], { ...base, lang, agent }) ?? "";
-        expect(out).not.toContain(HIGH_HINT);
-        expect(out).not.toContain(ALLOW_HINT);
+        const out = decideHookWithStderr([result("known-malicious")], { ...base, lang, agent });
+        expect(out.stdout ?? "").not.toContain(HIGH_HINT);
+        expect(out.stdout ?? "").not.toContain(ALLOW_CMD);
+        expect(out.stderr).toBeNull();
         // Mixed heuristic high + known-malicious must also omit hints.
-        const mixed =
-          decideHook(
-            [result("high", { target: "a/b", repo: "a/b" }), result("known-malicious", { target: "c/d", repo: "c/d" })],
-            { ...base, lang, agent },
-          ) ?? "";
-        expect(mixed).not.toContain(HIGH_HINT);
-        expect(mixed).not.toContain(ALLOW_HINT);
+        const mixed = decideHookWithStderr(
+          [result("high", { target: "a/b", repo: "a/b" }), result("known-malicious", { target: "c/d", repo: "c/d" })],
+          { ...base, lang, agent },
+        );
+        expect(mixed.stdout ?? "").not.toContain(HIGH_HINT);
+        expect(mixed.stdout ?? "").not.toContain(ALLOW_CMD);
+        expect(mixed.stderr).toBeNull();
       }
 
       // Nothing to relax when the command is not hard-blocked.
       for (const agent of ["claude", "cursor", "codex"] as const) {
-        const reviewOut = decideHook([result("review")], { ...base, lang, agent }) ?? "";
-        expect(reviewOut).not.toContain(HIGH_HINT);
-        expect(reviewOut).not.toContain(ALLOW_HINT);
+        const reviewOut = decideHookWithStderr([result("review")], { ...base, lang, agent });
+        expect(reviewOut.stdout ?? "").not.toContain(HIGH_HINT);
+        expect(reviewOut.stdout ?? "").not.toContain(ALLOW_CMD);
+        expect(reviewOut.stderr ?? "").not.toContain(HIGH_HINT);
+        expect(reviewOut.stderr ?? "").not.toContain(ALLOW_CMD);
       }
       const askOut = decideHook([result("high")], { ...base, lang, highAction: "ask" }) ?? "";
       expect(askOut).not.toContain(HIGH_HINT);
-      expect(askOut).not.toContain(ALLOW_HINT);
+      expect(askOut).not.toContain(ALLOW_CMD);
       const ctxOut = decideHook([result("high")], { ...base, lang, mode: "context" }) ?? "";
       expect(ctxOut).not.toContain(HIGH_HINT);
-      expect(ctxOut).not.toContain(ALLOW_HINT);
+      expect(ctxOut).not.toContain(ALLOW_CMD);
     }
+  });
+
+  it("emits Codex stderr warnings for non-truncated review verdicts and keeps stdout null", () => {
+    for (const lang of ["en", "zh"] as const) {
+      const review = decideHookWithStderr([result("review")], { ...base, lang, agent: "codex" });
+      expect(review.stdout).toBeNull();
+      expect(review.stderr).toContain("[lurecheck]");
+      expect(review.stderr).toContain("x/y");
+      expect(review.stderr).toContain("lurecheck check x/y");
+      expect(review.stderr).not.toContain("lurecheck allow add");
+
+      const unchecked = [
+        { kind: "github" as const, ref: { owner: "other", repo: "extra" }, raw: "https://github.com/other/extra" },
+      ];
+      const truncatedReview = decideHookWithStderr([result("review")], {
+        ...base,
+        lang,
+        agent: "codex",
+        uncheckedTargets: unchecked,
+      });
+      expect(parse(truncatedReview.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(truncatedReview.stderr).toBeNull();
+    }
+  });
+
+  it("bypasses allowlisted review targets across Claude, Cursor, and Codex while preserving provenance checks", () => {
+    const reviewRepo = result("review", { target: "x/y", repo: "x/y" });
+    const allow = parseAllowlist("x/y");
+    expect(decideHookWithStderr([reviewRepo], { ...base, agent: "claude", allow })).toEqual({
+      stdout: null,
+      stderr: null,
+    });
+    expect(decideHookWithStderr([reviewRepo], { ...base, agent: "cursor", allow })).toEqual({
+      stdout: JSON.stringify({ permission: "allow" }),
+      stderr: null,
+    });
+    expect(decideHookWithStderr([reviewRepo], { ...base, agent: "codex", allow })).toEqual({
+      stdout: null,
+      stderr: null,
+    });
+
+    // Genuine npm/PyPI package rated review is bypassed by package allowlist or verified repo allowlist.
+    const npmReview = result("review", { target: "my-pkg", repo: "org/my-pkg", npmPackage: "my-pkg" });
+    expect(decideHookWithStderr([npmReview], { ...base, allow: parseAllowlist("npm:my-pkg") })).toEqual({
+      stdout: null,
+      stderr: null,
+    });
+    expect(decideHookWithStderr([npmReview], { ...base, agent: "codex", allow: parseAllowlist("org/my-pkg") })).toEqual(
+      { stdout: null, stderr: null },
+    );
+
+    // Spoofed npm or PyPI package rated review cannot be bypassed via repo allowlist.
+    const spoofedNpm = spoofedNpmResult("review");
+    expect(
+      parse(decideHook([spoofedNpm], { ...base, allow: parseAllowlist("github/github-mcp-server") })).hookSpecificOutput
+        .permissionDecision,
+    ).toBe("ask");
+
+    const spoofedPypi = result("review", {
+      target: "evil-py",
+      pypiPackage: "evil-py",
+      repo: "x/y",
+      evidence: [
+        {
+          ruleId: "PYPI_REPOSITORY_MISMATCH",
+          severity: "signal",
+          weight: 40,
+          title: { en: "Mismatch", zh: "不匹配" },
+          detail: { en: "Mismatch", zh: "不匹配" },
+        },
+      ],
+    });
+    expect(
+      parse(decideHook([spoofedPypi], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput.permissionDecision,
+    ).toBe("ask");
+
+    // Missing readme or tree coverage prevents repo allowlist from covering an npm/PyPI review target.
+    const missingTree = result("review", {
+      target: "my-pkg",
+      npmPackage: "my-pkg",
+      repo: "x/y",
+      coverage: { complete: false, missing: ["tree"] },
+    });
+    expect(
+      parse(decideHook([missingTree], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput.permissionDecision,
+    ).toBe("ask");
+
+    // WebFetch (context mode) ignores allowlist for review too.
+    const ctx = parse(decideHook([reviewRepo], { ...base, mode: "context", allow }));
+    expect(ctx.hookSpecificOutput.additionalContext).toContain("Lure");
   });
 
   it("always hard-denies known-malicious across all agents, ignoring LURECHECK_ALLOW and LURECHECK_HIGH_ACTION", () => {
@@ -404,7 +512,7 @@ describe("decideHook", () => {
     expect(partialHigh.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(partialHigh.hookSpecificOutput.permissionDecisionReason).toContain("b/blocked");
     expect(partialHigh.hookSpecificOutput.permissionDecisionReason).not.toContain("a/allowed");
-    expect(partialHigh.systemMessage).toContain("LURECHECK_ALLOW=b/blocked");
+    expect(partialHigh.systemMessage).toContain("lurecheck allow add b/blocked");
     expect(partialHigh.systemMessage).not.toContain("a/allowed");
 
     // allowlisted high + review -> falls back to review (ask on Claude/Cursor, null on Codex)
@@ -791,7 +899,81 @@ describe("runHookOnInput", () => {
   afterEach(() => {
     delete process.env.CLAUDE_PLUGIN_ROOT;
     delete process.env.LURECHECK_ALLOW;
+    delete process.env.LURECHECK_ALLOW_FILE;
+    delete process.env.XDG_CONFIG_HOME;
     delete process.env.LURECHECK_HIGH_ACTION;
+  });
+
+  it("loads allowlist entries from LURECHECK_ALLOW_FILE and XDG_CONFIG_HOME and fails open on file errors", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-hook-allow-"));
+    try {
+      const allowFile = join(dir, "allowlist");
+      writeFileSync(
+        allowFile,
+        [
+          "# Trusted packages and repos",
+          "",
+          "https://github.com/Owner/Trusted-Repo.git # personal note",
+          "npm:Genuine-Pkg",
+          "not a valid target!",
+          "pypi:My_Tool",
+        ].join("\n"),
+        "utf8",
+      );
+
+      expect(parseAllowlistFileContent(readFileSync(allowFile, "utf8"))).toEqual([
+        "owner/trusted-repo",
+        "npm:genuine-pkg",
+        "pypi:my-tool",
+      ]);
+
+      // XDG_CONFIG_HOME resolution
+      expect(defaultAllowlistFile({ XDG_CONFIG_HOME: dir })).toBe(join(dir, "lurecheck", "allowlist"));
+      expect(defaultAllowlistFile({ LURECHECK_ALLOW_FILE: allowFile, XDG_CONFIG_HOME: dir })).toBe(allowFile);
+
+      // Merges env + file
+      const merged = loadAllowlist({ LURECHECK_ALLOW: "extra/repo", LURECHECK_ALLOW_FILE: allowFile });
+      expect(merged).toEqual(new Set(["extra/repo", "owner/trusted-repo", "npm:genuine-pkg", "pypi:my-tool"]));
+
+      // Fail-open when file is missing or unreadable (directory path)
+      expect(loadAllowlist({ LURECHECK_ALLOW: "extra/repo", LURECHECK_ALLOW_FILE: join(dir, "missing") })).toEqual(
+        new Set(["extra/repo"]),
+      );
+      expect(loadAllowlist({ LURECHECK_ALLOW: "extra/repo", LURECHECK_ALLOW_FILE: dir })).toEqual(
+        new Set(["extra/repo"]),
+      );
+
+      // runHookOnInput honors file changes without env edits
+      process.env.LURECHECK_ALLOW_FILE = allowFile;
+      const fakeChecker = {
+        check: vi.fn(async () => result("review", { target: "owner/trusted-repo", repo: "owner/trusted-repo" })),
+      } as unknown as Checker;
+
+      const allowed = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/owner/trusted-repo" } },
+        { checker: fakeChecker, agent: "claude", lang: "en" },
+      );
+      expect(allowed.stdout).toBeNull();
+      expect(allowed.stderr).toBeUndefined();
+
+      // Remove entry from file -> next hook run prompts without env changes
+      writeFileSync(allowFile, "", "utf8");
+      const prompted = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/owner/trusted-repo" } },
+        { checker: fakeChecker, agent: "claude", lang: "en" },
+      );
+      expect(parse(prompted.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+
+      // Unreadable allowlist path (directory) fails open and still checks normally
+      process.env.LURECHECK_ALLOW_FILE = dir;
+      const failOpen = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "git clone https://github.com/owner/trusted-repo" } },
+        { checker: fakeChecker, agent: "claude", lang: "en" },
+      );
+      expect(parse(failOpen.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("detects plugin execution via CLAUDE_PLUGIN_ROOT and preserves npmPackage on timeout", async () => {
@@ -868,8 +1050,8 @@ describe("runHookOnInput", () => {
     expect(reason).toContain("npx lurecheck check npm:evil-mcp");
     expect(reason).not.toMatch(/(?<!npx )lurecheck check/);
     expect(reason).not.toContain("LURECHECK_HIGH_ACTION");
-    expect(reason).not.toContain("LURECHECK_ALLOW");
-    expect(out.systemMessage).toContain("LURECHECK_ALLOW=npm:evil-mcp");
+    expect(reason).not.toContain("lurecheck allow");
+    expect(out.systemMessage).toContain("npx lurecheck allow add npm:evil-mcp");
     expect(out.systemMessage).toContain("LURECHECK_HIGH_ACTION=ask");
   });
 
