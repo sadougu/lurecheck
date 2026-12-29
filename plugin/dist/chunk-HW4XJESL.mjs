@@ -4051,6 +4051,10 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
 
 // src/collect.ts
 var MAX_README_BYTES = 512 * 1024;
+var IMPERSONATION_MAX_STARS = 5e4;
+function skipsImpersonation(meta) {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
 function parseMeta(j) {
   return {
     fullName: j.full_name,
@@ -4129,7 +4133,7 @@ async function nullIfBlocked(probe) {
   }
 }
 async function findImpersonation(gh, meta, commits) {
-  if (meta.fork || meta.stars >= 5e4) return null;
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
   const foreign = commits?.find(
@@ -4277,6 +4281,7 @@ async function collectRepo(ref, deps) {
       note(name, err);
     }
   };
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
   const parallelTasks = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
@@ -4286,7 +4291,7 @@ async function collectRepo(ref, deps) {
       data.readme = raw.length > MAX_README_BYTES ? raw.slice(0, MAX_README_BYTES) : raw;
     }),
     runTask("commits", async () => {
-      const list = await gh.json(`${base}/commits?per_page=100`);
+      const list = await gh.json(`${base}/commits?per_page=${commitsPerPage}`);
       data.commits = list ? parseCommits(list) : [];
     }).then(() => {
       if (gh.signal?.aborted) {
