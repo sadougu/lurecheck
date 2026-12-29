@@ -777,6 +777,15 @@ export class Http {
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
 
+  /** Returns the on-disk `fetchedAt` timestamp for a 200 cache entry without touching memory cache or network. */
+  async diskCacheFetchedAt(url: string, headers: Record<string, string> = {}): Promise<number | null> {
+    if (!this.cacheDir) return null;
+    const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const entry = await this.readCache(cacheKeyFor(url, accept, authed));
+    return entry && entry.status === 200 ? entry.fetchedAt : null;
+  }
+
   private async readCache(cacheKey: string): Promise<CacheEntry | null> {
     if (!this.cacheDir) return null;
     const file = join(this.cacheDir, "http", `${cacheKey}.json`);

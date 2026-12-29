@@ -11,7 +11,7 @@ import {
 } from "./i18n.js";
 import { runRules } from "./rules.js";
 import { decide, emptyScoreBreakdown } from "./score.js";
-import { IocStore } from "./sources/ioc.js";
+import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { parseTarget } from "./target.js";
 import type { CheckResult, Localized, RepoData, RepoRef, Target } from "./types.js";
@@ -176,6 +176,8 @@ export class Checker {
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
   private iocNeedsRetry = false;
+  private iocRetrySources: string[] = [];
+  private iocDiskCheckPromise: Promise<IocStore | null> | null = null;
   private readonly fixedIoc: boolean;
   private readonly iocDisabled: boolean;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -190,25 +192,54 @@ export class Checker {
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
 
+  private startIocLoad(): Promise<IocStore | null> {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
+      .then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) {
+          this.iocLoadedAt = Date.now();
+          this.iocRetrySources = [...store.failed, ...store.stale];
+        }
+        return store;
+      })
+      .catch(() => {
+        this.iocNeedsRetry = true;
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+        return null;
+      });
+    this.iocPromise = p;
+    return p;
+  }
+
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
     if (this.fixedIoc) return this.iocPromise!;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
-        .then((store) => {
-          this.iocNeedsRetry = store.needsRetry;
-          if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-          return store;
-        })
-        .catch(() => {
-          this.iocNeedsRetry = true;
-          this.iocLoadedAt = Date.now();
-          return null;
-        });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds)
+          .then((refreshed) => {
+            if (refreshed && this.iocPromise === currentPromise) {
+              return this.startIocLoad();
+            }
+            return this.iocPromise!;
+          })
+          .finally(() => {
+            this.iocDiskCheckPromise = null;
+          });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
