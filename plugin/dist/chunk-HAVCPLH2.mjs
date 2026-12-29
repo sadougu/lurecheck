@@ -2106,6 +2106,8 @@ var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
+var SEARCH_RESET_MAX_WAIT_MS = 7e4;
+var SEARCH_RESET_BUFFER_MS = 1500;
 function discoverEnvToken(env = process.env) {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
@@ -2284,6 +2286,14 @@ var GitHubClient = class _GitHubClient {
     }
     return resource;
   }
+  async waitForSearchReset(resource, allowRetry) {
+    if (resource !== "search" || !this.waitOnSearchLimit || !allowRetry) return false;
+    const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
+    if (resetMs <= 0 || resetMs >= SEARCH_RESET_MAX_WAIT_MS) return false;
+    await sleep(resetMs + SEARCH_RESET_BUFFER_MS, this.signal);
+    this.state.limited.delete(resource);
+    return true;
+  }
   headers(accept, token) {
     const h = {
       Accept: accept,
@@ -2309,14 +2319,13 @@ var GitHubClient = class _GitHubClient {
         ...maxBodyBytes !== void 0 ? { maxBodyBytes } : {},
         beforeNetwork: async () => {
           if (this.state.limited.has(pool)) {
-            const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
-            if (pool === "search" && this.waitOnSearchLimit && allowRetry && resetMs > 0 && resetMs < 7e4) {
-              await sleep(resetMs + 1500, this.signal);
-              this.state.limited.delete(pool);
-            } else if (resetMs <= 0 && this.state.resetBy[pool]) {
-              this.state.limited.delete(pool);
-            } else {
-              throw new RateLimitError();
+            if (!await this.waitForSearchReset(pool, allowRetry)) {
+              const resetMs = (this.state.resetBy[pool] ?? 0) * 1e3 - Date.now();
+              if (resetMs <= 0 && this.state.resetBy[pool]) {
+                this.state.limited.delete(pool);
+              } else {
+                throw new RateLimitError();
+              }
             }
           }
           if (this.calls >= this.budget) throw new BudgetError();
@@ -2341,13 +2350,8 @@ var GitHubClient = class _GitHubClient {
     if (response.status === 403 || response.status === 429) {
       if (isRateLimitResponse(response)) {
         this.state.limited.add(resource);
-        if (resource === "search" && this.waitOnSearchLimit && allowRetry) {
-          const resetMs = (this.state.resetBy[resource] ?? 0) * 1e3 - Date.now();
-          if (resetMs > 0 && resetMs < 7e4) {
-            await sleep(resetMs + 1500, this.signal);
-            this.state.limited.delete(resource);
-            return this.get(path, accept, false, maxBodyBytes);
-          }
+        if (await this.waitForSearchReset(resource, allowRetry)) {
+          return this.get(path, accept, false, maxBodyBytes);
         }
         throw new RateLimitError();
       }
