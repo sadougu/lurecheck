@@ -782,6 +782,8 @@ describe("npm provenance source repository verification", () => {
     claimedRepo: string;
     attestations: Record<string, unknown>;
     bundleBody?: unknown;
+    /** The name in the claimed repository's own package.json. */
+    manifestName?: string;
   }) {
     const [owner, name] = opts.claimedRepo.split("/") as [string, string];
     const base = `https://api.github.com/repos/${opts.claimedRepo}`;
@@ -825,7 +827,7 @@ describe("npm provenance source repository verification", () => {
         return json({ tree: [{ path: "package.json", type: "blob", size: 100 }] });
       }
       if (url === `${base}/contents/package.json`) {
-        return { status: 200, headers: {}, body: manifest("@trusted-org/trusted-repo") };
+        return { status: 200, headers: {}, body: manifest(opts.manifestName ?? "@trusted-org/trusted-repo") };
       }
       if (url.startsWith(`${base}/`)) return json([]);
       return { status: 404, headers: {}, body: "{}" };
@@ -833,6 +835,21 @@ describe("npm provenance source repository verification", () => {
     const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
     return checker.check(`npm:${opts.pkg}`);
   }
+
+  it("still reads the repository's package.json when the provenance does not match", async () => {
+    const result = await checkWithAttestation({
+      pkg: "demo-moved-pkg",
+      claimedRepo: "trusted-org/trusted-repo",
+      attestations: {
+        url: "https://registry.npmjs.org/-/npm/v1/attestations/demo-moved-pkg@1.0.0",
+        provenance: { predicateType: "https://slsa.dev/provenance/v1" },
+      },
+      bundleBody: slsaBundle("https://github.com/trusted-org/old-build-repo"),
+      manifestName: "demo-moved-pkg",
+    });
+    expect(result.evidence.map((e) => e.ruleId)).not.toContain("NPM_REPOSITORY_MISMATCH");
+    expect(result.trust.map((e) => e.ruleId)).not.toContain("NPM_PROVENANCE");
+  });
 
   it("flags NPM_REPOSITORY_MISMATCH when SLSA provenance points to an unrelated build repository", async () => {
     const result = await checkWithAttestation({

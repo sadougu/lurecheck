@@ -5980,7 +5980,7 @@ async function collectRepo(ref, deps) {
       });
     })(),
     treeTask,
-    ...deps.npm && !deps.npm.hasProvenance ? [
+    ...deps.npm && deps.npm.provenanceMatchesRepo !== true ? [
       readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
         data.npmLinkFiles = files;
       })

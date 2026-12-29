@@ -434,7 +434,7 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
       });
     })(),
     treeTask,
-    ...(deps.npm && !deps.npm.hasProvenance
+    ...(deps.npm && deps.npm.provenanceMatchesRepo !== true
       ? [
           readLinkFiles("npmLinkFiles", npmLinkFiles, (files) => {
             data.npmLinkFiles = files;
