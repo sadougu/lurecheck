@@ -788,7 +788,7 @@ const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? []
  */
 export function npmLinkFiles(data: RepoData): string[] {
   const { npm, meta, readme, tree } = data;
-  if (!npm || npm.hasProvenance || !meta || readme === undefined || !tree) return [];
+  if (!npm || npm.provenanceMatchesRepo === true || !meta || readme === undefined || !tree) return [];
   const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
   if (mention === "named") return [];
 
@@ -875,7 +875,7 @@ function otherNameInRepo(foo: string, tree: TreeInfo, files: { path: string; tex
 
 const npmRepositoryMismatch: Rule = (ctx) => {
   const npm = ctx.data.npm;
-  if (!npm || npm.hasProvenance) return null;
+  if (!npm || npm.provenanceMatchesRepo === true) return null;
   if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
   const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
   if (mention === "named") return null;
@@ -885,6 +885,8 @@ const npmRepositoryMismatch: Rule = (ctx) => {
 
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  const provPhraseEn = npm.hasProvenance ? "has no matching provenance" : "has no provenance";
+  const provPhraseZh = npm.hasProvenance ? "没有匹配的来源证明" : "没有来源证明";
   if (mention === "word") {
     // Many genuine packages get no further than this, so it takes a package.json that says otherwise to warn.
     const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
@@ -895,8 +897,8 @@ const npmRepositoryMismatch: Rule = (ctx) => {
       "signal",
       40,
       {
-        en: `npm package "${pkgDisplay}" has no provenance, and ${fullNameDisplay} names its package "${otherDisplay}"`,
-        zh: `npm 包 "${pkgDisplay}" 没有来源证明，而 ${fullNameDisplay} 里的包名是 "${otherDisplay}"`,
+        en: `npm package "${pkgDisplay}" ${provPhraseEn}, and ${fullNameDisplay} names its package "${otherDisplay}"`,
+        zh: `npm 包 "${pkgDisplay}" ${provPhraseZh}，而 ${fullNameDisplay} 里的包名是 "${otherDisplay}"`,
       },
       {
         en: `"${pkgDisplay}" may be an older name of the same package, or somebody else may have taken the name, so that repository's reputation does not verify it. If you want the package that ${fullNameDisplay} publishes now, check "${otherDisplay}" instead.`,
@@ -910,12 +912,16 @@ const npmRepositoryMismatch: Rule = (ctx) => {
     "signal",
     40,
     {
-      en: `npm package "${pkgDisplay}" has no provenance and ${fullNameDisplay} does not mention it`,
-      zh: `npm 包 "${pkgDisplay}" 没有来源证明，且 ${fullNameDisplay} 未提及该包`,
+      en: `npm package "${pkgDisplay}" ${provPhraseEn} and ${fullNameDisplay} does not mention it`,
+      zh: `npm 包 "${pkgDisplay}" ${provPhraseZh}，且 ${fullNameDisplay} 未提及该包`,
     },
     {
-      en: `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
-      zh: `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少 npm 来源证明且 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
+      en: npm.hasProvenance
+        ? `Any npm package can put any GitHub URL in package.json. Without npm provenance matching ${fullNameDisplay} or a reference from that repository, its reputation does not verify this package.`
+        : `Any npm package can put any GitHub URL in package.json. Without npm provenance or a reference from ${fullNameDisplay}, that repository's reputation does not verify this package.`,
+      zh: npm.hasProvenance
+        ? `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少与 ${fullNameDisplay} 匹配的 npm 来源证明且该仓库未引用该包的情况下，该仓库的信誉无法证明此包可信。`
+        : `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。在缺少 npm 来源证明且 ${fullNameDisplay} 未引用该包的情况下，该仓库的信誉无法证明此包可信。`,
     },
     { npmPackage: npm.name, claimedRepo: ctx.meta.fullName },
   );
@@ -1444,7 +1450,7 @@ const organicEngagement: Rule = ({ meta }) => {
 };
 
 const npmProvenance: Rule = ({ data }) => {
-  if (!(data.npm?.hasProvenance && data.npm.repository)) return null;
+  if (!(data.npm?.hasProvenance && data.npm.provenanceMatchesRepo === true && data.npm.repository)) return null;
   const pkg = sanitizeInlineText(data.npm.name);
   const ver = sanitizeInlineText(data.npm.latest ?? "");
   return ev(
@@ -1453,8 +1459,8 @@ const npmProvenance: Rule = ({ data }) => {
     -15,
     { en: "npm package was published with provenance", zh: "npm 包带有来源证明（provenance）" },
     {
-      en: `${pkg}@${ver} carries a provenance attestation (presence checked, signature not verified).`,
-      zh: `${pkg}@${ver} 附带来源证明（只检查了是否存在，未验证签名）。`,
+      en: `${pkg}@${ver} carries a provenance attestation matching this repository (repository checked, signature not verified).`,
+      zh: `${pkg}@${ver} 附带与该仓库匹配的来源证明（已核对仓库，未验证签名）。`,
     },
   );
 };

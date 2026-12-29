@@ -137,9 +137,118 @@ interface NpmVersionMeta {
   bugs?: string | { url?: string };
 }
 
+const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
+const MAX_ATTESTATION_BODY_BYTES = 1024 * 1024;
+const IN_TOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json";
+const SLSA_PROVENANCE_PREFIX = "https://slsa.dev/provenance/";
+
 function extractProvenance(version: NpmVersionMeta | undefined): boolean {
   const att = version?.dist?.attestations;
-  return Boolean(att && typeof att === "object" && (att.provenance || att.url));
+  return Boolean(att && typeof att === "object" && att.provenance);
+}
+
+function parseNpmAttestationUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.origin !== NPM_REGISTRY_ORIGIN || parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function isDirectGithubRepoUri(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim().replace(/^git\+/i, ""));
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      (host === "github.com" || host === "www.github.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractSlsaRepoUri(statement: unknown): string | null {
+  if (!statement || typeof statement !== "object") return null;
+  const s = statement as {
+    predicateType?: unknown;
+    predicate?: {
+      buildDefinition?: { externalParameters?: { workflow?: { repository?: unknown } } };
+      invocation?: { configSource?: { uri?: unknown } };
+    };
+  };
+  if (typeof s.predicateType !== "string" || !s.predicateType.startsWith(SLSA_PROVENANCE_PREFIX)) return null;
+  const v1Repo = s.predicate?.buildDefinition?.externalParameters?.workflow?.repository;
+  if (typeof v1Repo === "string" && v1Repo.trim()) return v1Repo.trim();
+  const v02Uri = s.predicate?.invocation?.configSource?.uri;
+  if (typeof v02Uri === "string" && v02Uri.trim()) return v02Uri.trim();
+  return null;
+}
+
+function attestationMatchesRepo(body: string, claimedRepo: RepoRef): boolean {
+  if (Buffer.byteLength(body, "utf8") > MAX_ATTESTATION_BODY_BYTES) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object") return false;
+  const attestations = (parsed as { attestations?: unknown }).attestations;
+  if (!Array.isArray(attestations)) return false;
+
+  const want = refKey(claimedRepo);
+  for (const entry of attestations) {
+    if (!entry || typeof entry !== "object") continue;
+    const envelope = (entry as { bundle?: { dsseEnvelope?: { payloadType?: unknown; payload?: unknown } } }).bundle
+      ?.dsseEnvelope;
+    if (!envelope || envelope.payloadType !== IN_TOTO_PAYLOAD_TYPE) continue;
+    if (typeof envelope.payload !== "string" || !envelope.payload) continue;
+
+    let statement: unknown;
+    try {
+      const decoded = Buffer.from(envelope.payload, "base64").toString("utf8");
+      statement = JSON.parse(decoded);
+    } catch {
+      continue;
+    }
+
+    const repoUri = extractSlsaRepoUri(statement);
+    if (!repoUri || !isDirectGithubRepoUri(repoUri)) continue;
+    const attestedRef = githubRefFromString(repoUri);
+    if (attestedRef && refKey(attestedRef) === want) return true;
+  }
+  return false;
+}
+
+async function verifyProvenanceRepo(
+  http: Http,
+  version: NpmVersionMeta | undefined,
+  claimedRepo: RepoRef | null,
+  signal?: AbortSignal,
+  onStale?: (fetchedAt: number) => void,
+): Promise<boolean> {
+  if (!claimedRepo || !extractProvenance(version)) return false;
+  const attestationUrl = parseNpmAttestationUrl(version?.dist?.attestations?.url);
+  if (!attestationUrl) return false;
+
+  try {
+    const { response, stale, fetchedAt } = await http.get(
+      attestationUrl,
+      { Accept: "application/json" },
+      DAY / 4,
+      signal,
+      { maxBodyBytes: MAX_ATTESTATION_BODY_BYTES },
+    );
+    if (stale && fetchedAt !== undefined) onStale?.(fetchedAt);
+    if (response.status !== 200) return false;
+    return attestationMatchesRepo(response.body, claimedRepo);
+  } catch {
+    return false;
+  }
 }
 
 /** Reads npm metadata: which repository the package claims, and whether the latest version has provenance. */
@@ -169,10 +278,13 @@ export async function lookupNpm(
       const repoFields = extractNpmRepoFields(version.repository, version.bugs, version.homepage);
       // Without a repository here, fall through: the full packument may still name one at the top level.
       if (repoFields.repository || repoFields.repositoryHost) {
+        const hasProvenance = extractProvenance(version);
+        const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
         return {
           name,
           ...repoFields,
-          hasProvenance: extractProvenance(version),
+          hasProvenance,
+          provenanceMatchesRepo,
           latest: version.version ?? null,
         };
       }
@@ -196,7 +308,9 @@ export async function lookupNpm(
     version?.bugs ?? data.bugs,
     version?.homepage ?? data.homepage,
   );
-  return { name, ...repoFields, hasProvenance: extractProvenance(version), latest };
+  const hasProvenance = extractProvenance(version);
+  const provenanceMatchesRepo = await verifyProvenanceRepo(http, version, repoFields.repository, signal, onStale);
+  return { name, ...repoFields, hasProvenance, provenanceMatchesRepo, latest };
 }
 
 const PYPI_URL_PRIORITY = [
