@@ -1730,3 +1730,83 @@ describe("formatScanReport diagnostics and parity with formatResult", () => {
     expect(formatUpdateIocSummary(0, [], [], "zh")).toBe("IOC 条目：0 条（来源：无）");
   });
 });
+
+describe("formatScanReport local SKILL.md rendering", () => {
+  it("renders local SKILL.md entries and updated footer cleanly in English and Chinese", () => {
+    const cleanLocal: CheckResult = {
+      target: "local:SKILL.md",
+      repo: null,
+      verdict: "no-lure-signals",
+      score: 0,
+      evidence: [],
+      trust: [],
+      coverage: { complete: true, missing: [] },
+      apiCalls: 0,
+      checkedAt: "2026-12-29T00:00:00.000Z",
+    };
+    const report: ScanReport = {
+      scope: "explicit",
+      scannedAt: "2026-12-29T00:00:00.000Z",
+      summary: {
+        sources: 1,
+        unreadable: 0,
+        entries: 1,
+        targets: 1,
+        uniqueTargets: 1,
+        skipped: 0,
+        truncated: false,
+        uncheckedTargets: 0,
+        verdicts: { "no-lure-signals": 1 },
+        worstVerdict: "no-lure-signals",
+      },
+      sources: [
+        {
+          path: "/tmp/skills/demo/SKILL.md",
+          agent: "Explicit",
+          kind: "skill-file",
+          entries: [
+            {
+              source: "/tmp/skills/demo/SKILL.md",
+              agent: "Explicit",
+              kind: "skill",
+              name: "demo",
+              target: "local:SKILL.md",
+              repo: null,
+              verdict: "no-lure-signals",
+              score: 0,
+              result: cleanLocal,
+            },
+          ],
+          skipped: [],
+        },
+      ],
+      results: [
+        {
+          source: "/tmp/skills/demo/SKILL.md",
+          agent: "Explicit",
+          kind: "skill",
+          name: "demo",
+          target: "local:SKILL.md",
+          repo: null,
+          verdict: "no-lure-signals",
+          score: 0,
+          result: cleanLocal,
+        },
+      ],
+      skipped: [],
+      unreadable: [],
+      truncated: false,
+      uncheckedTargets: [],
+    };
+
+    const en = formatScanReport(report, "en", false);
+    expect(en).toContain("demo (skill: local SKILL.md)");
+    expect(en).toContain("NO LURE SIGNALS FOUND");
+    expect(en).toContain("local SKILL.md lure signals");
+
+    const zh = formatScanReport(report, "zh", false);
+    expect(zh).toContain("demo (技能: 本地 SKILL.md)");
+    expect(zh).toContain("未发现诱饵信号");
+    expect(zh).toContain("本地 SKILL.md 诱饵信号");
+  });
+});

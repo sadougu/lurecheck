@@ -6,7 +6,7 @@ import {
   localizeUnreadableError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-VJLJSVU2.mjs";
+} from "./chunk-TBCPADHX.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -191,6 +191,9 @@ function privateRepoHint(lang) {
 function provenanceDisclaimer(lang) {
   return lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EE3\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.";
 }
+function scanDisclaimer(lang) {
+  return lang === "zh" ? "lurecheck \u68C0\u67E5\u7684\u662F\u6765\u6E90\u548C\u672C\u5730 SKILL.md \u8BF1\u9975\u4FE1\u53F7\uFF0C\u4E0D\u626B\u63CF\u4EFB\u610F\u6E90\u7801\u5185\u5BB9\uFF1B\u5B89\u88C5\u4E0D\u719F\u6089\u7684\u4EE3\u7801\u524D\u4ECD\u5EFA\u8BAE\u7528\u5185\u5BB9\u626B\u63CF\u5668\u6216\u6C99\u7BB1\u3002" : "lurecheck checks provenance and local SKILL.md lure signals, not arbitrary source code. Unfamiliar code still deserves a content scanner or a sandbox.";
+}
 function formatScanEntryDiagnostics(r, lang) {
   if (r.verdict !== "incomplete" && r.verdict !== "error" && r.verdict !== "not-found") return [];
   const diagnostics = [];
@@ -341,7 +344,7 @@ function formatScanReport(report, lang, color = false) {
       const hideScore = r.verdict === "error" || r.verdict === "not-found" || r.verdict === "incomplete";
       const label = paint(verdictColor(r), paint("bold", verdictLabel(r, lang)));
       const scorePart = hideScore ? "" : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
-      const subject = resultSubject(r);
+      const subject = entry.target === "local:SKILL.md" ? lang === "zh" ? "\u672C\u5730 SKILL.md" : "local SKILL.md" : resultSubject(r);
       const kindTag = entry.kind === "skill" ? lang === "zh" ? "\u6280\u80FD" : "skill" : "mcp";
       lines.push(
         `  \u2022 ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} \u2014 ${label}${scorePart}`
@@ -432,7 +435,7 @@ function formatScanReport(report, lang, color = false) {
   }
   if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
     lines.push("");
-    lines.push(paint("dim", provenanceDisclaimer(lang)));
+    lines.push(paint("dim", scanDisclaimer(lang)));
   }
   return lines.join("\n");
 }

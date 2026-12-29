@@ -2,7 +2,7 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-N25PZHMH.mjs";
+} from "./chunk-PEI4TUIM.mjs";
 import {
   detectLang,
   failureHint,
@@ -10,7 +10,7 @@ import {
   formatScanReport,
   resultSubject,
   verdictLabel
-} from "./chunk-CSVNZXJK.mjs";
+} from "./chunk-L4L4BXOD.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -25,7 +25,7 @@ import {
   localizeUnreadableError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-VJLJSVU2.mjs";
+} from "./chunk-TBCPADHX.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36871,7 +36871,7 @@ function formatEdgeNote(r, lang) {
   }
   return parts.join(lang === "zh" ? "\uFF1B" : "; ");
 }
-var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
+var GUIDANCE = "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; no-lure-signals = no provenance or local SKILL.md lure red flags (lurecheck does not scan arbitrary code); incomplete = say the check could not finish.";
 function trustWeight(r) {
   return r.trust.reduce((s, e) => s + e.weight, 0);
 }
@@ -36996,7 +36996,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
     "scan_local_config",
     {
       title: "Scan local MCP configs and installed skill directories",
-      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs (pass cwd to set the project root directory when the host working directory differs), or pass explicit config files, skill directories, or project root directories in paths. " + GUIDANCE,
+      description: "Audits locally configured MCP servers and installed agent skill directories across coding agents (Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI), including offline lure checks on local SKILL.md files, without executing commands or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs (pass cwd to set the project root directory when the host working directory differs), or pass explicit config files, skill directories, or project root directories in paths. " + GUIDANCE,
       inputSchema: {
         paths: external_exports.array(external_exports.string()).optional().describe(
           "Optional config files, skill directories, or project root directories to scan; omit to auto-discover local agent configs"

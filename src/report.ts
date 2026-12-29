@@ -277,6 +277,12 @@ function provenanceDisclaimer(lang: Lang): string {
     : "lurecheck checks provenance and lure signals, not code. Unfamiliar code still deserves a content scanner or a sandbox.";
 }
 
+function scanDisclaimer(lang: Lang): string {
+  return lang === "zh"
+    ? "lurecheck 检查的是来源和本地 SKILL.md 诱饵信号，不扫描任意源码内容；安装不熟悉的代码前仍建议用内容扫描器或沙箱。"
+    : "lurecheck checks provenance and local SKILL.md lure signals, not arbitrary source code. Unfamiliar code still deserves a content scanner or a sandbox.";
+}
+
 function formatScanEntryDiagnostics(r: CheckResult, lang: Lang): string[] {
   if (r.verdict !== "incomplete" && r.verdict !== "error" && r.verdict !== "not-found") return [];
   const diagnostics: string[] = [];
@@ -472,7 +478,8 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
       const scorePart = hideScore
         ? ""
         : ` ${paint("dim", lang === "zh" ? `(${r.score}/100)` : `(score ${r.score}/100)`)}`;
-      const subject = resultSubject(r);
+      const subject =
+        entry.target === "local:SKILL.md" ? (lang === "zh" ? "本地 SKILL.md" : "local SKILL.md") : resultSubject(r);
       const kindTag = entry.kind === "skill" ? (lang === "zh" ? "技能" : "skill") : "mcp";
       lines.push(
         `  • ${paint("bold", sanitizeInlineText(entry.name))} ${paint("dim", `(${kindTag}: ${subject})`)} — ${label}${scorePart}`,
@@ -576,7 +583,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
 
   if (s.targets > 0 && s.worstVerdict === "no-lure-signals") {
     lines.push("");
-    lines.push(paint("dim", provenanceDisclaimer(lang)));
+    lines.push(paint("dim", scanDisclaimer(lang)));
   }
 
   return lines.join("\n");

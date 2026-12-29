@@ -197,6 +197,8 @@ Si no indicas una ruta, `scan` busca en las ubicaciones habituales de estos agen
 
 Usa `--scope user` o `--scope project` para acotar la búsqueda, o indica archivos y carpetas: `lurecheck scan ./skills .mcp.json`.
 
+En las skills, `scan` también lee el `SKILL.md` local, sin ninguna petición de red, y busca las mismas señales que en un README: comandos ofuscados, descargas de archivos comprimidos, enlaces a servicios de alojamiento de archivos y consejos para ignorar avisos de seguridad.
+
 `scan` solo lee archivos. Nunca arranca un servidor MCP, y no muestra los valores de `env`, las cabeceras ni las credenciales incluidas en las URL.
 
 ## Cómo se decide el veredicto

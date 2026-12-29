@@ -13,12 +13,14 @@ import {
   localizedUnexpectedContentError,
 } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed } from "./parse-command.js";
-import { VERDICT_RANK } from "./score.js";
+import { runLocalMarkdownRules } from "./rules.js";
+import { decideLocal, VERDICT_RANK } from "./score.js";
 import { formatTargetLabel, githubRefFromString, parseTarget, refKey } from "./target.js";
 import type {
   CheckResult,
   DiscoveredSource,
   Localized,
+  RepoRef,
   ScanEntryKind,
   ScannedEntry,
   ScanReport,
@@ -30,6 +32,7 @@ import type {
   UnreadableSource,
   Verdict,
 } from "./types.js";
+
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
 /** Error thrown when a user-supplied explicit scan path is missing, unreadable, or malformed. */
@@ -70,6 +73,7 @@ interface ExtractedItem {
   kind: ScanEntryKind;
   name: string;
   targets: Target[];
+  localMarkdown?: string;
   truncated?: boolean;
   uncheckedTargets?: Target[];
   skipReason?: SkipReason;
@@ -642,9 +646,11 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
   const targets: Target[] = [];
   const unchecked: Target[] = [];
   let skillName: string;
+  let localMarkdown: string | undefined;
 
   if (source.kind === "skill-file") {
     const md = readFileSync(source.path, "utf8");
+    localMarkdown = md;
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
@@ -671,7 +677,9 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
     }
     const skillMd = join(source.path, "SKILL.md");
     if (existsSync(skillMd)) {
-      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+      const md = readFileSync(skillMd, "utf8");
+      localMarkdown = md;
+      const parsed = parseSkillMarkdown(md);
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
       unchecked.push(...parsed.uncheckedTargets);
@@ -682,6 +690,9 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
   const unique = dedupeTargetList(targets);
   const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   if (unique.length === 0) {
+    if (localMarkdown !== undefined) {
+      return [{ source, kind: "skill", name: skillName, targets: [], localMarkdown }];
+    }
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
   }
   return [
@@ -690,6 +701,7 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
       kind: "skill",
       name: skillName,
       targets: unique,
+      ...(localMarkdown !== undefined ? { localMarkdown } : {}),
       ...(uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}),
     },
   ];
@@ -708,6 +720,25 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
   const content = readFileSync(source.path, "utf8");
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
+}
+
+const LOCAL_SKILL_TARGET = "local:SKILL.md";
+
+function checkLocalSkillMarkdown(markdown: string, checkedAt: string, ref?: RepoRef | null): CheckResult {
+  const evidence = runLocalMarkdownRules(markdown, ref);
+  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence);
+  return {
+    target: LOCAL_SKILL_TARGET,
+    repo: null,
+    verdict,
+    score,
+    scoreBreakdown,
+    evidence: risk,
+    trust,
+    coverage,
+    apiCalls,
+    checkedAt,
+  };
 }
 
 // ---- Orchestration ---------------------------------------------------------
@@ -732,6 +763,7 @@ function resolveValidatedCwd(rawCwd: string): string {
 /**
  * Discovers (or resolves explicit) local MCP configs and skill directories,
  * deduplicates extracted GitHub/npm targets, and audits them concurrently using `checker`.
+ * Local SKILL.md files are also inspected offline using markdown lure detectors.
  */
 export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {}): Promise<ScanReport> {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
@@ -783,12 +815,23 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
   });
   const resultMap = new Map<string, CheckResult>(checkedList);
 
+  const scannedAt = (opts.now ? opts.now() : new Date()).toISOString();
   const sourceReports: ScanSourceReport[] = [];
   const allResults: ScannedEntry[] = [];
   const allSkipped: SkippedEntry[] = [];
   const verdictCounts: Partial<Record<Verdict, number>> = {};
   let worstVerdict: Verdict | null = null;
   let totalEntries = 0;
+  let localEntryCount = 0;
+
+  const recordEntry = (entries: ScannedEntry[], entry: ScannedEntry) => {
+    entries.push(entry);
+    allResults.push(entry);
+    verdictCounts[entry.verdict] = (verdictCounts[entry.verdict] ?? 0) + 1;
+    if (!worstVerdict || VERDICT_RANK[entry.verdict] > VERDICT_RANK[worstVerdict]) {
+      worstVerdict = entry.verdict;
+    }
+  };
 
   for (const { source, items } of itemsBySource.values()) {
     const entries: ScannedEntry[] = [];
@@ -796,6 +839,22 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     for (const item of items) {
       totalEntries++;
       if (item.targets.length === 0) {
+        if (item.localMarkdown !== undefined) {
+          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
+          recordEntry(entries, {
+            source: source.path,
+            agent: source.agent,
+            kind: item.kind,
+            name: item.name,
+            target: LOCAL_SKILL_TARGET,
+            repo: null,
+            verdict: localRes.verdict,
+            score: localRes.score,
+            result: localRes,
+          });
+          localEntryCount++;
+          continue;
+        }
         const sk: SkippedEntry = {
           source: source.path,
           agent: source.agent,
@@ -809,7 +868,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       }
       for (const t of item.targets) {
         const res = resultMap.get(targetKey(t))!;
-        const entry: ScannedEntry = {
+        recordEntry(entries, {
           source: source.path,
           agent: source.agent,
           kind: item.kind,
@@ -821,12 +880,24 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
           verdict: res.verdict,
           score: res.score,
           result: res,
-        };
-        entries.push(entry);
-        allResults.push(entry);
-        verdictCounts[res.verdict] = (verdictCounts[res.verdict] ?? 0) + 1;
-        if (!worstVerdict || VERDICT_RANK[res.verdict] > VERDICT_RANK[worstVerdict]) {
-          worstVerdict = res.verdict;
+        });
+      }
+      if (item.localMarkdown !== undefined) {
+        const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
+        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
+        if (localRes.evidence.length > 0) {
+          recordEntry(entries, {
+            source: source.path,
+            agent: source.agent,
+            kind: item.kind,
+            name: item.name,
+            target: LOCAL_SKILL_TARGET,
+            repo: null,
+            verdict: localRes.verdict,
+            score: localRes.score,
+            result: localRes,
+          });
+          localEntryCount++;
         }
       }
     }
@@ -841,14 +912,14 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
 
   return {
     scope: explicit ? "explicit" : scope,
-    scannedAt: (opts.now ? opts.now() : new Date()).toISOString(),
+    scannedAt,
     ...(!explicit && (scope === "project" || scope === "all") ? { cwd: effectiveCwd } : {}),
     summary: {
       sources: sourceReports.length,
       unreadable: unreadable.length,
       entries: totalEntries,
       targets: allResults.length,
-      uniqueTargets: uniqueTargets.size,
+      uniqueTargets: uniqueTargets.size + localEntryCount,
       skipped: allSkipped.length,
       truncated,
       uncheckedTargets: uncheckedTargets.length,

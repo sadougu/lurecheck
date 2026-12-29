@@ -3627,6 +3627,18 @@ function decide(data, evidence) {
   else verdict = "no-lure-signals";
   return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
+function decideLocal(evidence) {
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage = { complete: true, missing: [] };
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  let verdict;
+  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  else verdict = "no-lure-signals";
+  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
+}
 var EXIT_CODES = {
   "no-lure-signals": 0,
   error: 1,
@@ -3848,16 +3860,18 @@ function hasFilehostResource(u, host, path, opts) {
   }
   return true;
 }
-function repoPrefixes(ref, aliases) {
-  const out = [`/${ref.owner}/${ref.repo}/`.toLowerCase()];
+function repoPrefixes(ref, aliases = []) {
+  const out = [];
+  if (ref) out.push(`/${ref.owner}/${ref.repo}/`.toLowerCase());
   for (const a of aliases) {
     const p = `/${a.owner}/${a.repo}/`.toLowerCase();
     if (!out.includes(p)) out.push(p);
   }
   return out;
 }
-function repoSelfKeys(ref, aliases) {
-  const keys = /* @__PURE__ */ new Set([`${ref.owner}/${ref.repo}`.toLowerCase()]);
+function repoSelfKeys(ref, aliases = []) {
+  const keys = /* @__PURE__ */ new Set();
+  if (ref) keys.add(`${ref.owner}/${ref.repo}`.toLowerCase());
   for (const a of aliases) keys.add(`${a.owner}/${a.repo}`.toLowerCase());
   return keys;
 }
@@ -3959,15 +3973,17 @@ ${context}` : context);
       }
     });
   };
-  const pushRelative = ({ start, end, href }, requirePathChar = false) => {
-    const resolved = resolveRelativeHref(href, ref, requirePathChar);
-    if (resolved) push(start, resolved, end);
-  };
   for (const m of markdown.matchAll(URL_RE)) push(m.index, trimTrailing(m[0], URL_TRAILING_PUNCTUATION));
-  for (const link of markdownLinks(markdown)) pushRelative(link);
-  for (const link of htmlLinks(markdown)) pushRelative(link);
-  for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
-    pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1] }, true);
+  if (ref) {
+    const pushRelative = ({ start, end, href }, requirePathChar = false) => {
+      const resolved = resolveRelativeHref(href, ref, requirePathChar);
+      if (resolved) push(start, resolved, end);
+    };
+    for (const link of markdownLinks(markdown)) pushRelative(link);
+    for (const link of htmlLinks(markdown)) pushRelative(link);
+    for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
+      pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1] }, true);
+    }
   }
   found.sort((a, b) => a.index - b.index);
   return found.map((f) => f.link);
@@ -4482,18 +4498,14 @@ var knownMalicious = ({ data }) => {
   );
 };
 var MILD_BINARY_FAQ_COACHING = /* @__PURE__ */ new Set(["av-exclusion", "smartscreen"]);
-function computeReadmeArchiveLure(ctx) {
-  if (!ctx.readme) return null;
-  const links = suspiciousArchiveLinks(ctx);
-  const clickable = ctx.readme.clickable.length || 1;
+function evaluateArchiveLure(stats, links, coaching, strongTrust, docName) {
+  const clickable = stats.clickable.length || 1;
   const share = links.length / clickable;
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
-  const coaching = cachedRunAnywayHits(ctx);
   const isSample = (l) => l.codeString === true && l.location === "external";
   const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
   const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
-  const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
   const funnelShare = links.length >= 2 && share >= 0.5;
   const repeatedUrl = links.length >= 2 && (maxSameNonRelease >= 3 || maxSameSuspicious >= 3 && !(strongTrust && share < 0.25));
   const hardCoaching = coaching.some((c) => !MILD_BINARY_FAQ_COACHING.has(c));
@@ -4506,44 +4518,52 @@ function computeReadmeArchiveLure(ctx) {
     "critical",
     100,
     {
-      en: "README funnels you to a downloadable archive or executable",
-      zh: "README \u628A\u4F60\u5F15\u5BFC\u53BB\u4E0B\u8F7D\u538B\u7F29\u5305\u6216\u53EF\u6267\u884C\u6587\u4EF6"
+      en: `${docName} funnels you to a downloadable archive or executable`,
+      zh: `${docName} \u628A\u4F60\u5F15\u5BFC\u53BB\u4E0B\u8F7D\u538B\u7F29\u5305\u6216\u53EF\u6267\u884C\u6587\u4EF6`
     },
     {
-      en: `${links.length} of ${ctx.readme.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
-      zh: `README \u7684 ${ctx.readme.clickable.length} \u4E2A\u94FE\u63A5\u91CC\u6709 ${links.length} \u4E2A\u6307\u5411${urls.length === 1 ? "\u540C\u4E00\u4E2A\u6587\u4EF6" : "\u538B\u7F29\u5305/\u53EF\u6267\u884C\u6587\u4EF6"}\uFF08${short(urls)}\uFF09\u3002\u6B63\u5E38\u7684 skill\u3001MCP server \u548C\u5E93\u90FD\u4ECE\u6E90\u7801\u5B89\u88C5\uFF0C\u800C\u4E0D\u662F\u4E0B\u8F7D zip\u3002`
+      en: `${links.length} of ${stats.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
+      zh: `${docName} \u7684 ${stats.clickable.length} \u4E2A\u94FE\u63A5\u91CC\u6709 ${links.length} \u4E2A\u6307\u5411${urls.length === 1 ? "\u540C\u4E00\u4E2A\u6587\u4EF6" : "\u538B\u7F29\u5305/\u53EF\u6267\u884C\u6587\u4EF6"}\uFF08${short(urls)}\uFF09\u3002\u6B63\u5E38\u7684 skill\u3001MCP server \u548C\u5E93\u90FD\u4ECE\u6E90\u7801\u5B89\u88C5\uFF0C\u800C\u4E0D\u662F\u4E0B\u8F7D zip\u3002`
     },
     {
       archiveLinks: links.length,
-      clickableLinks: ctx.readme.clickable.length,
+      clickableLinks: stats.clickable.length,
       share: Number(share.toFixed(2)),
       urls,
       coaching
     }
   );
 }
+function computeReadmeArchiveLure(ctx) {
+  if (!ctx.readme) return null;
+  const links = suspiciousArchiveLinks(ctx);
+  const coaching = cachedRunAnywayHits(ctx);
+  const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
+  return evaluateArchiveLure(ctx.readme, links, coaching, strongTrust, "README");
+}
 var readmeArchiveLure = (ctx) => {
   if (ctx._readmeArchiveLure === void 0) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
   return ctx._readmeArchiveLure;
 };
-var obfuscatedInstall = (ctx) => {
-  const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
+function evaluateObfuscatedInstall(markdown, docName) {
+  const hits = obfuscatedInstallHits(markdown);
   if (hits.length === 0) return null;
   return ev(
     "OBFUSCATED_INSTALL_COMMAND",
     "critical",
     100,
     {
-      en: "README tells you to execute an obfuscated command",
-      zh: "README \u5F15\u5BFC\u4F60\u6267\u884C\u7ECF\u8FC7\u6DF7\u6DC6\u7684\u547D\u4EE4"
+      en: `${docName} tells you to execute an obfuscated command`,
+      zh: `${docName} \u5F15\u5BFC\u4F60\u6267\u884C\u7ECF\u8FC7\u6DF7\u6DC6\u7684\u547D\u4EE4`
     },
     {
-      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `\u68C0\u6D4B\u5230${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate ${docName === "SKILL.md" ? "skills" : "projects"} do not hide their install commands behind encoded payloads.`,
+      zh: `\u68C0\u6D4B\u5230${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}\u3002\u6B63\u89C4${docName === "SKILL.md" ? "\u6280\u80FD" : "\u9879\u76EE"}\u4E0D\u4F1A\u628A\u5B89\u88C5\u547D\u4EE4\u85CF\u5728\u7F16\u7801\u8F7D\u8377\u91CC\u3002`
     },
     { hits }
   );
-};
+}
+var obfuscatedInstall = (ctx) => evaluateObfuscatedInstall(ctx.data.readme ?? "", "README");
 var clonedHistory = (ctx) => {
   const imp = ctx.data.impersonation;
   if (imp?.method !== "copied-history") return null;
@@ -4578,16 +4598,16 @@ var clonedHistory = (ctx) => {
     }
   );
 };
-var archiveCta = (ctx) => {
-  if (!ctx.readme) return null;
-  const links = suspiciousArchiveLinks(ctx);
+function evaluateArchiveDownloadLink(links, docName) {
   if (links.length === 0) return null;
-  if (readmeArchiveLure(ctx)) return null;
   return ev(
     "ARCHIVE_DOWNLOAD_LINK",
     "signal",
     20,
-    { en: "README links straight to an archive or executable", zh: "README \u76F4\u63A5\u94FE\u63A5\u5230\u538B\u7F29\u5305\u6216\u53EF\u6267\u884C\u6587\u4EF6" },
+    {
+      en: `${docName} links straight to an archive or executable`,
+      zh: `${docName} \u76F4\u63A5\u94FE\u63A5\u5230\u538B\u7F29\u5305\u6216\u53EF\u6267\u884C\u6587\u4EF6`
+    },
     {
       en: `Linked file: ${short(
         links.map((l) => l.url),
@@ -4600,6 +4620,13 @@ var archiveCta = (ctx) => {
     },
     { urls: links.map((l) => l.url) }
   );
+}
+var archiveCta = (ctx) => {
+  if (!ctx.readme) return null;
+  const links = suspiciousArchiveLinks(ctx);
+  if (links.length === 0) return null;
+  if (readmeArchiveLure(ctx)) return null;
+  return evaluateArchiveDownloadLink(links, "README");
 };
 var archiveInTree = (ctx) => {
   const files = treeArchives(ctx);
@@ -4745,27 +4772,30 @@ var piracyTerms = ({ meta }) => {
     { match: matched }
   );
 };
-var fakeBadges = (ctx) => {
-  const badges = fakeMetricBadges(ctx.data.readme ?? "");
+function evaluateFakeBadges(markdown, docName) {
+  const badges = fakeMetricBadges(markdown);
   if (badges.length === 0) return null;
   return ev(
     "FAKE_METRIC_BADGES",
     "signal",
     badges.length >= 2 ? 15 : 8,
-    { en: "README shows hand-typed install / rating badges", zh: "README \u6302\u7740\u624B\u5199\u7684\u5B89\u88C5\u91CF/\u8BC4\u5206\u5FBD\u7AE0" },
+    {
+      en: `${docName} shows hand-typed install / rating badges`,
+      zh: `${docName} \u6302\u7740\u624B\u5199\u7684\u5B89\u88C5\u91CF/\u8BC4\u5206\u5FBD\u7AE0`
+    },
     {
       en: `Static badges such as ${short(badges, 2)} display whatever the author typed; no service measures them.`,
       zh: `\u50CF ${short(badges, 2)} \u8FD9\u6837\u7684\u9759\u6001\u5FBD\u7AE0\u53EA\u663E\u793A\u4F5C\u8005\u81EA\u5DF1\u5199\u7684\u5185\u5BB9\uFF0C\u6CA1\u6709\u4EFB\u4F55\u670D\u52A1\u5728\u7EDF\u8BA1\u3002`
     },
     { badges }
   );
-};
+}
+var fakeBadges = (ctx) => evaluateFakeBadges(ctx.data.readme ?? "", "README");
 var DOWNLOAD_CTA_CONTEXT = /download|install|setup|get it|release|installer|binary|zip|exe|crack|下载/i;
-var filehostDownload = (ctx) => {
-  if (!ctx.readme) return null;
-  const allFilehosts = ctx.readme.clickable.filter((l) => l.kind === "filehost");
+function evaluateFilehostDownload(stats, docName) {
+  const allFilehosts = stats.clickable.filter((l) => l.kind === "filehost");
   if (allFilehosts.length === 0) return null;
-  const clickable = ctx.readme.clickable.length || 1;
+  const clickable = stats.clickable.length || 1;
   const allFunnel = allFilehosts.length >= 2 && allFilehosts.length / clickable >= 0.5;
   const qualifying = allFilehosts.filter(
     (l) => l.filehostKind === "direct" || DOWNLOAD_CTA_CONTEXT.test(l.context) || allFunnel
@@ -4779,14 +4809,18 @@ var filehostDownload = (ctx) => {
     "FILEHOST_DOWNLOAD_LINK",
     "signal",
     strong ? 35 : 20,
-    { en: "README links to an external file host or URL shortener", zh: "README \u94FE\u63A5\u5230\u5916\u90E8\u7F51\u76D8\u6216\u77ED\u94FE\u63A5" },
+    {
+      en: `${docName} links to an external file host or URL shortener`,
+      zh: `${docName} \u94FE\u63A5\u5230\u5916\u90E8\u7F51\u76D8\u6216\u77ED\u94FE\u63A5`
+    },
     {
       en: `Found ${qualifying.length} link(s) (${short(urls, 2)}). Lures use third-party file hosts and shorteners to hide binaries outside GitHub.`,
       zh: `\u53D1\u73B0 ${qualifying.length} \u4E2A\u94FE\u63A5\uFF08${short(urls, 2)}\uFF09\u3002\u8BF1\u9975\u5E38\u7528\u7B2C\u4E09\u65B9\u7F51\u76D8\u548C\u77ED\u94FE\u63A5\u628A\u6076\u610F\u8F7D\u8377\u85CF\u5728 GitHub \u4E4B\u5916\u3002`
     },
     { urls, count: qualifying.length, share: Number(share.toFixed(2)) }
   );
-};
+}
+var filehostDownload = (ctx) => ctx.readme ? evaluateFilehostDownload(ctx.readme, "README") : null;
 var GENERIC_TREE_NAMES = /* @__PURE__ */ new Set([
   "src",
   "dist",
@@ -5255,21 +5289,24 @@ var pagesRedirect = (ctx) => {
     { url: hit.url }
   );
 };
-var runAnyway = (ctx) => {
-  const hits = cachedRunAnywayHits(ctx);
+function evaluateBypassWarnings(hits, docName) {
   if (hits.length === 0) return null;
   return ev(
     "BYPASS_WARNINGS_COACHING",
     "signal",
     Math.min(25, hits.length * 12),
-    { en: "README coaches you past security warnings", zh: "README \u6559\u4F60\u7ED5\u8FC7\u5B89\u5168\u8B66\u544A" },
     {
-      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
-      zh: `\u53D1\u73B0\u4EE5\u4E0B\u5F15\u5BFC\uFF1A${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}\u3002\u6B63\u89C4\u9879\u76EE\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565\u7CFB\u7EDF\u5B89\u5168\u8B66\u544A\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8DF3\u8FC7\u68C0\u67E5\u3002`
+      en: `${docName} coaches you past security warnings`,
+      zh: `${docName} \u6559\u4F60\u7ED5\u8FC7\u5B89\u5168\u8B66\u544A`
+    },
+    {
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate ${docName === "SKILL.md" ? "skills" : "projects"} rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `\u53D1\u73B0\u4EE5\u4E0B\u5F15\u5BFC\uFF1A${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}\u3002\u6B63\u89C4${docName === "SKILL.md" ? "\u6280\u80FD" : "\u9879\u76EE"}\u5F88\u5C11\u4F1A\u8BA9\u7528\u6237\u5FFD\u7565\u7CFB\u7EDF\u5B89\u5168\u8B66\u544A\u3001\u5173\u95ED\u6740\u6BD2\u8F6F\u4EF6\u6216\u8DF3\u8FC7\u68C0\u67E5\u3002`
     },
     { hits }
   );
-};
+}
+var runAnyway = (ctx) => evaluateBypassWarnings(cachedRunAnywayHits(ctx), "README");
 var keepalive = (ctx) => {
   const recent = (ctx.data.commits ?? []).slice(0, 5);
   if (recent.length < 3) return null;
@@ -5520,6 +5557,26 @@ function runRules(data, now = /* @__PURE__ */ new Date()) {
     const e = rule(ctx);
     if (e) out.push(e);
   }
+  return out;
+}
+function runLocalMarkdownRules(markdown, ref) {
+  const stats = readmeStats(markdown, ref);
+  const coaching = runAnywayHits(markdown);
+  const out = [];
+  const archiveLure = evaluateArchiveLure(stats, stats.lureArchiveLinks, coaching, false, "SKILL.md");
+  if (archiveLure) out.push(archiveLure);
+  const obfuscated = evaluateObfuscatedInstall(markdown, "SKILL.md");
+  if (obfuscated) out.push(obfuscated);
+  if (!archiveLure) {
+    const archiveLink = evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md");
+    if (archiveLink) out.push(archiveLink);
+  }
+  const filehost = evaluateFilehostDownload(stats, "SKILL.md");
+  if (filehost) out.push(filehost);
+  const badges = evaluateFakeBadges(markdown, "SKILL.md");
+  if (badges) out.push(badges);
+  const bypass = evaluateBypassWarnings(coaching, "SKILL.md");
+  if (bypass) out.push(bypass);
   return out;
 }
 
@@ -6219,9 +6276,11 @@ export {
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
   extractTargets,
+  runLocalMarkdownRules,
   discoverToken,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
+  decideLocal,
   EXIT_CODES,
   VERDICT_RANK,
   IOC_SOURCES,

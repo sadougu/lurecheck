@@ -197,6 +197,8 @@ Without a path, `scan` looks in the usual places for these agents:
 
 Use `--scope user` or `--scope project` to narrow it down, or pass files and folders: `lurecheck scan ./skills .mcp.json`.
 
+For a skill, `scan` also reads the local `SKILL.md`, without any network request, and looks for the same signs as in a README: obfuscated commands, downloads of archives, file-host links and advice to ignore security warnings.
+
 `scan` only reads files. It never starts an MCP server, and it leaves out `env` values, headers and any credentials in URLs.
 
 ## How the verdict is made

@@ -197,6 +197,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 
 `--scope user`나 `--scope project`로 범위를 좁힐 수 있습니다. 파일과 폴더를 직접 지정할 수도 있습니다: `lurecheck scan ./skills .mcp.json`
 
+스킬의 경우 `scan`은 로컬 `SKILL.md`도 네트워크 요청 없이 읽어 README와 같은 징후를 찾습니다. 난독화된 명령, 압축 파일 다운로드, 파일 공유 사이트 링크, 보안 경고를 무시하라는 안내가 해당합니다.
+
 `scan`은 파일을 읽기만 하며 MCP 서버를 실행하지 않습니다. `env` 값, 헤더, URL에 포함된 인증 정보는 출력하지 않습니다.
 
 ## 판정 방식

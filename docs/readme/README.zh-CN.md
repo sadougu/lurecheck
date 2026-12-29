@@ -199,6 +199,8 @@ lurecheck scan · project
 
 可以用 `--scope user` 或 `--scope project` 缩小范围，也可以直接给文件和文件夹：`lurecheck scan ./skills .mcp.json`。
 
+对于 skill，`scan` 还会读取本地的 `SKILL.md`（不产生网络请求），查找与 README 相同的迹象：混淆过的命令、压缩包下载、网盘链接，以及教人忽略安全警告的内容。
+
 `scan` 只读取文件，不会启动任何 MCP server，输出里也不含 `env` 的值、请求头和链接里的凭据。
 
 ## 结论是怎么得出的
