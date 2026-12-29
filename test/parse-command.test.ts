@@ -109,6 +109,35 @@ describe("extractTargets (command substitutions inside double quotes and redirec
     expect(fmt("bash -c \"$(cat <<'EOF'\nnpx -y example-lure-pkg\nEOF\n)\"")).toEqual(["npm:example-lure-pkg"]);
   });
 
+  it("fails closed on escaped/quoted shells, pipes, redirections, and unquoted heredoc substitutions", () => {
+    const repo = "https://github.com/example/demo-lure";
+    const expected = ["gh:example/demo-lure"];
+    // Escaped and quoted shell verbs must not bypass heredoc scanning.
+    expect(fmt(`echo "$(\\sh <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$('sh' <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$("bash" <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    // Piped consumers and redirections from cat must fail closed.
+    expect(fmt(`echo "$(cat <<'EOF' | \\sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<'EOF' | sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<'EOF' > /tmp/run.sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    // Unquoted heredoc delimiters still expand $(...) and backticks even for cat.
+    expect(fmt(`echo "$(cat <<EOF\n$(git clone ${repo})\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<-EOF\n\t\`git clone ${repo}\`\n\tEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<EOF\n$(echo "$(git clone ${repo})")\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<EOF\n'$(git clone ${repo})'\nEOF\n)"`)).toEqual(expected);
+    // Mixed quoted and unquoted heredocs only expand the unquoted body.
+    expect(
+      fmt(`echo "$(cat <<'A' <<B\n$(git clone https://github.com/example/quoted-only)\nA\n$(git clone ${repo})\nB\n)"`),
+    ).toEqual(expected);
+    // Quoted delimiters and escaped substitutions inside unquoted cat heredocs remain inert.
+    expect(fmt(`echo "$(cat <<'EOF'\n$(git clone ${repo})\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`echo "$(cat <<\\EOF\n$(git clone ${repo})\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`echo "$(cat <<EOF\n\\$(git clone ${repo})\n\\\`git clone ${repo}\\\`\nEOF\n)"`)).toEqual([]);
+    // Escaped or quoted simple cat headers still strip quoted prose bodies.
+    expect(fmt(`git commit -m "$(c\\at <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`git commit -m "$('cat' <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual([]);
+  });
+
   it("reads on as before when a substitution is never closed, in linear time", () => {
     expect(fmt('echo "$(oops" && npx -y example-lure-pkg')).toEqual(["npm:example-lure-pkg"]);
     const started = performance.now();
