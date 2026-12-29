@@ -569,9 +569,9 @@ describe("MCP server diagnostics", () => {
       const rankContent = rankRes.content as Array<{ type: string; text: string }>;
       expect(rankContent).toHaveLength(1);
       const summary = rankContent[0]!.text;
-      expect(summary).toContain("acme/good — no-lure-signals (score 0) [invalid token]");
-      expect(summary).toContain("acme/blocked — incomplete [invalid token]");
-      expect(summary).not.toContain("acme/blocked — incomplete (score 0)");
+      expect(summary).toContain("acme/good — NO LURE SIGNALS FOUND (score 0) [invalid token]");
+      expect(summary).toContain("acme/blocked — INCOMPLETE — not enough data for a verdict [invalid token]");
+      expect(summary).not.toContain("acme/blocked — INCOMPLETE — not enough data for a verdict (score 0)");
     } finally {
       await client.close();
       await server.close();
@@ -1055,6 +1055,28 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       expect(byName.get("rank_candidates")?.outputSchema?.properties).toMatchObject({
         results: { type: "array" },
       });
+
+      expect(byName.get("check_repo")?.description).toContain("pypi:<package>");
+      const checkRepoInput = byName.get("check_repo")?.inputSchema as {
+        properties?: Record<string, { description?: string }>;
+      };
+      expect(checkRepoInput.properties?.target?.description).toContain("pypi:<package>");
+
+      expect(byName.get("rank_candidates")?.description).toContain("pypi:<package>");
+      const rankInput = byName.get("rank_candidates")?.inputSchema as {
+        properties?: Record<string, { description?: string }>;
+      };
+      expect(rankInput.properties?.targets?.description).toContain("pypi:<package>");
+
+      const scanTool = byName.get("scan_local_config");
+      expect(scanTool?.description).toContain("project root");
+      expect(scanTool?.description).toContain("cwd");
+      const scanInput = scanTool?.inputSchema as {
+        properties?: Record<string, { type?: string; description?: string }>;
+      };
+      expect(scanInput.properties?.paths?.description).toContain("project root");
+      expect(scanInput.properties?.cwd).toMatchObject({ type: "string" });
+      expect(scanInput.properties?.cwd?.description).toContain("project root");
     });
   });
 
@@ -1206,14 +1228,24 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
         });
         const rankContent = rankRes.content as Array<{ type: string; text: string }>;
         expect(rankContent).toHaveLength(1);
-        expect(rankContent[0]!.text).toContain("风险分");
-        expect(rankContent[0]!.text).toContain("数据不全");
-        expect(rankContent[0]!.text).toContain("找不到该仓库或包");
-        expect(rankContent[0]!.text).toContain("出错");
+        const rankText = rankContent[0]!.text;
+        expect(rankText).toContain("需要核实");
+        expect(rankText).toContain("风险分");
+        expect(rankText).toContain("数据不全");
+        expect(rankText).toContain("缺少：仓库元数据");
+        expect(rankText).toContain("HTTP 403");
+        expect(rankText).toContain("找不到该仓库或包");
+        expect(rankText).toContain("出错");
+        expect(rankText).not.toContain("— review");
+        expect(rankText).not.toContain("— incomplete");
+        expect(rankText).not.toContain("— not-found");
+        expect(rankText).not.toContain("— error");
+        expect(rankText).not.toContain("缺少：meta");
         const rankSc = rankRes.structuredContent as {
-          results: Array<{ target: string; evidence: Array<{ title: string }> }>;
+          results: Array<{ target: string; verdict: string; evidence: Array<{ title: string }> }>;
         };
         const lureEntry = rankSc.results.find((r) => r.target === "acme/lure");
+        expect(lureEntry?.verdict).toBe("review");
         expect(lureEntry?.evidence[0]?.title).toMatch(/[\u4e00-\u9fff]/);
 
         // Per-call lang override back to English
@@ -1285,20 +1317,193 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
       const content = res.content as Array<{ type: string; text: string }>;
       expect(content).toHaveLength(1);
       const text = content[0]!.text;
-      expect(text).toContain("acme/good — no-lure-signals (score 0)");
-      expect(text).toContain("acme/blocked — incomplete: INCOMPLETE — not enough data for a verdict (missing: meta)");
-      expect(text).toContain("acme/missing — not-found: NOT FOUND");
+      expect(text).toContain("acme/good — NO LURE SIGNALS FOUND (score 0)");
       expect(text).toContain(
-        "not a valid target — error: Not a GitHub repository, npm package or PyPI package: not a valid target",
+        "acme/blocked — INCOMPLETE — not enough data for a verdict: missing: repository metadata; Access to this repository or endpoint is restricted (HTTP 403)",
+      );
+      expect(text).toContain("acme/missing — NOT FOUND");
+      expect(text).not.toContain("NOT FOUND: NOT FOUND");
+      expect(text).not.toContain("(missing: meta)");
+      expect(text).toContain(
+        "not a valid target — ERROR: Not a GitHub repository, npm package or PyPI package: not a valid target",
       );
 
       const sc = res.structuredContent as {
         results: Array<{ target: string; verdict: string; error?: string; apiCalls: number; checkedAt: string }>;
       };
       expect(sc.results).toHaveLength(5);
+      expect(sc.results.find((r) => r.target === "acme/good")?.verdict).toBe("no-lure-signals");
+      expect(sc.results.find((r) => r.target === "acme/blocked")?.verdict).toBe("incomplete");
       const errItem = sc.results.find((r) => r.verdict === "error");
       expect(errItem?.error).toContain("Not a GitHub repository, npm package or PyPI package");
     });
+  });
+
+  it("ranks PyPI/npm packages with pkg -> repo subjects, BELOW REVIEW THRESHOLD labels, and localized failure reasons", async () => {
+    const stubResults: Record<string, CheckResult> = {
+      "pypi:py-mcp": makeResult({
+        target: "pypi:py-mcp",
+        pypiPackage: "py-mcp",
+        repo: "acme/py-mcp",
+        verdict: "no-lure-signals",
+        score: 0,
+      }),
+      "npm:offset-pkg": makeResult({
+        target: "npm:offset-pkg",
+        npmPackage: "offset-pkg",
+        repo: "acme/offset-pkg",
+        verdict: "no-lure-signals",
+        score: 10,
+        evidence: [
+          {
+            ruleId: "LOW_COMMIT_COUNT",
+            severity: "signal",
+            weight: 30,
+            title: { en: "Very few commits", zh: "提交记录很少" },
+            detail: { en: "Only 2 commits", zh: "仅有 2 次提交" },
+          },
+        ],
+        trust: [
+          {
+            ruleId: "ESTABLISHED_OWNER",
+            severity: "trust",
+            weight: -20,
+            title: { en: "Established owner", zh: "老牌作者" },
+            detail: { en: "Long history", zh: "历史悠久" },
+          },
+        ],
+      }),
+      "acme/rate-limited": makeResult({
+        target: "acme/rate-limited",
+        repo: "acme/rate-limited",
+        verdict: "incomplete",
+        score: 0,
+        failureReason: "rate-limit",
+        resetAt: "2026-11-18T01:00:00Z",
+        coverage: {
+          complete: false,
+          missing: ["meta", "readme"],
+          reason: "rate-limit",
+          resetAt: "2026-11-18T01:00:00Z",
+        },
+      }),
+    };
+    const server = createServer({
+      check: async (t: string) => stubResults[t]!,
+    } as unknown as Checker);
+    const client = new Client({ name: "test-rank-pypi", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const enRes = await client.callTool({
+        name: "rank_candidates",
+        arguments: { targets: ["acme/rate-limited", "npm:offset-pkg", "pypi:py-mcp"], lang: "en" },
+      });
+      const enText = (enRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(enText).toContain("1. py-mcp → acme/py-mcp — NO LURE SIGNALS FOUND (score 0)");
+      expect(enText).toContain(
+        "2. offset-pkg → acme/offset-pkg — BELOW REVIEW THRESHOLD — risk signals offset by trust signals, both listed below (score 10): Very few commits",
+      );
+      expect(enText).toContain(
+        "3. acme/rate-limited — INCOMPLETE — not enough data for a verdict: missing: repository metadata, README; Ran out of GitHub API quota (resets at 2026-11-18T01:00:00Z)",
+      );
+      const sc = enRes.structuredContent as { results: Array<{ target: string; verdict: string }> };
+      expect(sc.results.map((r) => [r.target, r.verdict])).toEqual([
+        ["pypi:py-mcp", "no-lure-signals"],
+        ["npm:offset-pkg", "no-lure-signals"],
+        ["acme/rate-limited", "incomplete"],
+      ]);
+
+      const zhRes = await client.callTool({
+        name: "rank_candidates",
+        arguments: { targets: ["acme/rate-limited", "npm:offset-pkg", "pypi:py-mcp"], lang: "zh" },
+      });
+      const zhText = (zhRes.content as Array<{ type: string; text: string }>)[0]!.text;
+      expect(zhText).toContain("1. py-mcp → acme/py-mcp — 未发现诱饵信号 (风险分 0)");
+      expect(zhText).toContain(
+        "2. offset-pkg → acme/offset-pkg — 未达到核实标准 —— 有风险信号，但被信任信号抵消，见下文 (风险分 10)：提交记录很少",
+      );
+      expect(zhText).toContain(
+        "3. acme/rate-limited — 数据不全 —— 无法给出结论：缺少：仓库元数据、README 文档；GitHub API 额度不够（将于 2026-11-18T01:00:00Z 重置）",
+      );
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it("scans project configs using cwd when process.cwd() points elsewhere and validates invalid cwd", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-cwd-proj-"));
+    const emptyProjectDir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-cwd-empty-"));
+    const filePath = join(emptyProjectDir, "not-a-dir.json");
+    writeFileSync(filePath, "{}", "utf8");
+    writeFileSync(
+      join(projectDir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          demo: { command: "npx", args: ["-y", "github:acme/good"] },
+        },
+      }),
+      "utf8",
+    );
+
+    try {
+      await withClient(async (client) => {
+        const foundRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: projectDir, lang: "en" },
+        });
+        expect(foundRes.isError).toBeFalsy();
+        const foundSc = foundRes.structuredContent as {
+          scope: string;
+          summary: { sources: number; targets: number };
+          results: Array<{ source: string; repo: string | null }>;
+        };
+        expect(foundSc.scope).toBe("project");
+        expect(foundSc.summary.sources).toBe(1);
+        expect(foundSc.summary.targets).toBe(1);
+        expect(foundSc.results[0]?.source).toBe(join(projectDir, ".mcp.json"));
+        expect(foundSc.results[0]?.repo).toBe("acme/good");
+
+        const emptyEn = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: emptyProjectDir, lang: "en" },
+        });
+        expect(emptyEn.isError).toBeFalsy();
+        expect((emptyEn.content as Array<{ type: string; text: string }>)[0]?.text).toContain(emptyProjectDir);
+
+        const emptyZh = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: emptyProjectDir, lang: "zh" },
+        });
+        expect(emptyZh.isError).toBeFalsy();
+        expect((emptyZh.content as Array<{ type: string; text: string }>)[0]?.text).toContain(emptyProjectDir);
+
+        const missingCwd = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: join(emptyProjectDir, "does-not-exist"), lang: "en" },
+        });
+        expect(missingCwd.isError).toBe(true);
+        expect((missingCwd.content as Array<{ type: string; text: string }>)[0]?.text).toContain("does not exist");
+
+        const fileCwd = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: filePath, lang: "en" },
+        });
+        expect(fileCwd.isError).toBe(true);
+        expect((fileCwd.content as Array<{ type: string; text: string }>)[0]?.text).toContain("not a directory");
+
+        const blankCwd = await client.callTool({
+          name: "scan_local_config",
+          arguments: { scope: "project", cwd: "   ", lang: "en" },
+        });
+        expect(blankCwd.isError).toBe(true);
+        expect((blankCwd.content as Array<{ type: string; text: string }>)[0]?.text).toContain("must not be empty");
+      });
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(emptyProjectDir, { recursive: true, force: true });
+    }
   });
 
   it("surfaces truncated and uncheckedTargets in scan_local_config structuredContent and warning text", async () => {

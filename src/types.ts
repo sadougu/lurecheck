@@ -191,6 +191,8 @@ export interface ScanSummary {
 export interface ScanReport {
   scope: ScanScope | "explicit";
   scannedAt: string;
+  /** Resolved project root directory scanned when scope includes "project" ("project" or "all"). */
+  cwd?: string;
   summary: ScanSummary;
   sources: ScanSourceReport[];
   results: ScannedEntry[];

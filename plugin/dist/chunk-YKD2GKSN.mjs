@@ -244,12 +244,10 @@ function formatScanReport(report, lang, color = false) {
   }
   if (report.sources.length === 0) {
     if (report.unreadable.length > 0) return lines.join("\n");
-    lines.push(
-      paint(
-        "dim",
-        lang === "zh" ? "\u672A\u53D1\u73B0\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\u3002" : "No local MCP config files or skill directories found."
-      )
-    );
+    const includesProject = report.scope === "project" || report.scope === "all";
+    const scannedCwd = includesProject && report.cwd ? sanitizeInlineText(report.cwd, Infinity) : void 0;
+    const emptyMsg = scannedCwd ? lang === "zh" ? `\u672A\u53D1\u73B0\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\uFF08\u5DF2\u626B\u63CF\u9879\u76EE\u76EE\u5F55\uFF1A${scannedCwd}\uFF09\u3002` : `No local MCP config files or skill directories found (project directory: ${scannedCwd}).` : lang === "zh" ? "\u672A\u53D1\u73B0\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u6216\u6280\u80FD\u76EE\u5F55\u3002" : "No local MCP config files or skill directories found.";
+    lines.push(paint("dim", emptyMsg));
     return lines.join("\n");
   }
   const s = report.summary;
@@ -334,7 +332,9 @@ function formatScanReport(report, lang, color = false) {
 export {
   detectLang,
   VERDICT_LABEL,
+  verdictLabel,
   resultSubject,
+  failureHint,
   formatResult,
   formatScanReport
 };
