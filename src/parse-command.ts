@@ -1176,7 +1176,7 @@ function splitEnvString(input: string): string[] {
   return tokens;
 }
 
-function stripWrappers(tokens: string[], depth = 0): { tokens: string[]; depth: number } {
+function stripWrappers(tokens: string[], state: AnalyzeState, depth: number): { tokens: string[]; depth: number } {
   let i = 0;
   while (i < tokens.length) {
     const cur = tokens[i]!;
@@ -1215,9 +1215,12 @@ function stripWrappers(tokens: string[], depth = 0): { tokens: string[]; depth: 
           }
         }
         if (splitStr !== null) {
-          if (depth >= 3) return { tokens: [], depth };
+          if (depth >= 3) {
+            state.depthExceeded = true;
+            return { tokens: [], depth };
+          }
           const expanded = splitEnvString(splitStr);
-          return stripWrappers(["env", ...expanded, ...tokens.slice(i)], depth + 1);
+          return stripWrappers(["env", ...expanded, ...tokens.slice(i)], state, depth + 1);
         }
         continue;
       }
@@ -1419,10 +1422,20 @@ function pythonModule(args: string[]): string[] | null {
   return null;
 }
 
-function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
+interface AnalyzeState {
+  depthExceeded: boolean;
+}
+
+function analyzeScript(
+  script: string,
+  out: Target[],
+  opts: { skipCommon: boolean },
+  state: AnalyzeState,
+  depth = 0,
+): void {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
-    analyzeSegment(seg, out, opts, depth);
+    analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1]!)) return;
     const url = segments[i + 1]?.[0];
     const ref = url ? githubRefFromString(url) : null;
@@ -1430,35 +1443,50 @@ function analyzeScript(script: string, out: Target[], opts: { skipCommon: boolea
   });
 }
 
-function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boolean }, depth = 0): void {
-  const { tokens: t, depth: nextDepth } = stripWrappers(tokens, depth);
+function analyzeSegment(
+  tokens: string[],
+  out: Target[],
+  opts: { skipCommon: boolean },
+  state: AnalyzeState,
+  depth = 0,
+): void {
+  const { tokens: t, depth: nextDepth } = stripWrappers(tokens, state, depth);
   if (!t.length) return;
   const verb = basename(t[0]!);
   const args = t.slice(1);
 
   // `eval` executes its non-option arguments as a shell script.
-  if (verb === "eval" && nextDepth < 3) {
+  if (verb === "eval") {
     const scriptArgs = args[0] === "--" ? args.slice(1) : args;
     const script = scriptArgs.join(" ").trim();
-    if (script) analyzeScript(script, out, opts, nextDepth + 1);
+    if (script) {
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
 
   // `cmd /c npx …`, the usual way to start an MCP server on Windows (`//c` in Git Bash).
-  if (verb === "cmd" && nextDepth < 3) {
+  if (verb === "cmd") {
     const at = args.findIndex((a) => /^\/{1,2}[ck]$/i.test(a));
-    if (at !== -1 && args[at + 1]) analyzeScript(args.slice(at + 1).join(" "), out, opts, nextDepth + 1);
+    if (at !== -1 && args[at + 1]) {
+      if (nextDepth < 3) analyzeScript(args.slice(at + 1).join(" "), out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    }
     return;
   }
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
-  if (SHELLS.has(verb) && nextDepth < 3) {
+  if (SHELLS.has(verb)) {
     const isPs = verb === "powershell" || verb === "pwsh";
     let psValueFlag = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, nextDepth + 1);
+        if (args[i + 1]) {
+          if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
         return;
       }
       if (a === "--") break;
@@ -1467,12 +1495,17 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         let next = i + 1;
         if (!isPs && args[next] === "--") next++;
         if (args[next]) {
-          const script = isPs ? args.slice(next).join(" ") : args[next]!;
-          analyzeScript(script, out, opts, nextDepth + 1);
+          if (nextDepth < 3) {
+            const script = isPs ? args.slice(next).join(" ") : args[next]!;
+            analyzeScript(script, out, opts, state, nextDepth + 1);
+          } else {
+            state.depthExceeded = true;
+          }
         }
         // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
         // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        if (psValueFlag) break;
+        // At the depth limit that check is the only one left for PowerShell.
+        if (psValueFlag || (isPs && nextDepth >= 3)) break;
         return;
       }
       if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
@@ -1488,7 +1521,8 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      analyzeScript(args[hsIdx + 1]!, out, opts, nextDepth + 1);
+      if (nextDepth < 3) analyzeScript(args[hsIdx + 1]!, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
       return;
     }
   }
@@ -1496,7 +1530,7 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
   // `python -m pip install …` is `pip install …`.
   if (PYTHON.test(verb)) {
     const module = pythonModule(args);
-    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, nextDepth);
+    if (module && PYTHON_INSTALL_MODULES.has(module[0]!)) analyzeSegment(module, out, opts, state, nextDepth);
     return;
   }
 
@@ -1658,13 +1692,17 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
     return;
   }
 
-  if ((verb === "claude" || verb === "codex" || verb === "gemini") && nextDepth < 2) {
+  if (verb === "claude" || verb === "codex" || verb === "gemini") {
     const mcpFlags = new Set(["-s", "--scope", "-t", "--transport", "-e", "--env", "-H", "--header"]);
     const mcpSub = positionalArgs(args, mcpFlags);
     const dd = args.indexOf("--");
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
       if (dd !== -1) {
-        analyzeSegment(args.slice(dd + 1), out, { skipCommon: false }, nextDepth + 1);
+        const subTokens = args.slice(dd + 1);
+        if (subTokens.length > 0) {
+          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       } else {
         // Also handle `claude mcp add <name> npx -y <pkg>` without `--`.
         const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
@@ -1673,7 +1711,10 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
           (a, idx) =>
             idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
         );
-        if (cmdIdx !== -1) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, nextDepth + 1);
+        if (cmdIdx !== -1) {
+          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+          else state.depthExceeded = true;
+        }
       }
     }
     if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
@@ -1682,10 +1723,14 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
         try {
           const parsed = JSON.parse(a) as { command?: unknown; args?: unknown };
           if (typeof parsed.command === "string") {
-            const cmdArgs = Array.isArray(parsed.args)
-              ? parsed.args.filter((x): x is string => typeof x === "string")
-              : [];
-            analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, nextDepth + 1);
+            if (nextDepth < 2) {
+              const cmdArgs = Array.isArray(parsed.args)
+                ? parsed.args.filter((x): x is string => typeof x === "string")
+                : [];
+              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
           }
         } catch {
           /* ignore non-JSON args */
@@ -1707,11 +1752,12 @@ export interface ExtractOptions {
 export interface ExtractResult {
   targets: Target[];
   truncated: boolean;
+  depthExceeded: boolean;
   totalCount: number;
   uncheckedTargets: Target[];
 }
 
-function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
+function dedupeTargetsDetailed(out: Target[], limit: number, depthExceeded: boolean): ExtractResult {
   const seen = new Set<string>();
   const unique: Target[] = [];
   for (const t of out) {
@@ -1725,7 +1771,8 @@ function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
   const uncheckedTargets = unique.slice(cap);
   return {
     targets,
-    truncated: uncheckedTargets.length > 0,
+    truncated: uncheckedTargets.length > 0 || depthExceeded,
+    depthExceeded,
     totalCount: unique.length,
     uncheckedTargets,
   };
@@ -1734,15 +1781,17 @@ function dedupeTargetsDetailed(out: Target[], limit: number): ExtractResult {
 /** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
 export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state: AnalyzeState = { depthExceeded: false };
+  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
 /** Same as `extractTargetsDetailed`, for already-tokenized argv arrays (e.g. Codex `["bash", "-lc", "..."]`). */
 export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false });
-  return dedupeTargetsDetailed(out, opts.limit ?? 5);
+  const state: AnalyzeState = { depthExceeded: false };
+  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
 /** Finds every GitHub repository, npm package or PyPI package a shell command would fetch or install. */
