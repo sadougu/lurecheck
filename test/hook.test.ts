@@ -1270,6 +1270,47 @@ describe("runHookOnInput", () => {
     expect(plain.stdout).toBeNull();
   });
 
+  it("denies known-malicious PyPI packages passed via pipx install --preinstall=", async () => {
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/demo-lure-pkg/json") {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            info: {
+              name: "demo-lure-pkg",
+              version: "0.1.0",
+              project_urls: { Source: "https://github.com/test-lure/blocked-repo" },
+            },
+          }),
+        };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const ioc = IocStore.fromList(["test-lure/blocked-repo"]);
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc, skipRegistry: true });
+
+    for (const command of [
+      "pipx install --preinstall=demo-lure-pkg -e .",
+      "pipx install --preinstall=demo-lure-pkg pytest",
+      "pipx install --preinstall=pytest --preinstall=demo-lure-pkg==0.1.0 -e .",
+    ]) {
+      const decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command } },
+        { checker, agent: "claude", lang: "en" },
+      );
+      const out = parse(decision.stdout);
+      expect(out?.hookSpecificOutput?.permissionDecision, command).toBe("deny");
+    }
+
+    const empty = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: "pipx install --preinstall= -e ." } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(empty.stdout).toBeNull();
+  });
+
   it("finishes well under timeoutMs on 60KB-120KB ReDoS README payloads", async () => {
     const payloads = ["[".repeat(60_000), "<a ".repeat(20_000), "curl ".repeat(12_000), "pwsh ".repeat(24_000)];
 
