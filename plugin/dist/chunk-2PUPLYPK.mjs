@@ -782,9 +782,7 @@ async function scanLocalConfigs(checker, opts = {}) {
     try {
       items = parseDiscoveredSource(src);
     } catch (err) {
-      const error = readFailure(err);
-      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
-      unreadable.push({ source: src.path, agent: src.agent, error });
+      unreadable.push({ source: src.path, agent: src.agent, error: readFailure(err) });
       continue;
     }
     itemsBySource.set(src.path, { source: src, items });
@@ -1081,7 +1079,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-CGQRGEUL.mjs");
       await runMcpServer();
       return -1;
     }
