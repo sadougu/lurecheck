@@ -165,6 +165,8 @@ export interface UnreadableSource {
   source: string;
   agent: string;
   error: string;
+  /** Localized error message corresponding to `error`, when available. */
+  errorLocalized?: Localized;
 }
 
 export interface ScanSourceReport {
@@ -191,6 +193,8 @@ export interface ScanSummary {
 export interface ScanReport {
   scope: ScanScope | "explicit";
   scannedAt: string;
+  /** Resolved project root directory scanned when scope includes "project" ("project" or "all"). */
+  cwd?: string;
   summary: ScanSummary;
   sources: ScanSourceReport[];
   results: ScannedEntry[];
@@ -289,6 +293,8 @@ export interface NpmInfo {
   /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
   repositoryHost?: string;
   hasProvenance: boolean;
+  /** True when the SLSA provenance attestation's source repository matches `repository`. */
+  provenanceMatchesRepo?: boolean;
   latest: string | null;
   /** ISO timestamp when the package was first created on npm, when known. */
   createdAt?: string | null;
@@ -299,6 +305,10 @@ export interface NpmInfo {
 export interface PypiInfo {
   name: string;
   repository: RepoRef | null;
+  /** Raw non-GitHub repository URL when the package declares one on another host. */
+  repositoryUrl?: string;
+  /** Normalized host of a non-GitHub repository URL (e.g. `gitlab.com`, `bitbucket.org`). */
+  repositoryHost?: string;
   latest: string | null;
   /** ISO timestamp of the earliest release upload on PyPI, when known. */
   createdAt?: string | null;
@@ -323,6 +333,8 @@ export interface RepoData {
   /** Files read from the claimed repository because its README and paths do not mention the npm package. */
   npmLinkFiles?: { path: string; text: string }[];
   pypi?: PypiInfo;
+  /** Files read from the claimed repository because its README and paths do not mention the PyPI package. */
+  pypiLinkFiles?: { path: string; text: string }[];
   ioc?: { source: string } | null;
   /** Collectors that could not run. */
   missing: string[];

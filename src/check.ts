@@ -7,13 +7,14 @@ import {
   localizedLookupError,
   localizedNpmWithoutRepo,
   localizedPackageNotFound,
-  localizedPackageWithoutRepo,
+  localizedPypiWithoutRepo,
 } from "./i18n.js";
+
 import { DEFAULT_MIN_PACKAGE_AGE_HOURS, newlyPublishedPackageEvidence, runRules } from "./rules.js";
 import { decide, deriveScoreBreakdown, emptyScoreBreakdown } from "./score.js";
-import { IocStore } from "./sources/ioc.js";
+import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
-import { parseTarget } from "./target.js";
+import { parseTargetDiagnostic } from "./target.js";
 import type { CheckResult, Evidence, Localized, RepoData, RepoRef, Target } from "./types.js";
 
 export interface CheckerOptions extends GitHubClientOptions {
@@ -70,7 +71,7 @@ type RegistryLookupFn<T extends RegistryLookupInfo> = (
 
 type WithoutRepoDetails = {
   errorLocalized: Localized;
-  extra?: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
+  extra: Pick<CheckResult, "repositoryHost" | "repositoryUrl" | "latestVersion" | "hasProvenance">;
 };
 
 type RegistryLookupOutcome<T extends RegistryLookupInfo> =
@@ -85,8 +86,8 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   name: string;
   base: CheckResultBase;
   signal?: AbortSignal;
-  withoutRepo?: (info: T) => WithoutRepoDetails;
-  ageEvidence?: (info: T) => Evidence | null;
+  withoutRepo: (info: T) => WithoutRepoDetails;
+  ageEvidence: (info: T) => Evidence | null;
 }): Promise<RegistryLookupOutcome<T>> {
   const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence } = opts;
   const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
@@ -140,9 +141,8 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
     };
   }
   if (!info.repository) {
-    const details = withoutRepo?.(info);
-    const errLoc = details?.errorLocalized ?? localizedPackageWithoutRepo(ecosystem);
-    const ageEv = ageEvidence?.(info) ?? null;
+    const { errorLocalized: errLoc, extra } = withoutRepo(info);
+    const ageEv = ageEvidence(info);
     const evidence = ageEv ? [ageEv] : [];
     const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] });
     const score = Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
@@ -157,7 +157,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
         ...packageMeta,
         verdict: "incomplete",
         ...(staleIso ? { stale: true } : {}),
-        ...details?.extra,
+        ...extra,
         coverage: {
           complete: false,
           missing: ["repository"],
@@ -198,6 +198,8 @@ export class Checker {
   private iocPromise: Promise<IocStore | null> | null;
   private iocLoadedAt = 0;
   private iocNeedsRetry = false;
+  private iocRetrySources: string[] = [];
+  private iocDiskCheckPromise: Promise<IocStore | null> | null = null;
   private readonly fixedIoc: boolean;
   private readonly iocDisabled: boolean;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -212,32 +214,62 @@ export class Checker {
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
 
+  private startIocLoad(): Promise<IocStore | null> {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
+      .then((store) => {
+        this.iocNeedsRetry = store.needsRetry;
+        if (this.iocNeedsRetry) {
+          this.iocLoadedAt = Date.now();
+          this.iocRetrySources = [...store.failed, ...store.stale];
+        }
+        return store;
+      })
+      .catch(() => {
+        this.iocNeedsRetry = true;
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+        return null;
+      });
+    this.iocPromise = p;
+    return p;
+  }
+
   ioc(signal?: AbortSignal): Promise<IocStore | null> {
     if (this.fixedIoc) return this.iocPromise!;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || (this.iocNeedsRetry && age > IOC_RETRY_MS));
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
-        .then((store) => {
-          this.iocNeedsRetry = store.needsRetry;
-          if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-          return store;
-        })
-        .catch(() => {
-          this.iocNeedsRetry = true;
-          this.iocLoadedAt = Date.now();
-          return null;
-        });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds)
+          .then((refreshed) => {
+            if (refreshed && this.iocPromise === currentPromise) {
+              return this.startIocLoad();
+            }
+            return this.iocPromise!;
+          })
+          .finally(() => {
+            this.iocDiskCheckPromise = null;
+          });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
 
-  /** Cancels a list download still in flight, so a one-shot process can exit. The checker must not be used afterwards. */
+  /** Cancels in-flight background loads (IOC list, gh token lookup), so a one-shot process can exit. The checker must not be used afterwards. */
   dispose(): void {
     this.iocAbort.abort();
+    this.gh.dispose();
   }
 
   private now(): Date {
@@ -250,7 +282,7 @@ export class Checker {
   }
 
   async check(input: string | Target, opts: { signal?: AbortSignal } = {}): Promise<CheckResult> {
-    const target = typeof input === "string" ? parseTarget(input) : input;
+    const parsed = typeof input === "string" ? parseTargetDiagnostic(input) : ({ ok: true, target: input } as const);
     const raw = typeof input === "string" ? input : input.raw;
     const checkNow = this.now();
     const checkedAt = checkNow.toISOString();
@@ -264,8 +296,8 @@ export class Checker {
       apiCalls: 0,
       checkedAt,
     };
-    if (!target) {
-      const errLoc = localizedInvalidTargetError(raw);
+    if (!parsed.ok) {
+      const errLoc = localizedInvalidTargetError(raw, parsed);
       return {
         ...base,
         repo: null,
@@ -275,6 +307,7 @@ export class Checker {
         errorLocalized: errLoc,
       };
     }
+    const target = parsed.target;
 
     const iocPromise = this.ioc(opts.signal);
     const gh = this.gh.forCheck(undefined, opts.signal);
@@ -283,6 +316,7 @@ export class Checker {
     let registryStaleFetchedAt: number | null = null;
     let ref: RepoRef;
     if (target.kind === "npm") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: (http, name, signal, onStale) =>
           lookupNpm(http, name, signal, onStale, { includeTimestamps: minPackageAgeHours > 0 }),
@@ -313,6 +347,7 @@ export class Checker {
       ref = resolved.ref;
       registryStaleFetchedAt = resolved.staleFetchedAt;
     } else if (target.kind === "pypi") {
+      gh.prefetchToken();
       const resolved = await resolveRegistryTarget({
         lookup: lookupPypi,
         ecosystem: "PyPI",
@@ -322,6 +357,14 @@ export class Checker {
         name: target.name,
         base,
         signal: opts.signal,
+        withoutRepo: (info) => ({
+          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          extra: {
+            ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
+            ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
+            latestVersion: info.latest,
+          },
+        }),
         ageEvidence: (info) => newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours),
       });
       if (!resolved.ok) return resolved.result;
@@ -339,8 +382,8 @@ export class Checker {
       skipRegistry: this.opts.skipRegistry,
       now: checkNow,
       npm: npmInfo,
+      pypi: pypiInfo,
     });
-    if (pypiInfo) data.pypi = pypiInfo;
     if (registryStaleFetchedAt !== null) {
       data.stale = true;
       const existing = data.staleFetchedAt ? Date.parse(data.staleFetchedAt) : Number.NaN;

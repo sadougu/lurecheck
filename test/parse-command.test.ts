@@ -109,6 +109,35 @@ describe("extractTargets (command substitutions inside double quotes and redirec
     expect(fmt("bash -c \"$(cat <<'EOF'\nnpx -y example-lure-pkg\nEOF\n)\"")).toEqual(["npm:example-lure-pkg"]);
   });
 
+  it("fails closed on escaped/quoted shells, pipes, redirections, and unquoted heredoc substitutions", () => {
+    const repo = "https://github.com/example/demo-lure";
+    const expected = ["gh:example/demo-lure"];
+    // Escaped and quoted shell verbs must not bypass heredoc scanning.
+    expect(fmt(`echo "$(\\sh <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$('sh' <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$("bash" <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    // Piped consumers and redirections from cat must fail closed.
+    expect(fmt(`echo "$(cat <<'EOF' | \\sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<'EOF' | sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<'EOF' > /tmp/run.sh\ngit clone ${repo}\nEOF\n)"`)).toEqual(expected);
+    // Unquoted heredoc delimiters still expand $(...) and backticks even for cat.
+    expect(fmt(`echo "$(cat <<EOF\n$(git clone ${repo})\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<-EOF\n\t\`git clone ${repo}\`\n\tEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<EOF\n$(echo "$(git clone ${repo})")\nEOF\n)"`)).toEqual(expected);
+    expect(fmt(`echo "$(cat <<EOF\n'$(git clone ${repo})'\nEOF\n)"`)).toEqual(expected);
+    // Mixed quoted and unquoted heredocs only expand the unquoted body.
+    expect(
+      fmt(`echo "$(cat <<'A' <<B\n$(git clone https://github.com/example/quoted-only)\nA\n$(git clone ${repo})\nB\n)"`),
+    ).toEqual(expected);
+    // Quoted delimiters and escaped substitutions inside unquoted cat heredocs remain inert.
+    expect(fmt(`echo "$(cat <<'EOF'\n$(git clone ${repo})\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`echo "$(cat <<\\EOF\n$(git clone ${repo})\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`echo "$(cat <<EOF\n\\$(git clone ${repo})\n\\\`git clone ${repo}\\\`\nEOF\n)"`)).toEqual([]);
+    // Escaped or quoted simple cat headers still strip quoted prose bodies.
+    expect(fmt(`git commit -m "$(c\\at <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual([]);
+    expect(fmt(`git commit -m "$('cat' <<'EOF'\ngit clone ${repo}\nEOF\n)"`)).toEqual([]);
+  });
+
   it("reads on as before when a substitution is never closed, in linear time", () => {
     expect(fmt('echo "$(oops" && npx -y example-lure-pkg')).toEqual(["npm:example-lure-pkg"]);
     const started = performance.now();
@@ -121,6 +150,84 @@ describe("extractTargets (command substitutions inside double quotes and redirec
     const deep = `${'echo "$('.repeat(200)}git clone https://github.com/example-owner/example-lure${')"'.repeat(200)}`;
     expect(() => tokenize(deep)).not.toThrow();
     expect(() => extractTargets(deep)).not.toThrow();
+  });
+
+  const CASE_SUBST_CASES: [string, string[]][] = [
+    // Single POSIX case inside double-quoted and unquoted $(...).
+    ['echo "$(case x in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo $(case x in x) git clone https://github.com/example/demo-lure;; esac)", ["gh:example/demo-lure"]],
+    // Optional leading '(' patterns, including (esac).
+    ['echo "$(case x in (x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in(x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in (esac) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Multi-branch patterns and alternation with esac.
+    ['echo "$(case x in a|b) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in a|esac) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // ;;, ;&, ;;& terminators and omitted ;; on final clause.
+    [
+      'echo "$(case x in a) echo ok;& b) git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case x in a) echo ok;;& b) git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$(case x in x) git clone https://github.com/example/demo-lure; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in\n  x) git clone https://github.com/example/demo-lure\nesac)"', ["gh:example/demo-lure"]],
+    // Quoted/escaped ')' and quoted "esac" inside patterns.
+    ['echo "$(case x in ")") git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo \"$(case x in ')') git clone https://github.com/example/demo-lure;; esac)\"", ["gh:example/demo-lure"]],
+    ['echo "$(case x in \\)) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in "esac") git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Nested case statements inside a case body and inside a subshell.
+    [
+      'echo "$(case a in a) case b in b) git clone https://github.com/example/demo-lure;; esac;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case a in a) (case b in b) git clone https://github.com/example/demo-lure;; esac);; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      'echo "$(case a in a) case b in b) git clone https://github.com/example/demo-lure;; esac; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    // Double-quoted and unquoted redirections containing $(case ... esac).
+    ['echo ok > "$(case x in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ["echo ok > $(case x in x) git clone https://github.com/example/demo-lure;; esac)", ["gh:example/demo-lure"]],
+    // Case after command-introducing keywords and operators.
+    [
+      'echo "$(if true; then case x in x) git clone https://github.com/example/demo-lure;; esac; fi)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$({ case x in x) git clone https://github.com/example/demo-lure;; esac; })"', ["gh:example/demo-lure"]],
+    // Command substitution in case subject word and extglob parens in pattern.
+    ['echo "$(case $(echo x) in x) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    ['echo "$(case x in @(a|b)) git clone https://github.com/example/demo-lure;; esac)"', ["gh:example/demo-lure"]],
+    // Non-keyword occurrences of case/in/esac in arguments, quotes, comments, and here-documents.
+    ['echo "$(echo case; git clone https://github.com/example/demo-lure)"', ["gh:example/demo-lure"]],
+    [
+      'echo "$(case x in x) echo esac; echo case; git clone https://github.com/example/demo-lure;; esac)"',
+      ["gh:example/demo-lure"],
+    ],
+    ['echo "$(echo "case x in" && git clone https://github.com/example/demo-lure)"', ["gh:example/demo-lure"]],
+    [
+      'echo "$(case x in\n  # ) not a pattern\n  x) # ;; not a terminator\n    git clone https://github.com/example/demo-lure\n    # esac\n    ;;\nesac)"',
+      ["gh:example/demo-lure"],
+    ],
+    [
+      "echo \"$(case x in\n  x)\n    cat <<'EOF'\ncase y in y) esac ;;\nEOF\n    git clone https://github.com/example/demo-lure\n    ;;\nesac)\"",
+      ["gh:example/demo-lure"],
+    ],
+    // Data heredoc inside a case body is still treated as data.
+    [
+      "git commit -m \"$(case x in\n  x)\n    cat <<'EOF'\ngit clone https://github.com/example/demo-lure\nEOF\n    ;;\nesac)\"",
+      [],
+    ],
+  ];
+
+  it.each(CASE_SUBST_CASES)("tracks POSIX case patterns in command substitutions: %s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
   });
 });
 
@@ -151,6 +258,30 @@ const CASES: [string, string[]][] = [
   ["yarn --package=evil-mcp dlx some-bin", ["npm:evil-mcp"]],
   ["yarn -p evil-mcp dlx some-bin", ["npm:evil-mcp"]],
   ["npm -y exec cool-cli", ["npm:cool-cli"]],
+  ["npm exec --package=demo-lure-pkg -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=demo-lure-pkg x -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --package=pkg-a --package pkg-b exec -- prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["npm --package=pkg-a exec --package=pkg-b -- prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["npm -p exec -- demo-lure-pkg", ["npm:demo-lure-pkg"]],
+  ["npm -p=demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm -pdemo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package=demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm -p demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["pnpm --package=pkg-a --package pkg-b dlx prettier --version", ["npm:pkg-a", "npm:pkg-b"]],
+  ["yarn --package=demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["yarn --package demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["yarn -p demo-lure-pkg dlx prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun --package=demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun --package demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["bun -p demo-lure-pkg x prettier --version", ["npm:demo-lure-pkg"]],
+  ["npm --prefix /tmp --package demo-lure-pkg exec -- prettier --version", ["npm:demo-lure-pkg"]],
+  [
+    "npm --package=demo-lure-pkg exec -- skills add someone/agent-skills",
+    ["npm:demo-lure-pkg", "gh:someone/agent-skills"],
+  ],
   ["npx skills add someone/agent-skills", ["gh:someone/agent-skills"]],
   ["npx skills add -y someone/agent-skills", ["gh:someone/agent-skills"]],
   ["npx skills add --skill my-skill owner/repo", ["gh:owner/repo"]],
@@ -297,6 +428,20 @@ const CASES: [string, string[]][] = [
     'bash +o errexit -O extglob -c -- "git clone https://github.com/test-lure/blocked-repo"',
     ["gh:test-lure/blocked-repo"],
   ],
+  ["sh -c -e 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -l 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c +e 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -o errexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -co errexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -O extglob 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -cO extglob 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -c -oerrexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["bash -coerrexit 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c - 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c -- 'git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c -- '-e; git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -c - '-e; git clone https://github.com/test-lure/blocked-repo'", ["gh:test-lure/blocked-repo"]],
+  ["sh -- -c 'git clone https://github.com/test-lure/blocked-repo'", []],
   ['eval "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
   ['eval -- "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
   ['bash <<< "git clone https://github.com/test-lure/blocked-repo"', ["gh:test-lure/blocked-repo"]],
@@ -840,6 +985,14 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["pipx install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["pipx install --python 3.12 tool-a tool-b==2", ["pypi:tool-a", "pypi:tool-b"]],
   ["pipx install --preinstall dep-x tool-a", ["pypi:dep-x", "pypi:tool-a"]],
+  ["pipx install --preinstall=demo-lure-pkg -e .", ["pypi:demo-lure-pkg"]],
+  ["pipx install --preinstall=demo-lure-pkg pytest", ["pypi:demo-lure-pkg"]],
+  [
+    "pipx install --preinstall=dep-a==1.0 --preinstall=dep-b[extra] tool-a",
+    ["pypi:dep-a", "pypi:dep-b", "pypi:tool-a"],
+  ],
+  ["pipx install --preinstall= -e .", []],
+  ["pipx install --preinstall= tool-a", ["pypi:tool-a"]],
   ["claude mcp add fetch -- uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["claude mcp add fetch uvx mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ['claude mcp add-json fetch \'{"command":"uvx","args":["mcp-server-fetch"]}\'', ["pypi:mcp-server-fetch"]],
@@ -986,5 +1139,35 @@ describe("extractTargets (env -S and --split-string)", () => {
     const nested = 'env -S "env -S \\"env -S \'env -S npx\\\\_-y\\\\_example-lure-pkg\'\\""';
     expect(fmt(nested)).toEqual([]);
     expect(extractTargetsDetailed(nested).depthExceeded).toBe(true);
+  });
+});
+
+describe("extractTargets (padded commands)", () => {
+  it("reads long runs of substitutions, case patterns and here-documents in linear time", () => {
+    const lure = "git clone https://github.com/example/demo-lure";
+    for (const [name, pad] of [
+      ["substitutions", "$(a) ".repeat(60_000)],
+      ["case patterns", `case x in ${"a) b;; ".repeat(40_000)}esac; `],
+      ["here-documents", `${"cat <<A\nx\nA\n".repeat(25_000)}`],
+    ] as const) {
+      const start = performance.now();
+      expect(fmt(`echo "$(${pad}\n${lure})"`), name).toEqual(["gh:example/demo-lure"]);
+      expect(performance.now() - start, name).toBeLessThan(1000);
+    }
+  });
+
+  it("reads commands padded with unknown flags in linear time", () => {
+    for (const pad of ["--x y ", "--x degit ", "--x skills "]) {
+      const start = performance.now();
+      const { targets, uncheckedTargets } = extractTargetsDetailed(`npx ${pad.repeat(100_000)}example-lure-pkg`, {
+        limit: 5,
+      });
+      expect(performance.now() - start, pad).toBeLessThan(3000);
+      expect(
+        [...targets, ...uncheckedTargets].some((t) => t.kind === "npm" && t.name === "example-lure-pkg"),
+        pad,
+      ).toBe(true);
+    }
+    expect(fmt("npx --x degit --x degit someone/template")).toEqual(["npm:degit", "gh:someone/template"]);
   });
 });

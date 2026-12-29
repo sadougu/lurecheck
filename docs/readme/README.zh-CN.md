@@ -131,7 +131,7 @@ npx lurecheck scan
 
 要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这两个设置都不能放行 `known-malicious`。
 
-如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。
+如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。超时之前已经查出的问题仍然有效。
 
 ### 会检查哪些命令
 
@@ -199,6 +199,8 @@ lurecheck scan · project
 
 可以用 `--scope user` 或 `--scope project` 缩小范围，也可以直接给文件和文件夹：`lurecheck scan ./skills .mcp.json`。
 
+对于 skill，`scan` 还会读取本地的 `SKILL.md`（不产生网络请求），查找与 README 相同的迹象：混淆过的命令、压缩包下载、网盘链接，以及教人忽略安全警告的内容。
+
 `scan` 只读取文件，不会启动任何 MCP server，输出里也不含 `env` 的值、请求头和链接里的凭据。
 
 ## 结论是怎么得出的
@@ -259,7 +261,7 @@ lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [-
 lurecheck parse [--hook|--all] "<shell 命令>" 预览 hook 检查目标（默认 --hook；--all 查看全部）
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）
-lurecheck update-ioc                          刷新已知恶意名单
+lurecheck update-ioc [--lang en|zh]           刷新已知恶意名单
 ```
 
 **目标：** `owner/repo`、任意 GitHub 链接、`github:owner/repo`、`npm:<包名>`、`pypi:<包名>`、npmjs.com 或 pypi.org 的包页面，或者直接写 npm 包名。

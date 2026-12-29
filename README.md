@@ -129,7 +129,7 @@ Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you ha
 
 To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
 
-If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work.
+If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work. What it found before the time ran out still counts.
 
 ### Commands it inspects
 
@@ -197,6 +197,8 @@ Without a path, `scan` looks in the usual places for these agents:
 
 Use `--scope user` or `--scope project` to narrow it down, or pass files and folders: `lurecheck scan ./skills .mcp.json`.
 
+For a skill, `scan` also reads the local `SKILL.md`, without any network request, and looks for the same signs as in a README: obfuscated commands, downloads of archives, file-host links and advice to ignore security warnings.
+
 `scan` only reads files. It never starts an MCP server, and it leaves out `env` values, headers and any credentials in URLs.
 
 ## How the verdict is made
@@ -257,7 +259,7 @@ lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--n
 lurecheck parse [--hook|--all] "<command>"    preview hook targets (default --hook; --all for all)
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio
-lurecheck update-ioc                          refresh the known-malicious lists
+lurecheck update-ioc [--lang en|zh]           refresh the known-malicious lists
 ```
 
 **Targets:** `owner/repo`, any GitHub URL, `github:owner/repo`, `npm:<package>`, `pypi:<package>`, an npmjs.com or pypi.org package page, or a bare npm package name.
