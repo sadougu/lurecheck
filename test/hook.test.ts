@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
@@ -218,7 +219,7 @@ describe("decideHook", () => {
     expect(cliEn).not.toContain("npx lurecheck check");
 
     const hooksJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, "..", "plugin", "hooks", "hooks.json"), "utf8"),
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "plugin", "hooks", "hooks.json"), "utf8"),
     ) as {
       hooks: { PreToolUse: { hooks: { command: string }[] }[] };
     };
