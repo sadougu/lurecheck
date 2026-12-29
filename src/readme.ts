@@ -150,8 +150,9 @@ function hasFilehostResource(
   return true;
 }
 
-function repoPrefixes(ref: RepoRef, aliases: RepoRef[]): string[] {
-  const out = [`/${ref.owner}/${ref.repo}/`.toLowerCase()];
+function repoPrefixes(ref?: RepoRef | null, aliases: RepoRef[] = []): string[] {
+  const out: string[] = [];
+  if (ref) out.push(`/${ref.owner}/${ref.repo}/`.toLowerCase());
   for (const a of aliases) {
     const p = `/${a.owner}/${a.repo}/`.toLowerCase();
     if (!out.includes(p)) out.push(p);
@@ -159,8 +160,9 @@ function repoPrefixes(ref: RepoRef, aliases: RepoRef[]): string[] {
   return out;
 }
 
-function repoSelfKeys(ref: RepoRef, aliases: RepoRef[]): Set<string> {
-  const keys = new Set<string>([`${ref.owner}/${ref.repo}`.toLowerCase()]);
+function repoSelfKeys(ref?: RepoRef | null, aliases: RepoRef[] = []): Set<string> {
+  const keys = new Set<string>();
+  if (ref) keys.add(`${ref.owner}/${ref.repo}`.toLowerCase());
   for (const a of aliases) keys.add(`${a.owner}/${a.repo}`.toLowerCase());
   return keys;
 }
@@ -246,7 +248,7 @@ function classifyLinkWithPrefixes(
 
 export function classifyLink(
   rawUrl: string,
-  ref: RepoRef,
+  ref?: RepoRef | null,
   aliases: RepoRef[] = [],
 ): Pick<ReadmeLink, "kind" | "location" | "filehostKind" | "linkOwner"> {
   return classifyLinkWithPrefixes(rawUrl, repoPrefixes(ref, aliases));
@@ -271,8 +273,8 @@ function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false
   return `https://github.com/${ref.owner}/${ref.repo}/blob/HEAD/${rel}`;
 }
 
-/** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
-export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
+/** Every http(s) and (when `ref` is provided) relative Markdown/HTML URL in the document, in order, with preceding text. */
+export function extractLinks(markdown: string, ref?: RepoRef | null, aliases: RepoRef[] = []): ReadmeLink[] {
   const selfPrefixes = repoPrefixes(ref, aliases);
   const selfKeys = repoSelfKeys(ref, aliases);
   const found: { index: number; link: ReadmeLink }[] = [];
@@ -295,17 +297,20 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
     });
   };
 
-  // Include the full link tag/text as preceding context so CTA labels ("Download") are preserved.
-  const pushRelative = ({ start, end, href }: RelativeLink, requirePathChar = false) => {
-    const resolved = resolveRelativeHref(href, ref, requirePathChar);
-    if (resolved) push(start, resolved, end);
-  };
-
   for (const m of markdown.matchAll(URL_RE)) push(m.index, trimTrailing(m[0], URL_TRAILING_PUNCTUATION));
-  for (const link of markdownLinks(markdown)) pushRelative(link);
-  for (const link of htmlLinks(markdown)) pushRelative(link);
-  for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
-    pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1]! }, true);
+
+  if (ref) {
+    // Include the full link tag/text as preceding context so CTA labels ("Download") are preserved.
+    const pushRelative = ({ start, end, href }: RelativeLink, requirePathChar = false) => {
+      const resolved = resolveRelativeHref(href, ref, requirePathChar);
+      if (resolved) push(start, resolved, end);
+    };
+
+    for (const link of markdownLinks(markdown)) pushRelative(link);
+    for (const link of htmlLinks(markdown)) pushRelative(link);
+    for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
+      pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1]! }, true);
+    }
   }
   found.sort((a, b) => a.index - b.index);
   return found.map((f) => f.link);
@@ -346,7 +351,7 @@ export function maxSameUrlCount(links: ReadmeLink[]): number {
   return Math.max(0, ...counts.values());
 }
 
-export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeStats {
+export function readmeStats(markdown: string, ref?: RepoRef | null, aliases: RepoRef[] = []): ReadmeStats {
   const links = extractLinks(markdown, ref, aliases);
   const clickable = links.filter((l) => l.kind !== "image");
   const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");

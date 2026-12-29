@@ -195,20 +195,24 @@ const knownMalicious: Rule = ({ data }) => {
 /** Warning notes that legitimate unsigned desktop/ML apps routinely include in a FAQ. */
 const MILD_BINARY_FAQ_COACHING = new Set(["av-exclusion", "smartscreen"]);
 
-function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
-  if (!ctx.readme) return null;
-  const links = suspiciousArchiveLinks(ctx);
-  const clickable = ctx.readme.clickable.length || 1;
+type MarkdownDocName = "README" | "SKILL.md";
+
+function evaluateArchiveLure(
+  stats: ReadmeStats,
+  links: ReadmeLink[],
+  coaching: string[],
+  strongTrust: boolean,
+  docName: MarkdownDocName,
+): Evidence | null {
+  const clickable = stats.clickable.length || 1;
   const share = links.length / clickable;
   const inTreeLinks = links.filter((l) => l.location === "repo-tree");
   const nonReleaseLinks = links.filter((l) => l.location !== "repo-release");
-  const coaching = cachedRunAnywayHits(ctx);
   // Sample code may name one external file again and again without sending anybody there. A file on GitHub still
   // counts: lures copy a README and point every URL in it, sample code included, at their own archive.
   const isSample = (l: ReadmeLink) => l.codeString === true && l.location === "external";
   const maxSameSuspicious = maxSameUrlCount(links.filter((l) => !isSample(l)));
   const maxSameNonRelease = maxSameUrlCount(nonReleaseLinks.filter((l) => !isSample(l)));
-  const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
 
   const funnelShare = links.length >= 2 && share >= 0.5;
   const repeatedUrl =
@@ -225,16 +229,16 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
     "critical",
     100,
     {
-      en: "README funnels you to a downloadable archive or executable",
-      zh: "README 把你引导去下载压缩包或可执行文件",
+      en: `${docName} funnels you to a downloadable archive or executable`,
+      zh: `${docName} 把你引导去下载压缩包或可执行文件`,
     },
     {
-      en: `${links.length} of ${ctx.readme.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
-      zh: `README 的 ${ctx.readme.clickable.length} 个链接里有 ${links.length} 个指向${urls.length === 1 ? "同一个文件" : "压缩包/可执行文件"}（${short(urls)}）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。`,
+      en: `${links.length} of ${stats.clickable.length} links point to ${urls.length === 1 ? "the same file" : "archive/executable files"} (${short(urls)}). Real skills, MCP servers and libraries install from source, not from a zip.`,
+      zh: `${docName} 的 ${stats.clickable.length} 个链接里有 ${links.length} 个指向${urls.length === 1 ? "同一个文件" : "压缩包/可执行文件"}（${short(urls)}）。正常的 skill、MCP server 和库都从源码安装，而不是下载 zip。`,
     },
     {
       archiveLinks: links.length,
-      clickableLinks: ctx.readme.clickable.length,
+      clickableLinks: stats.clickable.length,
       share: Number(share.toFixed(2)),
       urls,
       coaching,
@@ -242,29 +246,39 @@ function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
   );
 }
 
+function computeReadmeArchiveLure(ctx: RuleContext): Evidence | null {
+  if (!ctx.readme) return null;
+  const links = suspiciousArchiveLinks(ctx);
+  const coaching = cachedRunAnywayHits(ctx);
+  const strongTrust = isEstablished(ctx) && hasOrganicEngagement(ctx.meta);
+  return evaluateArchiveLure(ctx.readme, links, coaching, strongTrust, "README");
+}
+
 const readmeArchiveLure: Rule = (ctx) => {
   if (ctx._readmeArchiveLure === undefined) ctx._readmeArchiveLure = computeReadmeArchiveLure(ctx);
   return ctx._readmeArchiveLure;
 };
 
-const obfuscatedInstall: Rule = (ctx) => {
-  const hits = obfuscatedInstallHits(ctx.data.readme ?? "");
+function evaluateObfuscatedInstall(markdown: string, docName: MarkdownDocName): Evidence | null {
+  const hits = obfuscatedInstallHits(markdown);
   if (hits.length === 0) return null;
   return ev(
     "OBFUSCATED_INSTALL_COMMAND",
     "critical",
     100,
     {
-      en: "README tells you to execute an obfuscated command",
-      zh: "README 引导你执行经过混淆的命令",
+      en: `${docName} tells you to execute an obfuscated command`,
+      zh: `${docName} 引导你执行经过混淆的命令`,
     },
     {
-      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate projects do not hide their install commands behind encoded payloads.`,
-      zh: `检测到${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}。正规项目不会把安装命令藏在编码载荷里。`,
+      en: `Detected ${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "en")}. Legitimate ${docName === "SKILL.md" ? "skills" : "projects"} do not hide their install commands behind encoded payloads.`,
+      zh: `检测到${formatPatternList(hits, OBFUSCATED_INSTALL_LABELS, "zh")}。正规${docName === "SKILL.md" ? "技能" : "项目"}不会把安装命令藏在编码载荷里。`,
     },
     { hits },
   );
-};
+}
+
+const obfuscatedInstall: Rule = (ctx) => evaluateObfuscatedInstall(ctx.data.readme ?? "", "README");
 
 const clonedHistory: Rule = (ctx) => {
   const imp = ctx.data.impersonation;
@@ -305,17 +319,16 @@ const clonedHistory: Rule = (ctx) => {
 
 // ---------------------------------------------------------------- signals
 
-const archiveCta: Rule = (ctx) => {
-  if (!ctx.readme) return null;
-  const links = suspiciousArchiveLinks(ctx);
+function evaluateArchiveDownloadLink(links: ReadmeLink[], docName: MarkdownDocName): Evidence | null {
   if (links.length === 0) return null;
-  // The decisive version is reported by readmeArchiveLure.
-  if (readmeArchiveLure(ctx)) return null;
   return ev(
     "ARCHIVE_DOWNLOAD_LINK",
     "signal",
     20,
-    { en: "README links straight to an archive or executable", zh: "README 直接链接到压缩包或可执行文件" },
+    {
+      en: `${docName} links straight to an archive or executable`,
+      zh: `${docName} 直接链接到压缩包或可执行文件`,
+    },
     {
       en: `Linked file: ${short(
         links.map((l) => l.url),
@@ -328,6 +341,15 @@ const archiveCta: Rule = (ctx) => {
     },
     { urls: links.map((l) => l.url) },
   );
+}
+
+const archiveCta: Rule = (ctx) => {
+  if (!ctx.readme) return null;
+  const links = suspiciousArchiveLinks(ctx);
+  if (links.length === 0) return null;
+  // The decisive version is reported by readmeArchiveLure.
+  if (readmeArchiveLure(ctx)) return null;
+  return evaluateArchiveDownloadLink(links, "README");
 };
 
 const archiveInTree: Rule = (ctx) => {
@@ -487,29 +509,33 @@ const piracyTerms: Rule = ({ meta }) => {
   );
 };
 
-const fakeBadges: Rule = (ctx) => {
-  const badges = fakeMetricBadges(ctx.data.readme ?? "");
+function evaluateFakeBadges(markdown: string, docName: MarkdownDocName): Evidence | null {
+  const badges = fakeMetricBadges(markdown);
   if (badges.length === 0) return null;
   return ev(
     "FAKE_METRIC_BADGES",
     "signal",
     badges.length >= 2 ? 15 : 8,
-    { en: "README shows hand-typed install / rating badges", zh: "README 挂着手写的安装量/评分徽章" },
+    {
+      en: `${docName} shows hand-typed install / rating badges`,
+      zh: `${docName} 挂着手写的安装量/评分徽章`,
+    },
     {
       en: `Static badges such as ${short(badges, 2)} display whatever the author typed; no service measures them.`,
       zh: `像 ${short(badges, 2)} 这样的静态徽章只显示作者自己写的内容，没有任何服务在统计。`,
     },
     { badges },
   );
-};
+}
+
+const fakeBadges: Rule = (ctx) => evaluateFakeBadges(ctx.data.readme ?? "", "README");
 
 const DOWNLOAD_CTA_CONTEXT = /download|install|setup|get it|release|installer|binary|zip|exe|crack|下载/i;
 
-const filehostDownload: Rule = (ctx) => {
-  if (!ctx.readme) return null;
-  const allFilehosts = ctx.readme.clickable.filter((l) => l.kind === "filehost");
+function evaluateFilehostDownload(stats: ReadmeStats, docName: MarkdownDocName): Evidence | null {
+  const allFilehosts = stats.clickable.filter((l) => l.kind === "filehost");
   if (allFilehosts.length === 0) return null;
-  const clickable = ctx.readme.clickable.length || 1;
+  const clickable = stats.clickable.length || 1;
   const allFunnel = allFilehosts.length >= 2 && allFilehosts.length / clickable >= 0.5;
   const qualifying = allFilehosts.filter(
     (l) => l.filehostKind === "direct" || DOWNLOAD_CTA_CONTEXT.test(l.context) || allFunnel,
@@ -523,14 +549,19 @@ const filehostDownload: Rule = (ctx) => {
     "FILEHOST_DOWNLOAD_LINK",
     "signal",
     strong ? 35 : 20,
-    { en: "README links to an external file host or URL shortener", zh: "README 链接到外部网盘或短链接" },
+    {
+      en: `${docName} links to an external file host or URL shortener`,
+      zh: `${docName} 链接到外部网盘或短链接`,
+    },
     {
       en: `Found ${qualifying.length} link(s) (${short(urls, 2)}). Lures use third-party file hosts and shorteners to hide binaries outside GitHub.`,
       zh: `发现 ${qualifying.length} 个链接（${short(urls, 2)}）。诱饵常用第三方网盘和短链接把恶意载荷藏在 GitHub 之外。`,
     },
     { urls, count: qualifying.length, share: Number(share.toFixed(2)) },
   );
-};
+}
+
+const filehostDownload: Rule = (ctx) => (ctx.readme ? evaluateFilehostDownload(ctx.readme, "README") : null);
 
 const GENERIC_TREE_NAMES = new Set([
   "src",
@@ -889,21 +920,25 @@ const pagesRedirect: Rule = (ctx) => {
   );
 };
 
-const runAnyway: Rule = (ctx) => {
-  const hits = cachedRunAnywayHits(ctx);
+function evaluateBypassWarnings(hits: string[], docName: MarkdownDocName): Evidence | null {
   if (hits.length === 0) return null;
   return ev(
     "BYPASS_WARNINGS_COACHING",
     "signal",
     Math.min(25, hits.length * 12),
-    { en: "README coaches you past security warnings", zh: "README 教你绕过安全警告" },
     {
-      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate projects rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
-      zh: `发现以下引导：${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}。正规项目很少会让用户忽略系统安全警告、关闭杀毒软件或跳过检查。`,
+      en: `${docName} coaches you past security warnings`,
+      zh: `${docName} 教你绕过安全警告`,
+    },
+    {
+      en: `Found instructions for ${formatPatternList(hits, RUN_ANYWAY_LABELS, "en")}. Legitimate ${docName === "SKILL.md" ? "skills" : "projects"} rarely tell users to ignore OS security prompts, disable antivirus, or skip technical checks.`,
+      zh: `发现以下引导：${formatPatternList(hits, RUN_ANYWAY_LABELS, "zh")}。正规${docName === "SKILL.md" ? "技能" : "项目"}很少会让用户忽略系统安全警告、关闭杀毒软件或跳过检查。`,
     },
     { hits },
   );
-};
+}
+
+const runAnyway: Rule = (ctx) => evaluateBypassWarnings(cachedRunAnywayHits(ctx), "README");
 
 const keepalive: Rule = (ctx) => {
   const recent = (ctx.data.commits ?? []).slice(0, 5);
@@ -1175,5 +1210,36 @@ export function runRules(data: RepoData, now = new Date()): Evidence[] {
     const e = rule(ctx);
     if (e) out.push(e);
   }
+  return out;
+}
+
+/**
+ * Pure offline markdown lure rule runner for local SKILL.md files (no RepoMeta or network calls).
+ */
+export function runLocalMarkdownRules(markdown: string, ref?: RepoRef | null): Evidence[] {
+  const stats = readmeStats(markdown, ref);
+  const coaching = runAnywayHits(markdown);
+  const out: Evidence[] = [];
+
+  const archiveLure = evaluateArchiveLure(stats, stats.lureArchiveLinks, coaching, false, "SKILL.md");
+  if (archiveLure) out.push(archiveLure);
+
+  const obfuscated = evaluateObfuscatedInstall(markdown, "SKILL.md");
+  if (obfuscated) out.push(obfuscated);
+
+  if (!archiveLure) {
+    const archiveLink = evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md");
+    if (archiveLink) out.push(archiveLink);
+  }
+
+  const filehost = evaluateFilehostDownload(stats, "SKILL.md");
+  if (filehost) out.push(filehost);
+
+  const badges = evaluateFakeBadges(markdown, "SKILL.md");
+  if (badges) out.push(badges);
+
+  const bypass = evaluateBypassWarnings(coaching, "SKILL.md");
+  if (bypass) out.push(bypass);
+
   return out;
 }

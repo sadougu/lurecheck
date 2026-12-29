@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-LMW3YD46.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -16,6 +16,7 @@ import {
   cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
+  decideLocal,
   defaultCacheDir,
   extractTargets,
   extractTargetsDetailed,
@@ -25,8 +26,9 @@ import {
   parseLang,
   parseTarget,
   refKey,
+  runLocalMarkdownRules,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-O3ET77QD.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -713,8 +715,10 @@ function parseSkillSource(source) {
   const targets = [];
   const unchecked = [];
   let skillName;
+  let localMarkdown;
   if (source.kind === "skill-file") {
     const md = readFileSync(source.path, "utf8");
+    localMarkdown = md;
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
     targets.push(...parsed.targets);
@@ -737,7 +741,9 @@ function parseSkillSource(source) {
     }
     const skillMd = join(source.path, "SKILL.md");
     if (existsSync(skillMd)) {
-      const parsed = parseSkillMarkdown(readFileSync(skillMd, "utf8"));
+      const md = readFileSync(skillMd, "utf8");
+      localMarkdown = md;
+      const parsed = parseSkillMarkdown(md);
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
       unchecked.push(...parsed.uncheckedTargets);
@@ -747,6 +753,9 @@ function parseSkillSource(source) {
   const unique = dedupeTargetList(targets);
   const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   if (unique.length === 0) {
+    if (localMarkdown !== void 0) {
+      return [{ source, kind: "skill", name: skillName, targets: [], localMarkdown }];
+    }
     return [{ source, kind: "skill", name: skillName, targets: [], skipReason: "local-only" }];
   }
   return [
@@ -755,6 +764,7 @@ function parseSkillSource(source) {
       kind: "skill",
       name: skillName,
       targets: unique,
+      ...localMarkdown !== void 0 ? { localMarkdown } : {},
       ...uncheckedUnique.length > 0 ? { truncated: true, uncheckedTargets: uncheckedUnique } : {}
     }
   ];
@@ -769,6 +779,23 @@ function parseDiscoveredSource(source) {
   const content = readFileSync(source.path, "utf8");
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
+}
+var LOCAL_SKILL_TARGET = "local:SKILL.md";
+function checkLocalSkillMarkdown(markdown, checkedAt, ref) {
+  const evidence = runLocalMarkdownRules(markdown, ref);
+  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence);
+  return {
+    target: LOCAL_SKILL_TARGET,
+    repo: null,
+    verdict,
+    score,
+    scoreBreakdown,
+    evidence: risk,
+    trust,
+    coverage,
+    apiCalls,
+    checkedAt
+  };
 }
 async function scanLocalConfigs(checker, opts = {}) {
   const explicit = Boolean(opts.paths && opts.paths.length > 0);
@@ -807,18 +834,44 @@ async function scanLocalConfigs(checker, opts = {}) {
     return [key, result];
   });
   const resultMap = new Map(checkedList);
+  const scannedAt = (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
   const sourceReports = [];
   const allResults = [];
   const allSkipped = [];
   const verdictCounts = {};
   let worstVerdict = null;
   let totalEntries = 0;
+  let localEntryCount = 0;
+  const recordEntry = (entries, entry) => {
+    entries.push(entry);
+    allResults.push(entry);
+    verdictCounts[entry.verdict] = (verdictCounts[entry.verdict] ?? 0) + 1;
+    if (!worstVerdict || VERDICT_RANK[entry.verdict] > VERDICT_RANK[worstVerdict]) {
+      worstVerdict = entry.verdict;
+    }
+  };
   for (const { source, items } of itemsBySource.values()) {
     const entries = [];
     const skipped = [];
     for (const item of items) {
       totalEntries++;
       if (item.targets.length === 0) {
+        if (item.localMarkdown !== void 0) {
+          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
+          recordEntry(entries, {
+            source: source.path,
+            agent: source.agent,
+            kind: item.kind,
+            name: item.name,
+            target: LOCAL_SKILL_TARGET,
+            repo: null,
+            verdict: localRes.verdict,
+            score: localRes.score,
+            result: localRes
+          });
+          localEntryCount++;
+          continue;
+        }
         const sk = {
           source: source.path,
           agent: source.agent,
@@ -832,7 +885,7 @@ async function scanLocalConfigs(checker, opts = {}) {
       }
       for (const t of item.targets) {
         const res = resultMap.get(targetKey(t));
-        const entry = {
+        recordEntry(entries, {
           source: source.path,
           agent: source.agent,
           kind: item.kind,
@@ -844,12 +897,24 @@ async function scanLocalConfigs(checker, opts = {}) {
           verdict: res.verdict,
           score: res.score,
           result: res
-        };
-        entries.push(entry);
-        allResults.push(entry);
-        verdictCounts[res.verdict] = (verdictCounts[res.verdict] ?? 0) + 1;
-        if (!worstVerdict || VERDICT_RANK[res.verdict] > VERDICT_RANK[worstVerdict]) {
-          worstVerdict = res.verdict;
+        });
+      }
+      if (item.localMarkdown !== void 0) {
+        const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
+        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
+        if (localRes.evidence.length > 0) {
+          recordEntry(entries, {
+            source: source.path,
+            agent: source.agent,
+            kind: item.kind,
+            name: item.name,
+            target: LOCAL_SKILL_TARGET,
+            repo: null,
+            verdict: localRes.verdict,
+            score: localRes.score,
+            result: localRes
+          });
+          localEntryCount++;
         }
       }
     }
@@ -863,13 +928,13 @@ async function scanLocalConfigs(checker, opts = {}) {
   }
   return {
     scope: explicit ? "explicit" : opts.scope ?? "all",
-    scannedAt: (opts.now ? opts.now() : /* @__PURE__ */ new Date()).toISOString(),
+    scannedAt,
     summary: {
       sources: sourceReports.length,
       unreadable: unreadable.length,
       entries: totalEntries,
       targets: allResults.length,
-      uniqueTargets: uniqueTargets.size,
+      uniqueTargets: uniqueTargets.size + localEntryCount,
       skipped: allSkipped.length,
       truncated,
       uncheckedTargets: uncheckedTargets.length,
@@ -1077,11 +1142,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JTLKW5WO.mjs");
+      const { runHook } = await import("./hook-Y4TXG7N5.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-7FEKZM33.mjs");
+      const { runMcpServer } = await import("./mcp-6GPNK4IU.mjs");
       await runMcpServer();
       return -1;
     }

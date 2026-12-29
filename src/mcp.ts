@@ -259,7 +259,7 @@ function formatEdgeNote(r: CheckResult, lang: Lang): string {
 
 const GUIDANCE =
   "Verdicts: known-malicious/high = do not install and tell the user why; review = show the signals and ask the user; " +
-  "no-lure-signals = no provenance red flags (lurecheck does not scan code); incomplete = say the check could not finish.";
+  "no-lure-signals = no provenance or local SKILL.md lure red flags (lurecheck does not scan arbitrary code); incomplete = say the check could not finish.";
 
 function trustWeight(r: CheckResult): number {
   return r.trust.reduce((s, e) => s + e.weight, 0);
@@ -413,9 +413,9 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       title: "Scan local MCP configs and installed skill directories",
       description:
         "Audits locally configured MCP servers and installed agent skill directories across coding agents " +
-        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI) without executing commands " +
-        "or reading secret fields (env, headers, tokens). Omit paths to auto-discover local configs, or pass explicit " +
-        "config files or skill directories. " +
+        "(Claude Code, Claude Desktop, Cursor, VS Code, Codex, Windsurf, Gemini CLI), including offline lure checks " +
+        "on local SKILL.md files, without executing commands or reading secret fields (env, headers, tokens). " +
+        "Omit paths to auto-discover local configs, or pass explicit config files or skill directories. " +
         GUIDANCE,
       inputSchema: {
         paths: z

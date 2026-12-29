@@ -218,6 +218,36 @@ describe("readmeStats", () => {
     const imageOnly = "![Screenshot](https://example.com/screen.png) ![Badge](https://img.shields.io/badge/v1-blue)";
     expect(readmeStats(imageOnly, REF)).toEqual({ clickable: [], lureArchiveLinks: [] });
   });
+
+  it("supports omitted or null ref by classifying external URLs without repo-self prefixes and skipping relative hrefs", () => {
+    const markdown = [
+      "[Local Archive](./assets/payload.zip)",
+      '<a href="docs/tool.exe">Local HTML</a>',
+      "[GitHub Archive](https://github.com/someone/tool/releases/download/v1.0/tool.zip)",
+      "[Filehost](https://www.mediafire.com/file/abc123/tool.zip/file)",
+      "[Docs](https://example.com/docs)",
+    ].join("\n");
+
+    const linksNoRef = extractLinks(markdown);
+    expect(linksNoRef.map((l) => l.url)).toEqual([
+      "https://github.com/someone/tool/releases/download/v1.0/tool.zip",
+      "https://www.mediafire.com/file/abc123/tool.zip/file",
+      "https://example.com/docs",
+    ]);
+    expect(linksNoRef[0]).toMatchObject({
+      kind: "archive",
+      location: "other-github",
+      otherRepo: "someone/tool",
+    });
+    expect(linksNoRef[1]).toMatchObject({
+      kind: "filehost",
+      filehostKind: "direct",
+    });
+
+    const statsNullRef = readmeStats(markdown, null);
+    expect(statsNullRef.clickable).toHaveLength(3);
+    expect(statsNullRef.lureArchiveLinks).toHaveLength(1);
+  });
 });
 
 describe("fakeMetricBadges and extractLinks sanitization", () => {
