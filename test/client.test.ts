@@ -138,6 +138,64 @@ describe("GitHubClient rate-limit pools", () => {
       vi.useRealTimers();
     }
   });
+
+  it("unblocks headerless HTTP 403 /rate limit/i and HTTP 429 responses after the bounded fallback cooldown", async () => {
+    for (const rateLimitRes of [
+      { status: 403, headers: {}, body: '{"message":"You have exceeded a secondary rate limit"}' },
+      { status: 429, headers: {}, body: '{"message":"Too Many Requests"}' },
+    ] as HttpResponse[]) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        let calls = 0;
+        let sendLimit = false;
+        const transport: Transport = async (url): Promise<HttpResponse> => {
+          calls++;
+          if (url.endsWith("/repos/a/warm")) {
+            return {
+              status: 200,
+              headers: {
+                "x-ratelimit-resource": "core",
+                "x-ratelimit-remaining": "4500",
+                "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+              },
+              body: '{"warm":true}',
+            };
+          }
+          if (sendLimit) return rateLimitRes;
+          return { status: 200, headers: {}, body: '{"recovered":true}' };
+        };
+
+        const gh = new GitHubClient({
+          transport,
+          cacheDir: null,
+          token: null,
+          rateLimitFallbackMs: 60_000,
+        });
+
+        // A prior 200 with a 1-hour x-ratelimit-reset must not lock out a headerless secondary limit for 1 hour.
+        expect(await gh.json("/repos/a/warm")).toEqual({ warm: true });
+        sendLimit = true;
+        await expect(gh.get("/repos/a/1")).rejects.toBeInstanceOf(RateLimitError);
+        expect(gh.rateLimited).toBe(true);
+        expect(gh.coreResetAt).not.toBeNull();
+        expect(gh.coreResetAt! - Date.now()).toBeLessThanOrEqual(61_000);
+
+        // During the fallback cooldown, calls fail fast without hitting the network.
+        sendLimit = false;
+        const callsBeforeBlock = calls;
+        await expect(gh.get("/repos/a/2")).rejects.toBeInstanceOf(RateLimitError);
+        expect(calls).toBe(callsBeforeBlock);
+
+        // Once the fallback cooldown expires, live requests automatically resume.
+        vi.setSystemTime(Date.now() + 61_000);
+        expect(await gh.json("/repos/a/3")).toEqual({ recovered: true });
+        expect(gh.rateLimited).toBe(false);
+        expect(calls).toBe(callsBeforeBlock + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
 });
 
 describe("GitHubClient lazy async token discovery", () => {
@@ -373,6 +431,166 @@ describe("GitHubClient lazy async token discovery", () => {
     expect(discoverToken({ GITHUB_TOKEN: "env_sync" })).toBe("env_sync");
     expect(discoverToken({ LURECHECK_NO_GH: "1" })).toBeNull();
     expect(childProcessMock.execFileSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-probes gh auth token after cooldown from an unauthenticated start and clears unauthenticated rate limits", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let ghToken: string | null = null;
+      childProcessMock.execFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          _opts: unknown,
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          if (ghToken) cb(null, `${ghToken}\n`, "");
+          else cb(new Error("not logged in"), "", "");
+          return {} as never;
+        },
+      );
+
+      const authHeaders: Array<string | undefined> = [];
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        authHeaders.push(headers.Authorization);
+        if (!headers.Authorization) {
+          return {
+            status: 403,
+            headers: {
+              "x-ratelimit-resource": "core",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+            },
+            body: '{"message":"API rate limit exceeded"}',
+          };
+        }
+        return {
+          status: 200,
+          headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "4999" },
+          body: '{"ok":true}',
+        };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 60_000 });
+      await expect(gh.forCheck().get("/repos/a/1")).rejects.toBeInstanceOf(RateLimitError);
+      expect(gh.rateLimited).toBe(true);
+      expect(gh.coreResetAt).not.toBeNull();
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // User logs in via `gh auth login`, but cooldown has not elapsed yet -> no second lookup.
+      ghToken = "gho_fresh_login";
+      await expect(gh.forCheck().get("/repos/a/2")).rejects.toBeInstanceOf(RateLimitError);
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // After cooldown expires, concurrent checks share one gh re-probe, clear rate-limit state, and succeed authenticated.
+      vi.setSystemTime(Date.now() + 60_000);
+      const [r1, r2] = await Promise.all([gh.forCheck().json("/repos/a/3"), gh.forCheck().json("/repos/a/4")]);
+      expect(r1).toEqual({ ok: true });
+      expect(r2).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+      expect(gh.hasActiveToken).toBe(true);
+      expect(gh.token).toBe("gho_fresh_login");
+      expect(gh.rateLimited).toBe(false);
+      expect(gh.remaining).toBe(4999);
+      expect(authHeaders).toEqual([undefined, "Bearer gho_fresh_login", "Bearer gho_fresh_login"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers from HTTP 401 after cooldown only when gh returns a different token", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let ghToken = "gho_revoked";
+      childProcessMock.execFile.mockImplementation(
+        (
+          _cmd: string,
+          _args: string[],
+          _opts: unknown,
+          cb: (err: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          cb(null, `${ghToken}\n`, "");
+          return {} as never;
+        },
+      );
+
+      const authHeaders: Array<string | undefined> = [];
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        authHeaders.push(headers.Authorization);
+        if (headers.Authorization === "Bearer gho_revoked") {
+          return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+        }
+        return { status: 200, headers: {}, body: '{"ok":true}' };
+      };
+
+      const gh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 60_000 });
+      expect(await gh.forCheck().json("/repos/a/1")).toEqual({ ok: true });
+      expect(gh.tokenInvalid).toBe(true);
+      expect(gh.hasActiveToken).toBe(false);
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(1);
+
+      // Cooldown expires, but user has not re-authenticated yet -> same revoked token stays invalid.
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await gh.forCheck().json("/repos/a/2")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+      expect(gh.tokenInvalid).toBe(true);
+      expect(gh.hasActiveToken).toBe(false);
+      expect(authHeaders).toEqual(["Bearer gho_revoked", undefined, undefined]);
+
+      // Within the new cooldown window, no extra gh probe occurs.
+      ghToken = "gho_rotated";
+      expect(await gh.forCheck().json("/repos/a/3")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(2);
+
+      // After cooldown expires, new token clears tokenInvalid and restores authenticated requests.
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await gh.forCheck().json("/repos/a/4")).toEqual({ ok: true });
+      expect(childProcessMock.execFile).toHaveBeenCalledTimes(3);
+      expect(gh.tokenInvalid).toBe(false);
+      expect(gh.hasActiveToken).toBe(true);
+      expect(gh.token).toBe("gho_rotated");
+      expect(authHeaders).toEqual(["Bearer gho_revoked", undefined, undefined, undefined, "Bearer gho_rotated"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips gh re-probes after cooldown when opts.token, env token, or LURECHECK_NO_GH=1 is set", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const transport: Transport = async (_url, headers): Promise<HttpResponse> => {
+        if (headers.Authorization) return { status: 401, headers: {}, body: '{"message":"Bad credentials"}' };
+        return { status: 200, headers: {}, body: '{"ok":true}' };
+      };
+
+      const ghStatic = new GitHubClient({ transport, cacheDir: null, token: "static_bad", tokenRetryMs: 1000 });
+      expect(await ghStatic.json("/repos/a/1")).toEqual({ ok: true });
+      expect(ghStatic.tokenInvalid).toBe(true);
+
+      const ghExplicitNull = new GitHubClient({ transport, cacheDir: null, token: null, tokenRetryMs: 1000 });
+      expect(await ghExplicitNull.json("/repos/a/2")).toEqual({ ok: true });
+
+      process.env.GITHUB_TOKEN = "env_bad";
+      const ghEnv = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 1000 });
+      expect(await ghEnv.json("/repos/a/3")).toEqual({ ok: true });
+      expect(ghEnv.tokenInvalid).toBe(true);
+      delete process.env.GITHUB_TOKEN;
+
+      process.env.LURECHECK_NO_GH = "1";
+      const ghNoGh = new GitHubClient({ transport, cacheDir: null, tokenRetryMs: 1000 });
+      expect(await ghNoGh.json("/repos/a/4")).toEqual({ ok: true });
+
+      vi.setSystemTime(Date.now() + 120_000);
+      await ghStatic.json("/repos/a/5");
+      await ghExplicitNull.json("/repos/a/6");
+      await ghEnv.json("/repos/a/7");
+      await ghNoGh.json("/repos/a/8");
+
+      expect(childProcessMock.execFile).not.toHaveBeenCalled();
+      expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1534,6 +1752,64 @@ describe("IOC stale-if-error fallback, abort isolation, and coverage reporting",
       expect(cleanRes.coverage.missing).toEqual([]);
       expect(cleanRes.coverage.iocStale).toBe(true);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads externally refreshed IOC disk cache on the next check without waiting 60 seconds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-ioc-external-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let iocFetchCalls = 0;
+      const offlineTransport = cleanRepoTransport(async () => {
+        iocFetchCalls++;
+        throw new TypeError("fetch failed");
+      });
+
+      const checker = new Checker({
+        transport: offlineTransport,
+        cacheDir: dir,
+        token: null,
+        skipRegistry: true,
+      });
+
+      // Initial check fails to load IOC (no cache yet) -> iocNeedsRetry is true.
+      const before = await checker.check("evil/lure");
+      expect(before.verdict).toBe("no-lure-signals");
+      expect(before.coverage.missing).toEqual(["ioc"]);
+      expect(iocFetchCalls).toBe(1);
+
+      // Still offline and no external update -> enforces 60s IOC_RETRY_MS without extra network calls.
+      vi.setSystemTime(Date.now() + 5_000);
+      const stillMissing = await checker.check("evil/lure");
+      expect(stillMissing.coverage.missing).toEqual(["ioc"]);
+      expect(iocFetchCalls).toBe(1);
+
+      // Simulate `lurecheck update-ioc` writing a fresh IOC cache entry to disk from another process.
+      const updaterHttp = new Http({
+        cacheDir: dir,
+        transport: async () => ({
+          status: 200,
+          headers: {},
+          body: "repository,zip_sha256\nevil/lure,deadbeef\n",
+        }),
+      });
+      await updaterHttp.get(
+        "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
+        { Accept: "text/plain" },
+        0,
+      );
+
+      // Next check immediately detects the refreshed disk cache (still well within 60s) with zero IOC network calls.
+      vi.setSystemTime(Date.now() + 1_000);
+      const after = await checker.check("evil/lure");
+      expect(after.verdict).toBe("known-malicious");
+      expect(after.coverage.complete).toBe(true);
+      expect(after.coverage.missing).toEqual([]);
+      expect(after.coverage.iocStale).toBeUndefined();
+      expect(iocFetchCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });

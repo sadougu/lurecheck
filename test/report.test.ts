@@ -100,11 +100,17 @@ describe("formatResult diagnostics and bilingual hints", () => {
     expect(en).not.toContain("score 0/100");
     expect(en).toContain("2026-12-25T21:00:00.000Z");
     expect(en).toContain("GITHUB_TOKEN");
+    expect(en).toContain("gh auth login");
+    expect(en).toContain("running MCP server");
+    expect(en).toContain("requires restart for MCP");
 
     const zh = formatResult(baseResult, "zh");
     expect(zh).not.toContain("风险分 0/100");
     expect(zh).toContain("2026-12-25T21:00:00.000Z");
     expect(zh).toContain("GITHUB_TOKEN");
+    expect(zh).toContain("gh auth login");
+    expect(zh).toContain("运行中的 MCP 服务会自动生效");
+    expect(zh).toContain("MCP 需重启生效");
   });
 
   it("omits Coverage: complete on not-found and error verdicts", () => {

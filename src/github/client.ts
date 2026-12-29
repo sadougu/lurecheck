@@ -13,6 +13,8 @@ export const API = "https://api.github.com";
 const API_TTL_MS = 15 * 60 * 1000;
 const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
 const GH_TOKEN_TIMEOUT_MS = 1500;
+const DEFAULT_TOKEN_RETRY_MS = 60 * 1000;
+const DEFAULT_RATE_LIMIT_FALLBACK_MS = 60 * 1000;
 
 function discoverEnvToken(env: NodeJS.ProcessEnv = process.env): { token: string | null; skipGh: boolean } {
   for (const key of TOKEN_ENV_KEYS) {
@@ -70,6 +72,10 @@ export interface GitHubClientOptions extends HttpOptions {
   budget?: number;
   /** When the per-minute search quota runs out, wait for it to reset (batch runs) instead of skipping the search. */
   waitOnSearchLimit?: boolean;
+  /** Cooldown (ms) before re-probing `gh auth token` after a missing or HTTP 401-rejected token. Default: 60s. */
+  tokenRetryMs?: number;
+  /** Fallback cooldown (ms) when a rate-limit response omits `x-ratelimit-reset` and `retry-after`. Default: 60s. */
+  rateLimitFallbackMs?: number;
 }
 
 /** GitHub counts quota per pool: search has its own 30/minute (10 unauthenticated) budget. */
@@ -102,6 +108,11 @@ interface PoolState {
   tokenResolved: boolean;
   tokenPromise: Promise<string | null> | null;
   tokenInvalid: boolean;
+  invalidToken: string | null;
+  tokenCheckedAt: number;
+  canProbeGh: boolean;
+  tokenRetryMs: number;
+  rateLimitFallbackMs: number;
 }
 
 export class GitHubClient {
@@ -123,6 +134,7 @@ export class GitHubClient {
     } else {
       let token: string | null = null;
       let tokenResolved = false;
+      let canProbeGh = false;
       if (opts.token !== undefined) {
         token = opts.token;
         tokenResolved = true;
@@ -130,6 +142,7 @@ export class GitHubClient {
         const env = discoverEnvToken();
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
+        canProbeGh = !tokenResolved;
       }
       this.state = {
         limited: new Set(),
@@ -139,6 +152,11 @@ export class GitHubClient {
         tokenResolved,
         tokenPromise: null,
         tokenInvalid: false,
+        invalidToken: null,
+        tokenCheckedAt: 0,
+        canProbeGh,
+        tokenRetryMs: opts.tokenRetryMs ?? DEFAULT_TOKEN_RETRY_MS,
+        rateLimitFallbackMs: opts.rateLimitFallbackMs ?? DEFAULT_RATE_LIMIT_FALLBACK_MS,
       };
     }
     this.signal = shared?.signal;
@@ -177,10 +195,11 @@ export class GitHubClient {
     return !this.state.tokenInvalid && this.state.token !== null;
   }
 
-  /** Forgets known limits after a reset (batch runs). */
+  /** Forgets known limits after a reset (batch runs or fresh auth). */
   resetLimits(): void {
     this.state.limited.clear();
-    delete this.state.remainingBy.core;
+    this.state.remainingBy = {};
+    this.state.resetBy = {};
   }
 
   /** When the core quota resets (ms since epoch), if known. */
@@ -197,16 +216,36 @@ export class GitHubClient {
   }
 
   private async activeToken(): Promise<string | null> {
-    if (this.state.tokenInvalid) return null;
-    if (this.state.tokenResolved) return this.state.token;
-    if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
-        this.state.token = tok;
-        this.state.tokenResolved = true;
-        this.state.tokenPromise = null;
-        return tok;
-      });
+    if (this.state.tokenPromise) {
+      await this.state.tokenPromise;
+      return this.state.tokenInvalid ? null : this.state.token;
     }
+    if (this.state.tokenResolved && !this.state.tokenInvalid && this.state.token !== null) {
+      return this.state.token;
+    }
+    if (!this.state.canProbeGh) {
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    const needsInitialProbe = !this.state.tokenResolved;
+    const cooldownElapsed = Date.now() - this.state.tokenCheckedAt >= this.state.tokenRetryMs;
+    if (!needsInitialProbe && !cooldownElapsed) {
+      return null;
+    }
+    this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      this.state.tokenResolved = true;
+      this.state.tokenCheckedAt = Date.now();
+      if (tok && tok !== this.state.invalidToken) {
+        const changed = this.state.token !== tok || this.state.tokenInvalid;
+        this.state.token = tok;
+        this.state.tokenInvalid = false;
+        this.state.invalidToken = null;
+        if (changed) this.resetLimits();
+      } else if (!this.state.tokenInvalid) {
+        this.state.token = null;
+      }
+      this.state.tokenPromise = null;
+      return this.state.tokenInvalid ? null : this.state.token;
+    });
     await this.state.tokenPromise;
     return this.state.tokenInvalid ? null : this.state.token;
   }
@@ -229,19 +268,30 @@ export class GitHubClient {
     const rem = response.headers["x-ratelimit-remaining"];
     if (rem !== undefined) this.state.remainingBy[resource] = Number(rem);
     const reset = response.headers["x-ratelimit-reset"];
-    if (reset !== undefined) this.state.resetBy[resource] = Number(reset);
+    let hasResetHeader = false;
+    if (reset !== undefined) {
+      const parsed = Number(reset);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.state.resetBy[resource] = parsed;
+        hasResetHeader = true;
+      }
+    }
     const retryAfter = response.headers["retry-after"];
     if (retryAfter !== undefined) {
       const secs = Number(retryAfter);
       if (Number.isFinite(secs) && secs > 0) {
         const until = Math.ceil(Date.now() / 1000) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]!) {
+        if (!hasResetHeader || !this.state.resetBy[resource] || until > this.state.resetBy[resource]!) {
           this.state.resetBy[resource] = until;
         }
+        hasResetHeader = true;
       }
     }
     if (isRateLimitResponse(response)) {
       this.state.limited.add(resource);
+      if (!hasResetHeader) {
+        this.state.resetBy[resource] = Math.max(1, Math.ceil((Date.now() + this.state.rateLimitFallbackMs) / 1000));
+      }
     }
     return resource;
   }
@@ -265,9 +315,19 @@ export class GitHubClient {
     allowRetry = true,
     maxBodyBytes?: number,
   ): Promise<{ status: number; body: string } | null> {
+    return this.getRequest(path, accept, allowRetry, maxBodyBytes, true);
+  }
+
+  private async getRequest(
+    path: string,
+    accept: string,
+    allowRetry: boolean,
+    maxBodyBytes: number | undefined,
+    useAuth: boolean,
+  ): Promise<{ status: number; body: string } | null> {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = await this.activeToken();
+    const token = useAuth ? await this.activeToken() : null;
 
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
@@ -306,8 +366,12 @@ export class GitHubClient {
     if (response.status === 401) {
       // A stale or revoked token must not make every repository look "not-found".
       if (token && allowRetry) {
-        this.state.tokenInvalid = true;
-        return this.get(path, accept, false, maxBodyBytes);
+        if (this.state.token === token) {
+          this.state.tokenInvalid = true;
+          this.state.invalidToken = token;
+          this.state.tokenCheckedAt = Date.now();
+        }
+        return this.getRequest(path, accept, false, maxBodyBytes, false);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }

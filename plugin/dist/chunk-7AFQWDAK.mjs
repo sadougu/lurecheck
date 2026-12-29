@@ -4,7 +4,7 @@ import {
   localizeCheckError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-R2DLWLAQ.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -102,14 +102,14 @@ function failureHint(reason, lang, resetAt, tokenInvalidAlreadyShown = false) {
   switch (reason) {
     case "rate-limit":
       if (resetAt) {
-        return lang === "zh" ? `GitHub API \u989D\u5EA6\u4E0D\u591F\uFF08\u5C06\u4E8E ${resetAt} \u91CD\u7F6E\uFF09\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002` : `Ran out of GitHub API quota (resets at ${resetAt}). Set GITHUB_TOKEN or run \`gh auth login\` to go from 60 to 5,000 requests per hour.`;
+        return lang === "zh" ? `GitHub API \u989D\u5EA6\u4E0D\u591F\uFF08\u5C06\u4E8E ${resetAt} \u91CD\u7F6E\uFF09\u3002\u8FD0\u884C \`gh auth login\`\uFF08\u8FD0\u884C\u4E2D\u7684 MCP \u670D\u52A1\u4F1A\u81EA\u52A8\u751F\u6548\uFF09\u6216\u8BBE\u7F6E GITHUB_TOKEN\uFF08MCP \u9700\u91CD\u542F\u751F\u6548\uFF09\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002` : `Ran out of GitHub API quota (resets at ${resetAt}). Run \`gh auth login\` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.`;
       }
-      return lang === "zh" ? "GitHub API \u989D\u5EA6\u4E0D\u591F\u3002\u8BBE\u7F6E GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002" : "Ran out of GitHub API quota. Set GITHUB_TOKEN or run `gh auth login` to go from 60 to 5,000 requests per hour.";
+      return lang === "zh" ? "GitHub API \u989D\u5EA6\u4E0D\u591F\u3002\u8FD0\u884C `gh auth login`\uFF08\u8FD0\u884C\u4E2D\u7684 MCP \u670D\u52A1\u4F1A\u81EA\u52A8\u751F\u6548\uFF09\u6216\u8BBE\u7F6E GITHUB_TOKEN\uFF08MCP \u9700\u91CD\u542F\u751F\u6548\uFF09\uFF0C\u989D\u5EA6\u4F1A\u4ECE\u6BCF\u5C0F\u65F6 60 \u6B21\u63D0\u9AD8\u5230 5,000 \u6B21\u3002" : "Ran out of GitHub API quota. Run `gh auth login` (picked up automatically by a running MCP server) or set GITHUB_TOKEN (requires restart for MCP) to go from 60 to 5,000 requests per hour.";
     case "budget":
       return lang === "zh" ? "\u672C\u6B21\u68C0\u67E5\u7684 GitHub API \u8C03\u7528\u9884\u7B97\u5DF2\u7528\u5B8C\uFF0C\u90E8\u5206\u6570\u636E\u672A\u91C7\u96C6\u5B8C\u6210\u3002\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u5355\u72EC\u68C0\u67E5\u8BE5\u4ED3\u5E93\u3002" : "Reached the per-check GitHub API call budget before all collectors finished. Retry later or check a single repository.";
     case "token-invalid":
       if (tokenInvalidAlreadyShown) return null;
-      return lang === "zh" ? "GitHub \u8BA4\u8BC1\u5931\u8D25\uFF08HTTP 401\uFF09\u3002\u8BF7\u8BBE\u7F6E\u6709\u6548\u7684 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "GitHub authentication failed (HTTP 401). Set a valid GITHUB_TOKEN or run `gh auth login`.";
+      return lang === "zh" ? "GitHub \u8BA4\u8BC1\u5931\u8D25\uFF08HTTP 401\uFF09\u3002\u8BF7\u8FD0\u884C `gh auth login`\uFF08\u8FD0\u884C\u4E2D\u7684 MCP \u670D\u52A1\u4F1A\u81EA\u52A8\u751F\u6548\uFF09\u6216\u8BBE\u7F6E\u6709\u6548\u7684 GITHUB_TOKEN\uFF08MCP \u9700\u91CD\u542F\u751F\u6548\uFF09\u3002" : "GitHub authentication failed (HTTP 401). Run `gh auth login` (picked up automatically by a running MCP server) or set a valid GITHUB_TOKEN (requires restart for MCP).";
     case "forbidden":
       return lang === "zh" ? "\u8BBF\u95EE\u8BE5\u4ED3\u5E93\u6216\u63A5\u53E3\u53D7\u9650\uFF08HTTP 403\uFF09\u3002\u8BF7\u68C0\u67E5\u4ED3\u5E93\u6743\u9650\u3001SSO \u6388\u6743\uFF0C\u6216\u8BBE\u7F6E GITHUB_TOKEN / \u8FD0\u884C `gh auth login`\u3002" : "Access to this repository or endpoint is restricted (HTTP 403). Check permissions, SSO authorization, or set GITHUB_TOKEN / run `gh auth login`.";
     case "legal-unavailable":
@@ -188,7 +188,7 @@ function formatResult(r, lang, color = false) {
     lines.push(
       paint(
         "yellow",
-        lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
+        lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u8FD0\u884C `gh auth login`\uFF08\u8FD0\u884C\u4E2D\u7684 MCP \u670D\u52A1\u4F1A\u81EA\u52A8\u751F\u6548\uFF09\u6216\u66F4\u65B0 GITHUB_TOKEN\uFF08MCP \u9700\u91CD\u542F\u751F\u6548\uFF09\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Run `gh auth login` (picked up automatically by a running MCP server) or refresh GITHUB_TOKEN (requires restart for MCP)."
       )
     );
   }
@@ -306,7 +306,7 @@ function formatScanReport(report, lang, color = false) {
   }
   if (tokenInvalid) {
     warnings.push(
-      lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u66F4\u65B0 GITHUB_TOKEN \u6216\u8FD0\u884C `gh auth login`\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Refresh GITHUB_TOKEN or run `gh auth login`."
+      lang === "zh" ? "\u914D\u7F6E\u7684 GitHub Token \u88AB\u62D2\u7EDD\uFF08HTTP 401\uFF09\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u533F\u540D\u8BF7\u6C42\uFF08\u6BCF\u5C0F\u65F6 60 \u6B21\uFF09\u3002\u8BF7\u8FD0\u884C `gh auth login`\uFF08\u8FD0\u884C\u4E2D\u7684 MCP \u670D\u52A1\u4F1A\u81EA\u52A8\u751F\u6548\uFF09\u6216\u66F4\u65B0 GITHUB_TOKEN\uFF08MCP \u9700\u91CD\u542F\u751F\u6548\uFF09\u3002" : "Configured GitHub token was rejected (HTTP 401); fell back to unauthenticated requests (60/hour). Run `gh auth login` (picked up automatically by a running MCP server) or refresh GITHUB_TOKEN (requires restart for MCP)."
     );
   }
   if (rateLimitedEntry) {

@@ -435,6 +435,14 @@ var Http = class {
     }
     return { response: res, fromNetwork: true, stale: false, fetchedAt };
   }
+  /** Returns the on-disk `fetchedAt` timestamp for a 200 cache entry without touching memory cache or network. */
+  async diskCacheFetchedAt(url, headers = {}) {
+    if (!this.cacheDir) return null;
+    const accept = headers.Accept ?? headers.accept ?? "";
+    const authed = Boolean(headers.Authorization ?? headers.authorization);
+    const entry = await this.readCache(cacheKeyFor(url, accept, authed));
+    return entry && entry.status === 200 ? entry.fetchedAt : null;
+  }
   async readCache(cacheKey) {
     if (!this.cacheDir) return null;
     const file = join(this.cacheDir, "http", `${cacheKey}.json`);
@@ -2122,6 +2130,8 @@ var API = "https://api.github.com";
 var API_TTL_MS = 15 * 60 * 1e3;
 var TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"];
 var GH_TOKEN_TIMEOUT_MS = 1500;
+var DEFAULT_TOKEN_RETRY_MS = 60 * 1e3;
+var DEFAULT_RATE_LIMIT_FALLBACK_MS = 60 * 1e3;
 function discoverEnvToken(env = process.env) {
   for (const key of TOKEN_ENV_KEYS) {
     const v = env[key]?.trim();
@@ -2201,6 +2211,7 @@ var GitHubClient = class _GitHubClient {
     } else {
       let token = null;
       let tokenResolved = false;
+      let canProbeGh = false;
       if (opts.token !== void 0) {
         token = opts.token;
         tokenResolved = true;
@@ -2208,6 +2219,7 @@ var GitHubClient = class _GitHubClient {
         const env = discoverEnvToken();
         token = env.token;
         tokenResolved = env.token !== null || env.skipGh;
+        canProbeGh = !tokenResolved;
       }
       this.state = {
         limited: /* @__PURE__ */ new Set(),
@@ -2216,7 +2228,12 @@ var GitHubClient = class _GitHubClient {
         token,
         tokenResolved,
         tokenPromise: null,
-        tokenInvalid: false
+        tokenInvalid: false,
+        invalidToken: null,
+        tokenCheckedAt: 0,
+        canProbeGh,
+        tokenRetryMs: opts.tokenRetryMs ?? DEFAULT_TOKEN_RETRY_MS,
+        rateLimitFallbackMs: opts.rateLimitFallbackMs ?? DEFAULT_RATE_LIMIT_FALLBACK_MS
       };
     }
     this.signal = shared?.signal;
@@ -2248,10 +2265,11 @@ var GitHubClient = class _GitHubClient {
   get hasActiveToken() {
     return !this.state.tokenInvalid && this.state.token !== null;
   }
-  /** Forgets known limits after a reset (batch runs). */
+  /** Forgets known limits after a reset (batch runs or fresh auth). */
   resetLimits() {
     this.state.limited.clear();
-    delete this.state.remainingBy.core;
+    this.state.remainingBy = {};
+    this.state.resetBy = {};
   }
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
@@ -2265,16 +2283,36 @@ var GitHubClient = class _GitHubClient {
     this.staleFetchedAt = null;
   }
   async activeToken() {
-    if (this.state.tokenInvalid) return null;
-    if (this.state.tokenResolved) return this.state.token;
-    if (!this.state.tokenPromise) {
-      this.state.tokenPromise = discoverTokenAsync().then((tok) => {
-        this.state.token = tok;
-        this.state.tokenResolved = true;
-        this.state.tokenPromise = null;
-        return tok;
-      });
+    if (this.state.tokenPromise) {
+      await this.state.tokenPromise;
+      return this.state.tokenInvalid ? null : this.state.token;
     }
+    if (this.state.tokenResolved && !this.state.tokenInvalid && this.state.token !== null) {
+      return this.state.token;
+    }
+    if (!this.state.canProbeGh) {
+      return this.state.tokenInvalid ? null : this.state.token;
+    }
+    const needsInitialProbe = !this.state.tokenResolved;
+    const cooldownElapsed = Date.now() - this.state.tokenCheckedAt >= this.state.tokenRetryMs;
+    if (!needsInitialProbe && !cooldownElapsed) {
+      return null;
+    }
+    this.state.tokenPromise = discoverTokenAsync().then((tok) => {
+      this.state.tokenResolved = true;
+      this.state.tokenCheckedAt = Date.now();
+      if (tok && tok !== this.state.invalidToken) {
+        const changed = this.state.token !== tok || this.state.tokenInvalid;
+        this.state.token = tok;
+        this.state.tokenInvalid = false;
+        this.state.invalidToken = null;
+        if (changed) this.resetLimits();
+      } else if (!this.state.tokenInvalid) {
+        this.state.token = null;
+      }
+      this.state.tokenPromise = null;
+      return this.state.tokenInvalid ? null : this.state.token;
+    });
     await this.state.tokenPromise;
     return this.state.tokenInvalid ? null : this.state.token;
   }
@@ -2291,19 +2329,30 @@ var GitHubClient = class _GitHubClient {
     const rem = response.headers["x-ratelimit-remaining"];
     if (rem !== void 0) this.state.remainingBy[resource] = Number(rem);
     const reset = response.headers["x-ratelimit-reset"];
-    if (reset !== void 0) this.state.resetBy[resource] = Number(reset);
+    let hasResetHeader = false;
+    if (reset !== void 0) {
+      const parsed = Number(reset);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.state.resetBy[resource] = parsed;
+        hasResetHeader = true;
+      }
+    }
     const retryAfter = response.headers["retry-after"];
     if (retryAfter !== void 0) {
       const secs = Number(retryAfter);
       if (Number.isFinite(secs) && secs > 0) {
         const until = Math.ceil(Date.now() / 1e3) + secs;
-        if (!this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
+        if (!hasResetHeader || !this.state.resetBy[resource] || until > this.state.resetBy[resource]) {
           this.state.resetBy[resource] = until;
         }
+        hasResetHeader = true;
       }
     }
     if (isRateLimitResponse(response)) {
       this.state.limited.add(resource);
+      if (!hasResetHeader) {
+        this.state.resetBy[resource] = Math.max(1, Math.ceil((Date.now() + this.state.rateLimitFallbackMs) / 1e3));
+      }
     }
     return resource;
   }
@@ -2320,9 +2369,12 @@ var GitHubClient = class _GitHubClient {
    * Returns null on 404/409. Throws RateLimitError, BudgetError, or HttpStatusError on 401/403/451/5xx.
    */
   async get(path, accept = "application/vnd.github+json", allowRetry = true, maxBodyBytes) {
+    return this.getRequest(path, accept, allowRetry, maxBodyBytes, true);
+  }
+  async getRequest(path, accept, allowRetry, maxBodyBytes, useAuth) {
     const pool = resourceFor(path);
     const url = path.startsWith("http") ? path : `${API}${path}`;
-    const token = await this.activeToken();
+    const token = useAuth ? await this.activeToken() : null;
     const { response, fromNetwork, stale, fetchedAt } = await this.http.get(
       url,
       this.headers(accept, token),
@@ -2356,8 +2408,12 @@ var GitHubClient = class _GitHubClient {
     }
     if (response.status === 401) {
       if (token && allowRetry) {
-        this.state.tokenInvalid = true;
-        return this.get(path, accept, false, maxBodyBytes);
+        if (this.state.token === token) {
+          this.state.tokenInvalid = true;
+          this.state.invalidToken = token;
+          this.state.tokenCheckedAt = Date.now();
+        }
+        return this.getRequest(path, accept, false, maxBodyBytes, false);
       }
       throw new HttpStatusError(401, "token-invalid", `GitHub API 401 for ${path}`);
     }
@@ -2526,6 +2582,20 @@ var IocStore = class _IocStore {
     store.addLines(list.join("\n"), sourceId);
     store.loaded.push(sourceId);
     return store;
+  }
+  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
+  static async hasFreshDiskCache(http, sourceIds, sources = IOC_SOURCES) {
+    if (!http.cacheDir || sourceIds.length === 0) return false;
+    const targets = sources.filter((s) => sourceIds.includes(s.id));
+    if (targets.length === 0) return false;
+    const now = Date.now();
+    const checks = await Promise.all(
+      targets.map(async (src) => {
+        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
+        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
+      })
+    );
+    return checks.some(Boolean);
   }
   /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
   static async load(http, opts = {}) {
@@ -4382,6 +4452,8 @@ var Checker = class {
   iocPromise;
   iocLoadedAt = 0;
   iocNeedsRetry = false;
+  iocRetrySources = [];
+  iocDiskCheckPromise = null;
   fixedIoc;
   iocDisabled;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
@@ -4394,23 +4466,49 @@ var Checker = class {
     this.iocDisabled = opts.ioc === null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
   }
+  startIocLoad() {
+    this.iocLoadedAt = Date.now();
+    this.iocNeedsRetry = false;
+    this.iocRetrySources = [];
+    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+      this.iocNeedsRetry = store.needsRetry;
+      if (this.iocNeedsRetry) {
+        this.iocLoadedAt = Date.now();
+        this.iocRetrySources = [...store.failed, ...store.stale];
+      }
+      return store;
+    }).catch(() => {
+      this.iocNeedsRetry = true;
+      this.iocLoadedAt = Date.now();
+      this.iocRetrySources = IOC_SOURCES.map((s) => s.id);
+      return null;
+    });
+    this.iocPromise = p;
+    return p;
+  }
   ioc(signal) {
     if (this.fixedIoc) return this.iocPromise;
     if (signal?.aborted) return Promise.resolve(null);
     const age = Date.now() - this.iocLoadedAt;
     const stale = this.iocPromise && (age > IOC_REFRESH_MS || this.iocNeedsRetry && age > IOC_RETRY_MS);
     if (!this.iocPromise || stale) {
-      this.iocLoadedAt = Date.now();
-      this.iocNeedsRetry = false;
-      this.iocPromise = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
-        this.iocNeedsRetry = store.needsRetry;
-        if (this.iocNeedsRetry) this.iocLoadedAt = Date.now();
-        return store;
-      }).catch(() => {
-        this.iocNeedsRetry = true;
-        this.iocLoadedAt = Date.now();
-        return null;
-      });
+      this.iocDiskCheckPromise = null;
+      return raceWithSignal(this.startIocLoad(), signal);
+    }
+    if (this.iocNeedsRetry && this.gh.http.cacheDir) {
+      if (!this.iocDiskCheckPromise) {
+        const currentPromise = this.iocPromise;
+        const retryIds = this.iocRetrySources;
+        this.iocDiskCheckPromise = IocStore.hasFreshDiskCache(this.gh.http, retryIds).then((refreshed) => {
+          if (refreshed && this.iocPromise === currentPromise) {
+            return this.startIocLoad();
+          }
+          return this.iocPromise;
+        }).finally(() => {
+          this.iocDiskCheckPromise = null;
+        });
+      }
+      return raceWithSignal(this.iocDiskCheckPromise, signal);
     }
     return raceWithSignal(this.iocPromise, signal);
   }
