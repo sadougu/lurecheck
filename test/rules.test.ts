@@ -377,6 +377,7 @@ describe("hardening rules & evasion fixes", () => {
       readme,
       releases: [
         {
+          tagName: "v1",
           draft: false,
           assets: [
             { name: "app.zip", uploader: "github-actions[bot]" },
@@ -1196,6 +1197,7 @@ describe("hardening rules & evasion fixes", () => {
         readme,
         releases: [
           {
+            tagName: "v1",
             draft: false,
             assets: [
               { name: "app.zip", uploader: "github-actions[bot]" },
@@ -1255,10 +1257,14 @@ describe("hardening rules & evasion fixes", () => {
     expect(siblingEv?.weight).toBe(10);
   });
 
-  it("classifies a repo's own /archive/ source zip as repo-release consistently with codeload", () => {
+  it("classifies a repo's own /archive/ source zip as repo-release without exempting it via CI releases", () => {
     const readme = "Source: https://github.com/someone/tool/archive/refs/heads/main.zip";
+    const stats = readmeStats(readme, { owner: "someone", repo: "tool" });
+    expect(stats.lureArchiveLinks[0]).toMatchObject({ kind: "archive", location: "repo-release" });
+
     const ciRel = [
       {
+        tagName: "v1",
         draft: false,
         assets: [
           { name: "tool.zip", uploader: "github-actions[bot]" },
@@ -1266,11 +1272,12 @@ describe("hardening rules & evasion fixes", () => {
         ],
       },
     ];
-    expect(rulesOf(data({ readme, releases: ciRel }))).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+    // /archive/ serves an arbitrary git tree snapshot rather than a CI-built release asset with checksums.
+    expect(rulesOf(data({ readme, releases: ciRel }))).toContain("ARCHIVE_DOWNLOAD_LINK");
 
-    // Without CI releases, a README funneling all links to /archive/ still triggers README_ARCHIVE_LURE.
+    // Funneling all links to /archive/ triggers README_ARCHIVE_LURE even when CI releases exist.
     const funnel = `${readme} [Download](https://github.com/someone/tool/archive/refs/heads/main.zip)`;
-    expect(rulesOf(data({ readme: funnel }))).toContain("README_ARCHIVE_LURE");
+    expect(rulesOf(data({ readme: funnel, releases: ciRel }))).toContain("README_ARCHIVE_LURE");
   });
 });
 
@@ -1433,5 +1440,170 @@ describe("score breakdown and plain-language rule copy", () => {
     expect(genUser).toBeTruthy();
     expect(genUser.detail.en).not.toContain("FakeGit");
     expect(genUser.detail.zh).not.toContain("FakeGit");
+  });
+});
+
+describe("per-release CI provenance verification", () => {
+  it("does not let a decoy bot release with checksums.txt exempt human-uploaded v1.0 release links or grant CI trust", () => {
+    const lureUrl = "https://github.com/attacker/demo-tool/releases/download/v1.0/demo-tool.zip";
+    const readme = `[Download](${lureUrl}) [Mirror](${lureUrl}) [Direct](${lureUrl})`;
+    const d = data(
+      {
+        readme,
+        releases: [
+          {
+            tagName: "v2.0",
+            draft: false,
+            prerelease: false,
+            assets: [{ name: "checksums.txt", uploader: "github-actions[bot]" }],
+          },
+          {
+            tagName: "v1.0",
+            draft: false,
+            prerelease: false,
+            assets: [{ name: "demo-tool.zip", uploader: "attacker" }],
+          },
+        ],
+      },
+      { fullName: "attacker/demo-tool", owner: "attacker", name: "demo-tool" },
+    );
+
+    const res = decide(d, runRules(d, NOW));
+    expect(res.verdict).toBe("high");
+    expect(res.score).toBe(100);
+    expect(res.risk.map((e) => e.ruleId)).toContain("README_ARCHIVE_LURE");
+    expect(res.trust.map((e) => e.ruleId)).not.toContain("CI_BUILT_RELEASES");
+  });
+
+  it("does not exempt human-uploaded older release, /archive/, or codeload links even when latest release is fully CI-built", () => {
+    const releases = [
+      {
+        tagName: "v2.0",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "demo-tool.zip", uploader: "github-actions[bot]" },
+          { name: "checksums.txt", uploader: "github-actions[bot]" },
+        ],
+      },
+      {
+        tagName: "v1.0",
+        draft: false,
+        prerelease: false,
+        assets: [{ name: "demo-tool.zip", uploader: "attacker" }],
+      },
+    ];
+    const docs = Array.from({ length: 10 }, (_, i) => `[doc${i}](https://example.com/${i})`).join(" ");
+
+    const humanRelease = data(
+      {
+        readme: `${docs} [Download](https://github.com/attacker/demo-tool/releases/download/v1.0/demo-tool.zip)`,
+        releases,
+        tree: { truncated: false, files: [{ path: "README.md", size: 200 }] },
+      },
+      { fullName: "attacker/demo-tool", owner: "attacker", name: "demo-tool", description: "MCP server" },
+    );
+    expect(rulesOf(humanRelease)).toEqual(
+      expect.arrayContaining(["ARCHIVE_DOWNLOAD_LINK", "AGENT_ARTIFACT_AS_BINARY"]),
+    );
+    expect(rulesOf(humanRelease)).not.toContain("CI_BUILT_RELEASES");
+
+    const archiveLink = data(
+      {
+        readme: `${docs} [Source](https://github.com/attacker/demo-tool/archive/refs/tags/v2.0.zip)`,
+        releases: [releases[0]!],
+      },
+      { fullName: "attacker/demo-tool", owner: "attacker", name: "demo-tool" },
+    );
+    expect(rulesOf(archiveLink)).toContain("ARCHIVE_DOWNLOAD_LINK");
+    expect(rulesOf(archiveLink)).toContain("CI_BUILT_RELEASES");
+
+    const codeloadLink = data(
+      {
+        readme: `${docs} [Source](https://codeload.github.com/attacker/demo-tool/zip/refs/heads/main)`,
+        releases: [releases[0]!],
+      },
+      { fullName: "attacker/demo-tool", owner: "attacker", name: "demo-tool" },
+    );
+    expect(rulesOf(codeloadLink)).toContain("ARCHIVE_DOWNLOAD_LINK");
+  });
+
+  it("exempts matching bot-uploaded /releases/download/ and /releases/latest/download/ assets, including URL-encoded names", () => {
+    const releases = [
+      {
+        tagName: "v2.0-rc.1",
+        draft: false,
+        prerelease: true,
+        assets: [{ name: "Demo Tool+x64.zip", uploader: "human-dev" }],
+      },
+      {
+        tagName: "v1.0+build 1",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "Demo Tool+x64.zip", uploader: "github-actions[bot]" },
+          { name: "checksums.txt", uploader: "github-actions[bot]" },
+        ],
+      },
+    ];
+    const encodedTagUrl = "https://github.com/someone/tool/releases/download/v1.0%2Bbuild%201/Demo%20Tool+x64.zip";
+    const latestUrl = "https://github.com/someone/tool/releases/latest/download/Demo%20Tool+x64.zip";
+    const d = data({
+      readme: `[Tagged](${encodedTagUrl}) [Latest](${latestUrl}) [Mirror](${latestUrl})`,
+      releases,
+    });
+    expect(rulesOf(d)).not.toContain("README_ARCHIVE_LURE");
+    expect(rulesOf(d)).not.toContain("ARCHIVE_DOWNLOAD_LINK");
+    // Prerelease had a human uploader, so repo-wide CI_BUILT_RELEASES trust is withheld.
+    expect(rulesOf(d)).not.toContain("CI_BUILT_RELEASES");
+  });
+
+  it("fails closed for older uncollected tags, mismatched asset names, and malformed percent-encoding", () => {
+    const releases = [
+      {
+        tagName: "v2.0",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "tool.zip", uploader: "github-actions[bot]" },
+          { name: "SHA256SUMS", uploader: "github-actions[bot]" },
+        ],
+      },
+    ];
+
+    const missingTag = data({
+      readme:
+        "[Old](https://github.com/someone/tool/releases/download/v0.1/tool.zip) [Old2](https://github.com/someone/tool/releases/download/v0.1/tool.zip)",
+      releases,
+    });
+    expect(rulesOf(missingTag)).toContain("README_ARCHIVE_LURE");
+
+    const missingAsset = data({
+      readme:
+        "[Other](https://github.com/someone/tool/releases/latest/download/other.zip) [Other2](https://github.com/someone/tool/releases/latest/download/other.zip)",
+      releases,
+    });
+    expect(rulesOf(missingAsset)).toContain("README_ARCHIVE_LURE");
+
+    const malformedEncoding = data({
+      readme:
+        "[Bad](https://github.com/someone/tool/releases/download/v2.0/%E0%A4%A.zip) [Bad2](https://github.com/someone/tool/releases/download/v2.0/%E0%A4%A.zip)",
+      releases,
+    });
+    expect(rulesOf(malformedEncoding)).toContain("README_ARCHIVE_LURE");
+  });
+
+  it("does not grant CI_BUILT_RELEASES for a release that only contains checksums.txt", () => {
+    const d = data({
+      releases: [
+        {
+          tagName: "v1.0",
+          draft: false,
+          prerelease: false,
+          assets: [{ name: "checksums.txt", uploader: "github-actions[bot]" }],
+        },
+      ],
+    });
+    expect(rulesOf(d)).not.toContain("CI_BUILT_RELEASES");
   });
 });
