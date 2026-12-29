@@ -1029,6 +1029,9 @@ function parseTarget(input) {
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
+function formatTargetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
@@ -2345,13 +2348,6 @@ var GitHubClient = class _GitHubClient {
   /** When the core quota resets (ms since epoch), if known. */
   get coreResetAt() {
     return this.state.resetBy.core ? this.state.resetBy.core * 1e3 : null;
-  }
-  /** Resets per-check counters so one client can serve several checks sequentially. */
-  startCheck(budget = this.budget) {
-    this.calls = 0;
-    this.budget = budget;
-    this.stale = false;
-    this.staleFetchedAt = null;
   }
   async activeToken() {
     if (this.state.tokenInvalid) return null;
@@ -4736,6 +4732,7 @@ export {
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,
+  formatTargetLabel,
   refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,

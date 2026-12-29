@@ -7,8 +7,8 @@ import {
   parseAllowlist,
   runHook,
   runHookOnInput
-} from "./chunk-XM2LFNYT.mjs";
-import "./chunk-7OPMN5QL.mjs";
+} from "./chunk-LLGSEPMT.mjs";
+import "./chunk-S3DO2XVD.mjs";
 export {
   VALID_AGENTS,
   decideHook,
