@@ -787,7 +787,7 @@ const UV_TOOL_VALUE_FLAGS = words(
   "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links " +
     "--cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution " +
     "--prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable " +
-    "--with-executables-from -C --config-setting --env-file --bin-dir --tool-dir",
+    "-C --config-setting --env-file --bin-dir --tool-dir",
 );
 
 const UV_RUN_VALUE_FLAGS = new Set([
@@ -843,11 +843,13 @@ function consumeUvWith(args: string[], i: number, out: Target[], opts: { skipCom
   const a = args[i]!;
   let spec: string | null = null;
   let next = i;
-  if (a === "--with" || a === "-w") {
+  if (a === "--with" || a === "-w" || a === "--with-executables-from") {
     if (args[i + 1]) spec = args[++next]!;
     else return i;
   } else if (a.startsWith("--with=")) {
     spec = a.slice(7);
+  } else if (a.startsWith("--with-executables-from=")) {
+    spec = a.slice("--with-executables-from=".length);
   } else if (a.startsWith("-w=")) {
     spec = a.slice(3);
   } else if (a.startsWith("-w") && a.length > 2) {
@@ -904,22 +906,8 @@ function extractUvRun(args: string[], out: Target[], opts: { skipCommon: boolean
 }
 
 function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
-  let afterDoubleDash = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (afterDoubleDash) {
-      pypiTarget(a, out, opts);
-      continue;
-    }
-    if (a === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (a === "<<<" || PIP_VALUE_FLAGS.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) pypiTarget(a, out, opts);
+  for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
+    pypiTarget(a, out, opts);
   }
 }
 
@@ -1109,13 +1097,16 @@ function stripWrappers(tokens: string[], depth = 0): { tokens: string[]; depth: 
   return { tokens: tokens.slice(i), depth };
 }
 
-function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
-  const out: string[] = [];
+function scanPositionals(
+  args: string[],
+  valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
+): { value: string; index: number }[] {
+  const out: { value: string; index: number }[] = [];
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (afterDoubleDash) {
-      out.push(a);
+      out.push({ value: a, index: i });
       continue;
     }
     if (a === "--") {
@@ -1126,25 +1117,21 @@ function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER
       i++;
       continue;
     }
-    if (!a.startsWith("-")) out.push(a);
+    if (!a.startsWith("-")) out.push({ value: a, index: i });
   }
   return out;
+}
+
+function positionalArgs(args: string[], valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS): string[] {
+  return scanPositionals(args, valueFlags).map((p) => p.value);
 }
 
 function findFirstPositional(
   args: string[],
   valueFlags: ReadonlySet<string> = RUNNER_VALUE_FLAGS,
 ): { value: string; index: number } | null {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--") return args[i + 1] ? { value: args[i + 1]!, index: i + 1 } : null;
-    if (a === "<<<" || valueFlags.has(a)) {
-      i++;
-      continue;
-    }
-    if (!a.startsWith("-")) return { value: a, index: i };
-  }
-  return null;
+  const first = scanPositionals(args, valueFlags)[0];
+  return first?.value ? first : null;
 }
 
 /** False only when the subcommand is known not to fetch or install anything. */

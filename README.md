@@ -12,7 +12,7 @@ Checks where code comes from *before* you or your coding agent clone, run or ins
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
 
-**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
+**English** · [简体中文](docs/readme/README.zh-CN.md) · [日本語](docs/readme/README.ja.md) · [한국어](docs/readme/README.ko.md) · [Español](docs/readme/README.es.md)
 
 </div>
 
