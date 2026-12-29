@@ -38,6 +38,34 @@ interface Flags {
 /** Looks like a BCP-47-ish language code (e.g. "en", "zh", "fr", "zh-CN"), not a repo/URL/flag. */
 const LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
 
+function applyLangValue(f: Flags, raw: string | null): void {
+  if (raw === null || !raw.trim()) {
+    f.langError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseLang(raw);
+  if (parsed) {
+    f.lang = parsed;
+    f.langError = null;
+  } else {
+    f.langError = { kind: "unsupported", value: raw };
+  }
+}
+
+function applyMinPackageAgeValue(f: Flags, raw: string | null): void {
+  if (raw === null || !raw.trim()) {
+    f.minPackageAgeHoursError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseMinPackageAgeHours(raw);
+  if (parsed !== null) {
+    f.minPackageAgeHours = parsed;
+    f.minPackageAgeHoursError = null;
+  } else {
+    f.minPackageAgeHoursError = { kind: "invalid", value: raw };
+  }
+}
+
 function parseFlags(args: string[]): Flags {
   const f: Flags = {
     json: false,
@@ -67,57 +95,23 @@ function parseFlags(args: string[]): Flags {
     } else if (a === "--lang") {
       const next = args[i + 1];
       if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
-        f.langError = { kind: "missing" };
+        applyLangValue(f, null);
       } else {
         i++;
-        const parsed = parseLang(next);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: next };
-        }
+        applyLangValue(f, next);
       }
     } else if (a.startsWith("--lang=")) {
-      const raw = a.slice(7);
-      if (!raw.trim()) {
-        f.langError = { kind: "missing" };
-      } else {
-        const parsed = parseLang(raw);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: raw };
-        }
-      }
+      applyLangValue(f, a.slice(7));
     } else if (a === "--min-package-age-hours") {
       const next = args[i + 1];
       if (!next || (next.startsWith("-") && !/^-\d/.test(next))) {
-        f.minPackageAgeHoursError = { kind: "missing" };
+        applyMinPackageAgeValue(f, null);
       } else {
         i++;
-        const parsed = parseMinPackageAgeHours(next);
-        if (parsed !== null) {
-          f.minPackageAgeHours = parsed;
-          f.minPackageAgeHoursError = null;
-        } else {
-          f.minPackageAgeHoursError = { kind: "invalid", value: next };
-        }
+        applyMinPackageAgeValue(f, next);
       }
     } else if (a.startsWith("--min-package-age-hours=")) {
-      const raw = a.slice("--min-package-age-hours=".length);
-      if (!raw.trim()) {
-        f.minPackageAgeHoursError = { kind: "missing" };
-      } else {
-        const parsed = parseMinPackageAgeHours(raw);
-        if (parsed !== null) {
-          f.minPackageAgeHours = parsed;
-          f.minPackageAgeHoursError = null;
-        } else {
-          f.minPackageAgeHoursError = { kind: "invalid", value: raw };
-        }
-      }
+      applyMinPackageAgeValue(f, a.slice("--min-package-age-hours=".length));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -131,31 +125,40 @@ function parseFlags(args: string[]): Flags {
   return f;
 }
 
-async function cmdCheck(flags: Flags): Promise<number> {
+type CommandGuardResult = { ok: true; lang: Lang } | { ok: false; exitCode: number };
+
+function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScope: boolean): CommandGuardResult {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
-    return 0;
+    return { ok: false, exitCode: 0 };
   }
   if (flags.langError) {
-    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return { ok: false, exitCode: 1 };
   }
   if (flags.minPackageAgeHoursError) {
     console.error(
       cliMinPackageAgeError(
-        "check",
+        command,
         flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
         lang,
       ),
     );
-    return 1;
+    return { ok: false, exitCode: 1 };
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError("check", unknown, lang));
-    return 1;
+    console.error(cliUnknownOptionsError(command, unknown, lang));
+    return { ok: false, exitCode: 1 };
   }
+  return { ok: true, lang };
+}
+
+async function cmdCheck(flags: Flags): Promise<number> {
+  const guard = validateCommandFlags("check", flags, false);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   if (flags.positional.length === 0) {
     console.error(cliMissingTargetError(lang));
     return 1;
@@ -180,29 +183,9 @@ async function cmdCheck(flags: Flags): Promise<number> {
 const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
 
 async function cmdScan(flags: Flags): Promise<number> {
-  const lang = flags.lang ?? detectLang(null);
-  if (flags.help) {
-    console.log(cliHelpText(VERSION, lang));
-    return 0;
-  }
-  if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
-  }
-  if (flags.minPackageAgeHoursError) {
-    console.error(
-      cliMinPackageAgeError(
-        "scan",
-        flags.minPackageAgeHoursError.kind === "missing" ? null : flags.minPackageAgeHoursError.value,
-        lang,
-      ),
-    );
-    return 1;
-  }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
-    return 1;
-  }
+  const guard = validateCommandFlags("scan", flags, true);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   let scope: ScanScope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
