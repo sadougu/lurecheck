@@ -70,6 +70,24 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
 /** Removing a sequence can join the halves of another. Deeper nesting only leaves visible text, never a control character. */
 const MAX_ESCAPE_PASSES = 4;
 
+/** True when `s` is printable ASCII (0x20-0x7e) with no leading/trailing spaces and no consecutive spaces. */
+function isCleanPrintableAscii(s: string): boolean {
+  const len = s.length;
+  if (s.charCodeAt(0) === 32 || s.charCodeAt(len - 1) === 32) return false;
+  let prevSpace = false;
+  for (let i = 0; i < len; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+    if (code === 32) {
+      if (prevSpace) return false;
+      prevSpace = true;
+    } else {
+      prevSpace = false;
+    }
+  }
+  return true;
+}
+
 /**
  * Neutralizes untrusted text for single-line rendering in terminals, AI hooks, and MCP outputs.
  * Strips ANSI/C1 escape sequences, invisible and bidi characters, and control characters; collapses
@@ -77,6 +95,12 @@ const MAX_ESCAPE_PASSES = 4;
  */
 export function sanitizeInlineText(input: string, maxLen = 160): string {
   if (!input) return "";
+  if (isCleanPrintableAscii(input)) {
+    if (Number.isFinite(maxLen) && maxLen > 0 && input.length > maxLen) {
+      return maxLen <= 1 ? "…" : `${input.slice(0, maxLen - 1).trimEnd()}…`;
+    }
+    return input;
+  }
   let out = input;
   for (let pass = 0; pass < MAX_ESCAPE_PASSES; pass++) {
     const next = out.replace(STRUCTURED_ESCAPE_RE, "");

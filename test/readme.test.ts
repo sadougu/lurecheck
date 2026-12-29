@@ -154,8 +154,71 @@ describe("extractLinks and obfuscatedInstallHits linear-time parsing", () => {
     expect(urls(`[Download](x.zip "${"t".repeat(5_000)}")`)).toEqual(["x.zip"]);
     expect(urls(`<a style="${"a".repeat(2_000)}" title="a<b" href="x.zip">Download</a>`)).toEqual(["x.zip"]);
     expect(urls("[![get [it]](badge.png)](x.zip)")).toEqual(["x.zip"]);
+    expect(urls("[![alt](https://img.shields.io/badge/a-b-c) [extra]](assets/app.zip)")).toEqual([
+      "assets/app.zip",
+      "https://img.shields.io/badge/a-b-c",
+    ]);
+    expect(urls("[outer](https://example.com)[inner [a]](rel.zip)")).toEqual(["https://example.com", "rel.zip"]);
     expect(urls("<a>no link</a> <b href='b.zip'></b> <a\nhref='c.zip'>")).toEqual(["c.zip"]);
     expect(urls("![image [x]](a.zip) [a]b](c.zip) [x]\n(d.zip) [y](e.zip 'unclosed)")).toEqual([]);
+  });
+
+  it("handles angle-bracketed reference definitions, indentation, and label boundaries", () => {
+    const md = [
+      "[dl]: <./releases/app.zip>",
+      "   [indented]: <assets/tool.exe>",
+      "\t[tabbed]: docs/manual.zip",
+      "    [too-indented]: <assets/ignored.zip>",
+      "[bad] [label]: <assets/ignored2.zip>",
+      "[word]: notapath",
+      "[abs]: <https://example.com/file.zip>",
+    ].join("\n");
+
+    const urls = extractLinks(md, REF).map((l) => l.url);
+    expect(urls).toEqual([
+      "https://github.com/someone/tool/blob/HEAD/releases/app.zip",
+      "https://github.com/someone/tool/blob/HEAD/assets/tool.exe",
+      "https://github.com/someone/tool/blob/HEAD/docs/manual.zip",
+      "https://example.com/file.zip",
+    ]);
+  });
+
+  it("handles unclosed HTML anchor tags, uppercase tags, multi-href anchors, and word boundaries", () => {
+    const md = [
+      '<A class="btn" HREF="https://example.com/skip" href=\'assets/win.zip\'>Download</A>',
+      '<a href="assets/first.zip" href="https://example.com/second">Skip</a>',
+      '<aside href="assets/not-anchor.zip">Ignored</aside>',
+      '<a data-x="1" href="assets/unclosed.zip"',
+    ].join("\n");
+
+    const urls = extractLinks(md, REF).map((l) => l.url);
+    expect(urls).toEqual([
+      "https://github.com/someone/tool/blob/HEAD/assets/win.zip",
+      "https://example.com/skip",
+      "https://example.com/second",
+      "https://github.com/someone/tool/blob/HEAD/assets/unclosed.zip",
+    ]);
+  });
+
+  it("detects code-string prefixes while ignoring href, src, PowerShell variables, and unquoted URLs", () => {
+    const md = [
+      'const url = "https://evil.example/a.zip"',
+      "endpoint = 'https://evil.example/b.zip'",
+      'href = "https://evil.example/c.zip"',
+      'src = "https://evil.example/d.zip"',
+      '$url = "https://evil.example/e.zip"',
+      "Download https://evil.example/f.zip",
+    ].join("\n");
+
+    const links = extractLinks(md, REF);
+    expect(links.map((l) => ({ url: l.url, codeString: l.codeString ?? false }))).toEqual([
+      { url: "https://evil.example/a.zip", codeString: true },
+      { url: "https://evil.example/b.zip", codeString: true },
+      { url: "https://evil.example/c.zip", codeString: false },
+      { url: "https://evil.example/d.zip", codeString: false },
+      { url: "https://evil.example/e.zip", codeString: false },
+      { url: "https://evil.example/f.zip", codeString: false },
+    ]);
   });
 
   it("handles 60KB-120KB adversarial ReDoS inputs in well under 500ms", () => {
@@ -163,6 +226,8 @@ describe("extractLinks and obfuscatedInstallHits linear-time parsing", () => {
       { name: "rel_md_60k", body: "[".repeat(60_000) },
       { name: "rel_md_open_60k", body: "[a](".repeat(15_000) },
       { name: "rel_html_no_href_60k", body: "<a>".repeat(20_000) },
+      { name: "rel_html_unclosed_href_60k", body: `<a href="${"href=".repeat(12_000)}` },
+      { name: "rel_ref_def_60k", body: "]:".repeat(30_000) },
       { name: "url_punctuation_100k", body: `https://a.example/${".".repeat(100_000)}x` },
       { name: "filehost_slashes_100k", body: `https://mega.nz/${"/".repeat(100_000)}x` },
       { name: "rel_md_close_60k", body: "](".repeat(30_000) },

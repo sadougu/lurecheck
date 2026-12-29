@@ -38,7 +38,6 @@ const DRIVE_NON_RESOURCE_PATH = /^\/drive(?:\/u\/\d+)?(?:\/my-drive)?\/?$/i;
 const MEGA_NON_RESOURCE_PATH = /^\/download\/?$/i;
 
 const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
-const REL_REF_DEF_RE = /^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>"']+)>?/gm;
 
 /*
  * READMEs are written by the people being checked, and one slow regex blocks the event loop, so the hook's own
@@ -55,16 +54,65 @@ function trimTrailing(s: string, chars: string): string {
 
 const URL_TRAILING_PUNCTUATION = ".,;:!?*_`";
 
-/** Index of the next match at or after `from`. Successive calls must not go backwards, so each part is read once. */
-function forwardFinder(s: string, re: RegExp): (from: number) => number {
-  let at = -1;
-  return (from) => {
-    if (at < from) {
-      re.lastIndex = from;
-      at = re.exec(s)?.index ?? s.length;
+/** Matches ECMAScript `\s` with a fast ASCII path. */
+function isWhitespace(code: number): boolean {
+  if (code <= 32) return code === 32 || (code >= 9 && code <= 13);
+  if (code < 0xa0) return false;
+  return (
+    code === 0xa0 ||
+    code === 0xfeff ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+/** Matches ASCII `\w` (`[A-Za-z0-9_]`). */
+function isWordChar(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 95;
+}
+
+/** Case-insensitive prefix match for an all-lowercase ASCII literal `prefix` at `s[start..end)`. */
+function startsWithAsciiIgnoreCase(s: string, start: number, end: number, prefix: string): boolean {
+  const plen = prefix.length;
+  if (end - start < plen) return false;
+  for (let i = 0; i < plen; i++) {
+    let c = s.charCodeAt(start + i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+/**
+ * True when `s.slice(start, end)` is definitely rejected by `resolveRelativeHref` (`#`, `http://`, `https://`,
+ * or `mailto:`/`javascript:`/`tel:`/`data:` followed by a non-punctuation character), checked without allocation.
+ */
+function isObviousNonRelative(s: string, start: number, end: number): boolean {
+  if (start >= end) return true;
+  const c0 = s.charCodeAt(start);
+  if (c0 === 35 /* # */) return true;
+  const lower0 = c0 >= 65 && c0 <= 90 ? c0 + 32 : c0;
+  if (lower0 === 104 /* h */) {
+    if (startsWithAsciiIgnoreCase(s, start, end, "https://") || startsWithAsciiIgnoreCase(s, start, end, "http://")) {
+      return true;
     }
-    return at;
-  };
+    return false;
+  }
+  // For other rejected schemes, ensure the trailing colon won't be stripped by trimTrailing(URL_TRAILING_PUNCTUATION).
+  if (
+    (lower0 === 109 /* m */ && startsWithAsciiIgnoreCase(s, start, end, "mailto:") && end - start > 7) ||
+    (lower0 === 106 /* j */ && startsWithAsciiIgnoreCase(s, start, end, "javascript:") && end - start > 11) ||
+    (lower0 === 116 /* t */ && startsWithAsciiIgnoreCase(s, start, end, "tel:") && end - start > 4) ||
+    (lower0 === 100 /* d */ && startsWithAsciiIgnoreCase(s, start, end, "data:") && end - start > 5)
+  ) {
+    return !URL_TRAILING_PUNCTUATION.includes(s[end - 1]!);
+  }
+  return false;
 }
 
 /** `name = "` right before a URL: a string in sample code. Not `href = "`, and not PowerShell's `$url = "`, which is run. */
@@ -79,31 +127,125 @@ interface RelativeLink {
 /** Markdown links `[label](href "title")` on one line, including badges `[![alt](img)](href)` but not images `![alt](src)`. */
 function markdownLinks(markdown: string): RelativeLink[] {
   const out: RelativeLink[] = [];
-  const hrefStop = forwardFinder(markdown, /[)\s"']/g);
-  const afterLeading = forwardFinder(markdown, /\S/g);
-  const afterHref = forwardFinder(markdown, /\S/g);
-  const titleStop = forwardFinder(markdown, /["'\n]/g);
-  const afterTitle = forwardFinder(markdown, /\S/g);
-  const bracket = /[[\]\n]/g;
-  let open: number[] = [];
-  for (let m = bracket.exec(markdown); m; m = bracket.exec(markdown)) {
-    if (m[0] === "\n") open = [];
-    if (m[0] === "[") open.push(m.index);
-    if (m[0] !== "]") continue;
-    const start = open.pop();
-    if (start === undefined || markdown[start - 1] === "!" || markdown[m.index + 1] !== "(") continue;
-    const hrefStart = afterLeading(m.index + 2);
-    const hrefEnd = hrefStop(hrefStart);
-    if (hrefEnd === hrefStart) continue;
-    let end = afterHref(hrefEnd);
-    if (end > hrefEnd && (markdown[end] === '"' || markdown[end] === "'")) {
-      const quote = titleStop(end + 1);
-      if (quote >= markdown.length || markdown[quote] === "\n") continue;
-      end = afterTitle(quote + 1);
+  const len = markdown.length;
+  let searchFrom = 0;
+  let scanPos = 0;
+  let lineEnd = -1;
+  const open: number[] = [];
+
+  // Monotonic forward cursors guarantee strict O(N) scanning even on adversarial inputs like `[a](` repeated.
+  let afterLeadingAt = -1;
+  let hrefStopAt = -1;
+  let afterHrefAt = -1;
+  let titleStopAt = -1;
+  let afterTitleAt = -1;
+
+  while (searchFrom < len) {
+    const closeIdx = markdown.indexOf("](", searchFrom);
+    if (closeIdx === -1) break;
+
+    if (closeIdx > lineEnd) {
+      const prevNl = closeIdx > 0 ? markdown.lastIndexOf("\n", closeIdx - 1) : -1;
+      scanPos = prevNl + 1;
+      const nextNl = markdown.indexOf("\n", closeIdx + 2);
+      lineEnd = nextNl === -1 ? len : nextNl;
+      open.length = 0;
     }
-    if (markdown[end] !== ")") continue;
-    out.push({ start, end: end + 1, href: markdown.slice(hrefStart, hrefEnd) });
-    bracket.lastIndex = end + 1;
+
+    while (scanPos < closeIdx) {
+      const ch = markdown.charCodeAt(scanPos);
+      if (ch === 91 /* [ */) open.push(scanPos);
+      else if (ch === 93 /* ] */) open.pop();
+      scanPos++;
+    }
+    const start = open.pop();
+    scanPos = closeIdx + 1;
+
+    if (start === undefined || (start > 0 && markdown.charCodeAt(start - 1) === 33) /* ! */) {
+      searchFrom = closeIdx + 2;
+      continue;
+    }
+
+    // Skip leading whitespace after `(`
+    let p = closeIdx + 2;
+    if (afterLeadingAt < p) {
+      while (p < len && isWhitespace(markdown.charCodeAt(p))) p++;
+      afterLeadingAt = p;
+    }
+    const hrefStart = afterLeadingAt;
+
+    // Scan href until `)`, whitespace, `"`, or `'`
+    if (hrefStopAt < hrefStart) {
+      p = hrefStart;
+      while (p < len) {
+        const c = markdown.charCodeAt(p);
+        if (c === 41 /* ) */ || c === 34 /* " */ || c === 39 /* ' */ || isWhitespace(c)) break;
+        p++;
+      }
+      hrefStopAt = p;
+    }
+    const hrefEnd = hrefStopAt;
+    if (hrefEnd === hrefStart) {
+      searchFrom = closeIdx + 2;
+      continue;
+    }
+
+    // Skip whitespace after href
+    if (afterHrefAt < hrefEnd) {
+      p = hrefEnd;
+      while (p < len && isWhitespace(markdown.charCodeAt(p))) p++;
+      afterHrefAt = p;
+    }
+    let end = afterHrefAt;
+
+    // Optional quoted title on the same line
+    if (end > hrefEnd && end < len) {
+      const quoteCh = markdown.charCodeAt(end);
+      if (quoteCh === 34 /* " */ || quoteCh === 39 /* ' */) {
+        const titleFrom = end + 1;
+        if (titleStopAt < titleFrom) {
+          p = titleFrom;
+          while (p < len) {
+            const c = markdown.charCodeAt(p);
+            if (c === 34 /* " */ || c === 39 /* ' */ || c === 10 /* \n */) break;
+            p++;
+          }
+          titleStopAt = p;
+        }
+        const quote = titleStopAt;
+        if (quote >= len || markdown.charCodeAt(quote) === 10 /* \n */) {
+          searchFrom = closeIdx + 2;
+          continue;
+        }
+        const afterQuoteFrom = quote + 1;
+        if (afterTitleAt < afterQuoteFrom) {
+          p = afterQuoteFrom;
+          while (p < len && isWhitespace(markdown.charCodeAt(p))) p++;
+          afterTitleAt = p;
+        }
+        end = afterTitleAt;
+      }
+    }
+
+    if (end >= len || markdown.charCodeAt(end) !== 41 /* ) */) {
+      searchFrom = closeIdx + 2;
+      continue;
+    }
+
+    if (!isObviousNonRelative(markdown, hrefStart, hrefEnd)) {
+      out.push({ start, end: end + 1, href: markdown.slice(hrefStart, hrefEnd) });
+    }
+
+    const nextPos = end + 1;
+    searchFrom = nextPos;
+    if (nextPos > lineEnd) {
+      open.length = 0;
+      scanPos = nextPos;
+      const nextNl = markdown.indexOf("\n", nextPos);
+      lineEnd = nextNl === -1 ? len : nextNl;
+    } else {
+      scanPos = nextPos;
+    }
   }
   return out;
 }
@@ -111,19 +253,123 @@ function markdownLinks(markdown: string): RelativeLink[] {
 /** HTML links: the last quoted `href` of each `<a …>` tag, closed or not. */
 function htmlLinks(markdown: string): RelativeLink[] {
   const out: RelativeLink[] = [];
-  const tag = /<a\b/gi;
-  const attr = /\bhref(?=(\s*=\s*["']([^"'\s]+)["']))/gi;
+  const len = markdown.length;
+  let lowerA = markdown.indexOf("<a", 0);
+  let upperA = markdown.indexOf("<A", 0);
+  if (lowerA === -1 && upperA === -1) return out;
+
+  const hrefRe = /\bhref/gi;
   // Shared across tags: searching again from each `<a>` would rescan everything up to a distant `href`.
-  let m = attr.exec(markdown);
-  for (let open = tag.exec(markdown); open; open = tag.exec(markdown)) {
-    const gt = markdown.indexOf(">", open.index);
-    const tagEnd = gt === -1 ? markdown.length : gt;
-    let last: RelativeLink | null = null;
-    for (; m && m.index < tagEnd; m = attr.exec(markdown)) {
-      if (m.index > open.index) last = { start: open.index, end: m.index + m[0].length + m[1]!.length, href: m[2]! };
+  let hrefMatch = hrefRe.exec(markdown);
+  let hrefValStopAt = -1;
+  let pos = 0;
+
+  while (pos < len) {
+    if (lowerA !== -1 && lowerA < pos) lowerA = markdown.indexOf("<a", pos);
+    if (upperA !== -1 && upperA < pos) upperA = markdown.indexOf("<A", pos);
+    if (lowerA === -1 && upperA === -1) break;
+    const openIdx = lowerA === -1 ? upperA : upperA === -1 ? lowerA : Math.min(lowerA, upperA);
+
+    if (openIdx + 2 < len && isWordChar(markdown.charCodeAt(openIdx + 2))) {
+      pos = openIdx + 2;
+      continue;
     }
-    if (last) out.push(last);
-    tag.lastIndex = last ? Math.max(last.end, open.index + 2) : tagEnd;
+
+    const gt = markdown.indexOf(">", openIdx);
+    const tagEnd = gt === -1 ? len : gt;
+    let lastEnd = -1;
+    let lastValStart = 0;
+    let lastValEnd = 0;
+
+    for (; hrefMatch && hrefMatch.index < tagEnd; hrefMatch = hrefRe.exec(markdown)) {
+      if (hrefMatch.index <= openIdx) continue;
+      let p = hrefMatch.index + 4;
+      while (p < len && isWhitespace(markdown.charCodeAt(p))) p++;
+      if (p >= len || markdown.charCodeAt(p) !== 61 /* = */) continue;
+      p++;
+      while (p < len && isWhitespace(markdown.charCodeAt(p))) p++;
+      if (p >= len) continue;
+      const openQuote = markdown.charCodeAt(p);
+      if (openQuote !== 34 /* " */ && openQuote !== 39 /* ' */) continue;
+      const valStart = p + 1;
+      if (hrefValStopAt < valStart) {
+        p = valStart;
+        while (p < len) {
+          const c = markdown.charCodeAt(p);
+          if (c === 34 /* " */ || c === 39 /* ' */ || isWhitespace(c)) break;
+          p++;
+        }
+        hrefValStopAt = p;
+      }
+      const valEnd = hrefValStopAt;
+      if (valEnd === valStart || valEnd >= len) continue;
+      const closeQuote = markdown.charCodeAt(valEnd);
+      if (closeQuote !== 34 /* " */ && closeQuote !== 39 /* ' */) continue;
+      lastEnd = valEnd + 1;
+      lastValStart = valStart;
+      lastValEnd = valEnd;
+    }
+
+    if (lastEnd !== -1 && !isObviousNonRelative(markdown, lastValStart, lastValEnd)) {
+      out.push({ start: openIdx, end: lastEnd, href: markdown.slice(lastValStart, lastValEnd) });
+    }
+    pos = lastEnd !== -1 ? Math.max(lastEnd, openIdx + 2) : tagEnd;
+  }
+  return out;
+}
+
+/** Markdown reference definitions `^[ \t]{0,3}[label]:[ \t]*<?href>?` guarded by `indexOf("]:")`. */
+function refDefLinks(markdown: string): RelativeLink[] {
+  const out: RelativeLink[] = [];
+  const len = markdown.length;
+  let searchFrom = 0;
+
+  while (searchFrom < len) {
+    const colonIdx = markdown.indexOf("]:", searchFrom);
+    if (colonIdx === -1) break;
+
+    const prevNl = colonIdx > 0 ? markdown.lastIndexOf("\n", colonIdx - 1) : -1;
+    const lineStart = prevNl + 1;
+    const nextNl = markdown.indexOf("\n", colonIdx + 2);
+    const nextLineStart = nextNl === -1 ? len : nextNl + 1;
+
+    let p = lineStart;
+    const maxIndent = Math.min(lineStart + 3, colonIdx);
+    while (p < maxIndent) {
+      const c = markdown.charCodeAt(p);
+      if (c !== 32 /* space */ && c !== 9 /* \t */) break;
+      p++;
+    }
+
+    if (
+      p < colonIdx &&
+      markdown.charCodeAt(p) === 91 /* [ */ &&
+      colonIdx > p + 1 &&
+      markdown.indexOf("]", p + 1) === colonIdx
+    ) {
+      let q = colonIdx + 2;
+      while (q < len) {
+        const c = markdown.charCodeAt(q);
+        if (c !== 32 /* space */ && c !== 9 /* \t */) break;
+        q++;
+      }
+      if (q < len && markdown.charCodeAt(q) === 60 /* < */) q++;
+      const hrefStart = q;
+      while (q < len) {
+        const c = markdown.charCodeAt(q);
+        if (c === 62 /* > */ || c === 34 /* " */ || c === 39 /* ' */ || isWhitespace(c)) break;
+        q++;
+      }
+      const hrefEnd = q;
+      if (hrefEnd > hrefStart) {
+        if (q < len && markdown.charCodeAt(q) === 62 /* > */) q++;
+        if (!isObviousNonRelative(markdown, hrefStart, hrefEnd)) {
+          out.push({ start: lineStart, end: q, href: markdown.slice(hrefStart, hrefEnd) });
+        }
+      }
+    }
+
+    searchFrom = nextLineStart;
   }
   return out;
 }
@@ -165,6 +411,13 @@ function repoSelfKeys(ref: RepoRef, aliases: RepoRef[]): Set<string> {
   return keys;
 }
 
+function firstPathSegment(path: string): string | undefined {
+  const firstSlash = path.indexOf("/");
+  if (firstSlash === -1) return undefined;
+  const secondSlash = path.indexOf("/", firstSlash + 1);
+  return (secondSlash === -1 ? path.slice(firstSlash + 1) : path.slice(firstSlash + 1, secondSlash)).toLowerCase();
+}
+
 function classifyLinkWithPrefixes(
   rawUrl: string,
   selfPrefixes: string[],
@@ -176,18 +429,20 @@ function classifyLinkWithPrefixes(
     return { kind: "other" };
   }
   const host = u.hostname.toLowerCase();
+  if (IMAGE_HOSTS.test(host)) return { kind: "image" };
+
+  const rawPath = u.pathname;
+  const path = rawPath.includes("%") ? safeDecodeURIComponent(rawPath) : rawPath;
+  if (IMAGE_EXT.test(path)) return { kind: "image" };
+
   const isGithub = host === "github.com" || host === "www.github.com";
-  const path = safeDecodeURIComponent(u.pathname);
   const isSelfPath = (lowerPath: string) => selfPrefixes.some((p) => lowerPath.startsWith(p));
   const isSelfSubpath = (lowerPath: string, suffix: string) =>
     selfPrefixes.some((p) => lowerPath.startsWith(`${p}${suffix}`));
-  const firstSegment = path.split("/")[1]?.toLowerCase();
   const linkOwner =
     isGithub || host === "raw.githubusercontent.com" || host === "nightly.link" || host === "codeload.github.com"
-      ? firstSegment
+      ? firstPathSegment(path)
       : undefined;
-
-  if (IMAGE_HOSTS.test(host) || IMAGE_EXT.test(path)) return { kind: "image" };
 
   if (host === "codeload.github.com") {
     const lowerPath = `${path.toLowerCase()}/`;
@@ -271,18 +526,20 @@ function resolveRelativeHref(href: string, ref: RepoRef, requirePathChar = false
   return `https://github.com/${ref.owner}/${ref.repo}/blob/HEAD/${rel}`;
 }
 
-/** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
-export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
+function extractLinksInternal(markdown: string, ref: RepoRef, aliases: RepoRef[], skipImages: boolean): ReadmeLink[] {
   const selfPrefixes = repoPrefixes(ref, aliases);
   const selfKeys = repoSelfKeys(ref, aliases);
   const found: { index: number; link: ReadmeLink }[] = [];
   const push = (index: number, url: string, contextIndex = index) => {
+    const classified = classifyLinkWithPrefixes(url, selfPrefixes);
+    if (skipImages && classified.kind === "image") return;
     const context = markdown.slice(Math.max(0, contextIndex - 80), contextIndex).toLowerCase();
     const otherRepo = otherRepoOf(url, selfKeys);
-    const classified = classifyLinkWithPrefixes(url, selfPrefixes);
     const cleanUrl = sanitizeInlineText(url, Infinity);
+    const prevChar = contextIndex > 0 ? markdown.charCodeAt(contextIndex - 1) : 0;
     // The context may start in the middle of a name, so only the start of the README counts as a boundary.
-    const codeString = CODE_STRING_PREFIX.test(contextIndex <= 80 ? `\n${context}` : context);
+    const codeString =
+      (prevChar === 34 || prevChar === 39) && CODE_STRING_PREFIX.test(contextIndex <= 80 ? `\n${context}` : context);
     found.push({
       index,
       link: {
@@ -304,11 +561,14 @@ export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] 
   for (const m of markdown.matchAll(URL_RE)) push(m.index, trimTrailing(m[0], URL_TRAILING_PUNCTUATION));
   for (const link of markdownLinks(markdown)) pushRelative(link);
   for (const link of htmlLinks(markdown)) pushRelative(link);
-  for (const m of markdown.matchAll(REL_REF_DEF_RE)) {
-    pushRelative({ start: m.index, end: m.index + m[0].length, href: m[1]! }, true);
-  }
+  for (const link of refDefLinks(markdown)) pushRelative(link, true);
   found.sort((a, b) => a.index - b.index);
   return found.map((f) => f.link);
+}
+
+/** Every http(s) and relative Markdown/HTML URL in the README, in order, with the text that precedes it. */
+export function extractLinks(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeLink[] {
+  return extractLinksInternal(markdown, ref, aliases, false);
 }
 
 /** The other repository the README sends people to most, if any. */
@@ -347,8 +607,7 @@ export function maxSameUrlCount(links: ReadmeLink[]): number {
 }
 
 export function readmeStats(markdown: string, ref: RepoRef, aliases: RepoRef[] = []): ReadmeStats {
-  const links = extractLinks(markdown, ref, aliases);
-  const clickable = links.filter((l) => l.kind !== "image");
+  const clickable = extractLinksInternal(markdown, ref, aliases, true);
   const lureArchiveLinks = clickable.filter((l) => l.kind === "archive");
   return {
     clickable,

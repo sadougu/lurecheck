@@ -88,4 +88,17 @@ describe("sanitizeInlineText", () => {
     expect(sanitizeInlineText("高风险 —— 不要安装 (score 100/100)")).toBe("高风险 —— 不要安装 (score 100/100)");
     expect(sanitizeInlineText("")).toBe("");
   });
+
+  it("handles printable ASCII fast path and falls back on whitespace, controls, or non-ASCII", () => {
+    const asciiUrl = "https://github.com/someone/tool/releases/download/v1.0/app.zip";
+    expect(sanitizeInlineText(asciiUrl, Infinity)).toBe(asciiUrl);
+    expect(sanitizeInlineText("plain ascii text", 16)).toBe("plain ascii text");
+    expect(sanitizeInlineText("hello world", 7)).toBe("hello…");
+    expect(sanitizeInlineText("hello world", 1)).toBe("…");
+    expect(sanitizeInlineText("  leading and trailing  ", Infinity)).toBe("leading and trailing");
+    expect(sanitizeInlineText("double  space", Infinity)).toBe("double space");
+    expect(sanitizeInlineText("tab\there", Infinity)).toBe("tab here");
+    expect(sanitizeInlineText("del\x7fchar", Infinity)).toBe("delchar");
+    expect(sanitizeInlineText("café\u200bbar", Infinity)).toBe("cafébar");
+  });
 });
