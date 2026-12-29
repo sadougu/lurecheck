@@ -240,6 +240,28 @@ describe("cli", () => {
     expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
   });
 
+  it("reports --lang errors on scan and preserves last-write-wins behavior for repeated --lang flags", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await main(["scan", "--lang"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck scan: --lang"));
+
+    expect(await main(["scan", "--lang", "fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: unsupported language "fr"'));
+
+    expect(await main(["scan", "--lang=fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: unsupported language "fr"'));
+
+    // Invalid --lang after a valid one preserves prior lang for localized error output.
+    expect(await main(["scan", "--lang", "zh", "--lang", "fr"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('lurecheck scan: 不支持的语言 "fr"'));
+
+    // Valid --lang after an invalid one clears the prior langError.
+    expect(await main(["scan", "--lang", "fr", "--lang", "zh", "--help"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+  });
+
   it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-"));
     const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
