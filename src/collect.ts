@@ -24,6 +24,34 @@ type Json = any;
 /** Maximum README size (bytes/characters) retained for rule evaluation. */
 export const MAX_README_BYTES = 512 * 1024;
 
+/** Minimum remaining GitHub Search API quota required to overlap same-name search with commits. */
+const SPECULATIVE_SEARCH_MIN_REMAINING = 5;
+
+export type SpeculativeSearchResult = { ok: true; value: Json | null } | { ok: false; error: unknown };
+
+function sameNameSearchPath(repoName: string): string {
+  const q = encodeURIComponent(`${repoName} in:name fork:false`);
+  return `/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`;
+}
+
+function startSpeculativeSearch(gh: GitHubClient, repoName: string): Promise<SpeculativeSearchResult> {
+  return gh.json<Json>(sameNameSearchPath(repoName)).then(
+    (value): SpeculativeSearchResult => ({ ok: true, value }),
+    (error): SpeculativeSearchResult => ({ ok: false, error }),
+  );
+}
+
+/** Star count at or above which impersonation probes are skipped. */
+export const IMPERSONATION_MAX_STARS = 50_000;
+
+/**
+ * Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
+ * (>= 500k for a 50k+ repo), so skipping forks and >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
+ */
+export function skipsImpersonation(meta: RepoMeta): boolean {
+  return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
+}
+
 export function parseMeta(j: Json): RepoMeta {
   return {
     fullName: j.full_name,
@@ -81,7 +109,9 @@ export function parseCommits(list: Json[]): CommitInfo[] {
 
 export function parseReleases(list: Json[]): ReleaseInfo[] {
   return list.map((r) => ({
+    tagName: typeof r.tag_name === "string" ? r.tag_name : "",
     draft: Boolean(r.draft),
+    prerelease: Boolean(r.prerelease),
     assets: (r.assets ?? []).map((a: Json) => ({
       name: a.name,
       uploader: a.uploader?.login ?? null,
@@ -123,10 +153,9 @@ export async function findImpersonation(
   gh: GitHubClient,
   meta: RepoMeta,
   commits: CommitInfo[] | undefined,
+  speculativeSearch?: Promise<SpeculativeSearchResult>,
 ): Promise<ImpersonationInfo | null> {
-  // Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
-  // (>= 500k for a 50k+ repo), so skipping >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
-  if (meta.fork || meta.stars >= 50_000) return null;
+  if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
   const ownerL = meta.owner.toLowerCase();
 
@@ -156,8 +185,14 @@ export async function findImpersonation(
   }
 
   if (meta.stars < 2000 && meta.name.length >= 4) {
-    const q = encodeURIComponent(`${meta.name} in:name fork:false`);
-    const s = await gh.json<Json>(`/search/repositories?q=${q}&sort=stars&order=desc&per_page=5`);
+    let s: Json | null;
+    if (speculativeSearch) {
+      const result = await speculativeSearch;
+      if (!result.ok) throw result.error;
+      s = result.value;
+    } else {
+      s = await gh.json<Json>(sameNameSearchPath(meta.name));
+    }
     const hit = (s?.items ?? []).find(
       (i: Json) =>
         String(i.name).toLowerCase() === meta.name.toLowerCase() &&
@@ -308,6 +343,15 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     !deps.skipRegistry &&
     /mcp/i.test(`${meta.name} ${meta.description} ${meta.topics.join(" ")}`) &&
     looksLikeAgentArtifact(meta);
+  const canSpeculateSearch =
+    !meta.fork &&
+    meta.stars < 2000 &&
+    meta.name.length >= 4 &&
+    gh.hasActiveToken &&
+    !gh.isWaitOnSearchLimit &&
+    !gh.searchRateLimited &&
+    (gh.searchRemaining === null || gh.searchRemaining >= SPECULATIVE_SEARCH_MIN_REMAINING) &&
+    !gh.signal?.aborted;
 
   const runTask = async (name: string, fn: () => Promise<void>) => {
     try {
@@ -328,25 +372,31 @@ export async function collectRepo(ref: RepoRef, deps: CollectDeps): Promise<Repo
     data.tree = t ? parseTree(t) : { truncated: false, files: [] };
   });
 
+  const commitsPerPage = skipsImpersonation(meta) ? 5 : 100;
+
   const parallelTasks: Promise<void>[] = [
     iocPromise.then((store) => {
       applyIoc(store, ref, canonicalRef);
     }),
     readmeTask,
-    runTask("commits", async () => {
-      // Keep the full page: lure operators bump the README dozens of times, which pushes the copied
-      // commits that findImpersonation looks for past the first 30 entries.
-      const list = await gh.json<Json[]>(`${base}/commits?per_page=100`);
-      data.commits = list ? parseCommits(list) : [];
-    }).then(() => {
-      if (gh.signal?.aborted) {
-        note("impersonation", gh.signal.reason ?? new Error("Aborted"));
-        return;
-      }
-      return runTask("impersonation", async () => {
-        data.impersonation = await findImpersonation(gh, meta, data.commits);
+    (() => {
+      const commitsTask = runTask("commits", async () => {
+        // Keep the full page when impersonation probes run: lure operators bump the README dozens of times,
+        // pushing copied commits past the first 30 entries. When impersonation skips, keepalive only reads 5 commits.
+        const list = await gh.json<Json[]>(`${base}/commits?per_page=${commitsPerPage}`);
+        data.commits = list ? parseCommits(list) : [];
       });
-    }),
+      const speculativeSearch = canSpeculateSearch ? startSpeculativeSearch(gh, meta.name) : undefined;
+      return commitsTask.then(() => {
+        if (gh.signal?.aborted) {
+          note("impersonation", gh.signal.reason ?? new Error("Aborted"));
+          return;
+        }
+        return runTask("impersonation", async () => {
+          data.impersonation = await findImpersonation(gh, meta, data.commits, speculativeSearch);
+        });
+      });
+    })(),
     treeTask,
     ...(deps.npm && !deps.npm.hasProvenance
       ? [
