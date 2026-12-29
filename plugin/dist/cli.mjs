@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import {
   main
-} from "./chunk-2JAMO3DI.mjs";
-import "./chunk-25MISJIP.mjs";
-import "./chunk-A4JNQNEO.mjs";
+} from "./chunk-NMV24KVR.mjs";
+import "./chunk-DN2UTKCT.mjs";
+import "./chunk-3A46UMCL.mjs";
 
 // src/bin.ts
 main(process.argv.slice(2)).then(

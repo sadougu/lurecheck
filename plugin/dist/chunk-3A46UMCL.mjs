@@ -2589,43 +2589,69 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     return;
   }
   if (SHELLS.has(verb)) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (a === "<<<") {
-        if (args[i + 1]) {
-          if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          if (nextDepth < 3) {
-            const script = isPs ? args.slice(next).join(" ") : args[next];
-            analyzeScript(script, out, opts, state, nextDepth + 1);
-          } else {
-            state.depthExceeded = true;
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
           }
+          return;
         }
-        if (psValueFlag || isPs && nextDepth >= 3) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            if (nextDepth < 3) {
+              analyzeScript(args.slice(next).join(" "), out, opts, state, nextDepth + 1);
+            } else {
+              state.depthExceeded = true;
+            }
+          }
+          if (psValueFlag || nextDepth >= 3) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "<<<") {
+          if (args[i + 1]) {
+            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        if (nextDepth < 3) analyzeScript(args[cmdIndex], out, opts, state, nextDepth + 1);
+        else state.depthExceeded = true;
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
