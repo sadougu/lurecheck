@@ -10,9 +10,9 @@
 [![npm weekly downloads](https://img.shields.io/npm/dw/lurecheck)](https://www.npmjs.com/package/lurecheck)
 [![CI](https://img.shields.io/github/actions/workflow/status/sadougu/lurecheck/ci.yml?branch=main&label=CI)](https://github.com/sadougu/lurecheck/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/node/v/lurecheck)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/npm/l/lurecheck)](LICENSE)
+[![License: MIT](https://img.shields.io/npm/l/lurecheck)](../../LICENSE)
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
+[English](../../README.md) · **简体中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md)
 
 </div>
 
@@ -234,7 +234,7 @@ lurecheck scan · project
 | 类别 | 加分的规则 |
 |---|---|
 | **压缩包和链接** | `ARCHIVE_DOWNLOAD_LINK`、`ARCHIVE_IN_REPO`、`LURE_STYLE_ARCHIVE_NAME`（如 `Software_v1.8.zip`）、`FILEHOST_DOWNLOAD_LINK`（MediaFire、Mega、Gofile、短链接）、`README_REDIRECTS_TO_OTHER_REPO`、`PAGES_DOWNLOAD_REDIRECT` |
-| **包和 agent 的自我描述** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（包声称属于某个仓库，那个仓库却从没提到它）、`AGENT_ARTIFACT_AS_BINARY`（自称 skill 或 MCP server，却没有清单文件，要靠压缩包安装） |
+| **包和 agent 的自我描述** | `NPM_REPOSITORY_MISMATCH`、`PYPI_REPOSITORY_MISMATCH`（包声称属于某个仓库，那个仓库却从没提到它；对 npm 包，也包括仓库里的包用的是另一个名字）、`AGENT_ARTIFACT_AS_BINARY`（自称 skill 或 MCP server，却没有清单文件，要靠压缩包安装） |
 | **历史和身份** | `COPIED_HISTORY`、`LOOKALIKE_OWNER`、`SAME_NAME_AS_POPULAR`、`README_ONLY_ACTIVITY`、`NEW_ACCOUNT`、`THROWAWAY_ACCOUNT`、`GENERATED_USERNAME` |
 | **热度和话术** | `STAR_BURST_THEN_FLAT`、`STARS_WITHOUT_ENGAGEMENT`、`FAKE_METRIC_BADGES`、`BYPASS_WARNINGS_COACHING`、`PIRACY_BAIT`、`ISSUES_DISABLED` |
 
@@ -302,7 +302,7 @@ lurecheck 没有自己的服务器，也不收集任何数据。它从你的电�
 
 GitHub 一直在清理这些仓库，所以两次用到的 200 个恶意仓库并不相同。首次评测唯一的误报是 `jellyfin-media-player`，它链接的是自己的每日构建；之后规则为此做了调整，所以严格来说只有首次评测完全没有受到调整的影响。这些数字只适用于 FakeGit 这类诱饵，不代表对所有恶意软件的效果。
 
-所有评测的汇总都在 [`eval/summary/`](eval/summary)。
+所有评测的汇总都在 [`eval/summary/`](../../eval/summary)。
 
 <details>
 <summary>自己运行评测（需要 GitHub token，大约半小时）</summary>
@@ -319,7 +319,7 @@ node dist/eval.mjs run --samples eval/samples-holdout.json
 ## 局限
 
 - lurecheck 识别的是 FakeGit 这一类诱饵。如果恶意内容在**源码**里，例如假的面试项目，需要用代码扫描器。
-- 如果在 npm 包声称的仓库里找不到能证明它的内容，就会判为 `review`。这能查出冒名的包，但仍可能误判正规包。2026 年 12 月 27 日检查了 218 个没有来源证明的真实 npm 包，有 7 个被判为 `review`，其中一部分是正规包。对 PyPI 包的检查更简单，只比对仓库的名称、README 和文件路径。上面的评测只针对仓库，不包括包。
+- 如果在 npm 包声称的仓库里找不到能证明它的内容，或者那个仓库发布时用的是另一个名字（例如是 `@x/foo` 而不是 `foo`），就会判为 `review`。这能查出冒名的包，但仍可能误判正规包。2026 年 12 月 27 日检查了 218 个没有来源证明的真实 npm 包，有 7 个被判为 `review`，其中一部分是正规包。对 PyPI 包的检查更简单，只比对仓库的名称、README 和文件路径。上面的评测只针对仓库，不包括包。
 - 规则是公开的，攻击者可以绕过其中一部分。已验证的组织、官方登记和构建来源证明要难伪造得多。
 - 如果下载链接只出现在外部网站上，没有写进 README，可能会漏掉。
 - hook 只读命令，不会执行命令。运行时才拼出来的命令，例如用 base64 解码得到的，识别不了。
@@ -336,8 +336,8 @@ npm run typecheck
 npm run build     # 打包 dist/，并复制到 plugin/dist/
 ```
 
-请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
+请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](../../AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](../../LICENSE)

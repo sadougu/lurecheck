@@ -579,6 +579,9 @@ function readmeHasScopedVariant(readmeL: string, unscoped: string): boolean {
 /** Sample apps and test code: the package names there are placeholders that nobody may have taken on npm. */
 const SAMPLE_DIRS = /(^|\/)(templates?|demos?|playgrounds?|sandbox(es)?|e2e|bench(marks?)?|__mocks__|[\w-]+-tests)\//i;
 
+const isSamplePath = (path: string) => IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path);
+const isManifestPath = (path: string) => /(^|\/)package\.json$/i.test(path);
+
 /** Most files read from the claimed repository to look for the npm package. */
 const MAX_NPM_LINK_FILES = 3;
 
@@ -589,29 +592,48 @@ function splitNpmName(name: string): { pkg: string; scope: string | null; unscop
   return { pkg, scope, unscoped: slash !== -1 ? pkg.slice(slash + 1) : pkg };
 }
 
+/** Whether the README links to the package, or to some package of the scope `@owner/`, on npm or installs it from there. */
+function readmeInstallsNpm(readme: string, wanted: string): boolean {
+  const isScope = wanted.endsWith("/");
+  const end = isScope ? "" : "(?![a-z0-9_-]|\\.(?!svg|png)[a-z0-9_-])";
+  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(wanted)}${end}`, "i");
+  // `npx @smithery/cli install @owner/x` and `npx jsr add @owner/x` name a GitHub owner and a JSR scope, so the
+  // command has to be parsed: what counts is the package that npm itself fetches.
+  return readme.split("\n").some((line) => {
+    if (!line.toLowerCase().includes(wanted)) return false;
+    if (link.test(line)) return true;
+    const command = line.replace(/^\s*[$>]\s+/, "");
+    return extractTargets(command, { skipCommon: false }).some((t) => {
+      const name = t.kind === "npm" ? t.name.toLowerCase() : "";
+      return isScope ? name.startsWith(wanted) : name === wanted;
+    });
+  });
+}
+
 /**
  * Whether the README installs or links to some package of the `@owner` scope on npm. An npm scope named like the GitHub
  * owner proves nothing by itself: scopes are first come, first served, and many owners never took theirs.
  */
 function readmeUsesOwnerScope(readme: string, owner: string): boolean {
   // In GitHub Packages the scope is the GitHub owner; the same scope on npm may be free.
-  if (/npm\.pkg\.github\.com/i.test(readme)) return false;
-  const inScope = `@${owner.toLowerCase()}/`;
-  const link = new RegExp(`(npmjs\\.com/package|img\\.shields\\.io/npm/[a-z]+)/${escapeRegExp(inScope)}`, "i");
-  // `npx @smithery/cli install @owner/x` and `npx jsr add @owner/x` name a GitHub owner and a JSR scope, so the
-  // command has to be parsed: what counts is the package that npm itself fetches.
-  return readme.split("\n").some((line) => {
-    if (!line.toLowerCase().includes(inScope)) return false;
-    if (link.test(line)) return true;
-    const command = line.replace(/^\s*[$>]\s+/, "");
-    return extractTargets(command, { skipCommon: false }).some(
-      (t) => t.kind === "npm" && t.name.toLowerCase().startsWith(inScope),
-    );
-  });
+  return !/npm\.pkg\.github\.com/i.test(readme) && readmeInstallsNpm(readme, `@${owner.toLowerCase()}/`);
 }
 
-/** Whether the README or the file paths of the claimed repository already point to the npm package. */
-function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
+/** Whether an example in the README imports the package or lists it as a dependency (`"foo": "^1.2.0"`). */
+function readmeImports(readme: string, name: string): boolean {
+  const quoted = escapeRegExp(name);
+  const example = `(\\brequire\\(\\s*|\\bfrom\\s+|\\bimport\\s+)["']${quoted}["'/]|"${quoted}"\\s*:\\s*"[\\^~]?[\\dx*]`;
+  return new RegExp(example, "i").test(readme);
+}
+
+/**
+ * What the README and the file paths of the claimed repository say about the npm package:
+ * - `named`: they point to this package.
+ * - `word`: an unscoped name `foo` is the name of the repository or of a directory, or a word in the README. That is
+ *   just as true if the repository publishes `@x/foo` and somebody else took `foo`.
+ * - `none`: they do not mention it.
+ */
+function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): "named" | "word" | "none" {
   const { pkg, scope, unscoped } = splitNpmName(npm.name);
   const owner = meta.owner.toLowerCase();
   const repoName = meta.name.toLowerCase();
@@ -637,20 +659,27 @@ function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && parts[1] === unscoped;
       return false;
     });
-  return matchesName || matchesReadme || matchesTree || (scope === owner && readmeUsesOwnerScope(readme, owner));
+  if (matchesName || matchesReadme || matchesTree) {
+    const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
+    return named ? "named" : "word";
+  }
+  return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
 }
 
 const wordsOf = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 
 /**
- * Files to read from the claimed repository when its README and paths do not mention the npm package: the root
- * package.json, then the package.json (or, for a scoped package, the README) of the directories named most like it.
- * Only the package name picks them; what the package says about itself (`repository.directory`) is not used.
+ * Files to read from the claimed repository when its README and paths do not settle whether it publishes the npm
+ * package: the root package.json, then the package.json (or, for a scoped package, the README) of the directories named
+ * most like it. If its name does occur as a word, two files are enough: the package.json of the directory with that
+ * name and the root one, or else the first two of these. Only the package name picks them; what the package says about
+ * itself (`repository.directory`) is not used.
  */
 export function npmLinkFiles(data: RepoData): string[] {
   const { npm, meta, readme, tree } = data;
   if (!npm || npm.hasProvenance || !meta || readme === undefined || !tree) return [];
-  if (readmeOrPathsNameNpm(npm, meta, readme, tree)) return [];
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  if (mention === "named") return [];
 
   const { scope, unscoped } = splitNpmName(npm.name);
   const nameWords = new Set([...wordsOf(scope ?? ""), ...wordsOf(unscoped)]);
@@ -671,7 +700,7 @@ export function npmLinkFiles(data: RepoData): string[] {
       if (isManifest) root = path;
       continue;
     }
-    if (IGNORED_TREE_DIRS.test(path) || SAMPLE_DIRS.test(path)) continue;
+    if (isSamplePath(path)) continue;
     // Some packages sit one level down: packages/react-toolbar/library/package.json.
     const score = Math.max(likeness(parts.at(-2)!), likeness(parts.at(-3) ?? "") - 1);
     if (score <= 0) continue;
@@ -679,10 +708,32 @@ export function npmLinkFiles(data: RepoData): string[] {
     if (isManifest || !byDir.has(dir)) byDir.set(dir, { path, score });
   }
   const nested = [...byDir.values()].sort((a, b) => b.score - a.score || a.path.length - b.path.length);
-  return [...(root ? [root] : []), ...nested.map((f) => f.path)].slice(0, MAX_NPM_LINK_FILES);
+  const files = [...(root ? [root] : []), ...nested.map((f) => f.path)];
+  if (mention === "none") return files.slice(0, MAX_NPM_LINK_FILES);
+  const own = files.find((path) => path.toLowerCase().split("/").at(-2) === unscoped);
+  if (!own) return files.slice(0, 2);
+  // That directory can be private while the root is what the repository publishes, as `@x/foo`.
+  return root ? [own, root] : [own];
 }
 
 const NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
+
+const NPM_NAME = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+
+/** The name under which a package.json is published to npm, in lower case, or null if it is not. */
+function publishedName(manifestText: string): string | null {
+  let manifest: { name?: unknown; private?: unknown; publishConfig?: { registry?: unknown } | null } | null;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    return null;
+  }
+  if (typeof manifest?.name !== "string") return null;
+  // A private name, or one published to another registry, is free for anyone to take on npm.
+  const registry = manifest.publishConfig?.registry;
+  if (manifest.private === true || (typeof registry === "string" && !NPM_REGISTRY.test(registry))) return null;
+  return manifest.name.toLowerCase();
+}
 
 /**
  * Whether a file of the claimed repository shows that the repository publishes this npm package: a package.json with
@@ -690,31 +741,59 @@ const NPM_REGISTRY = /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/i;
  */
 function fileVouchesForNpm(npm: NpmInfo, owner: string, file: { path: string; text: string }): boolean {
   const { pkg, scope } = splitNpmName(npm.name);
-  if (!/(^|\/)package\.json$/i.test(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
-  let manifest: { name?: unknown; private?: unknown; publishConfig?: { registry?: unknown } | null } | null;
-  try {
-    manifest = JSON.parse(file.text);
-  } catch {
-    return false;
+  if (!isManifestPath(file.path)) return scope !== null && readmeHasToken(file.text.toLowerCase(), pkg);
+  const name = publishedName(file.text);
+  return name !== null && (name === pkg || (scope === owner && name.startsWith(`@${owner}/`)));
+}
+
+/**
+ * The other name under which the claimed repository publishes its package, if that speaks against the unscoped npm
+ * package `foo`: `@x/foo`, or any name if the repository has no other package.
+ */
+function otherNameInRepo(foo: string, tree: TreeInfo, files: { path: string; text: string }[]): string | null {
+  const packages = tree.files.filter((f) => isManifestPath(f.path) && !isSamplePath(f.path));
+  const isOnlyPackage = packages.length === 1 && !tree.truncated;
+  for (const file of files) {
+    const name = isManifestPath(file.path) ? publishedName(file.text) : null;
+    // The name is shown to the user and to agents, so it has to be a valid one.
+    if (!name || !NPM_NAME.test(name)) continue;
+    if (name.endsWith(`/${foo}`) || (isOnlyPackage && packages[0]!.path === file.path)) return name;
   }
-  if (typeof manifest?.name !== "string") return false;
-  // A private name, or one published to another registry, is free for anyone to take on npm.
-  const registry = manifest.publishConfig?.registry;
-  if (manifest.private === true || (typeof registry === "string" && !NPM_REGISTRY.test(registry))) return false;
-  const name = manifest.name.toLowerCase();
-  return name === pkg || (scope === owner && name.startsWith(`@${owner}/`));
+  return null;
 }
 
 const npmRepositoryMismatch: Rule = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.hasProvenance) return null;
   if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
-  if (readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const mention = readmeOrPathsNameNpm(npm, ctx.meta, ctx.data.readme, ctx.data.tree);
+  if (mention === "named") return null;
   const owner = ctx.meta.owner.toLowerCase();
-  if ((ctx.data.npmLinkFiles ?? []).some((f) => fileVouchesForNpm(npm, owner, f))) return null;
+  const files = ctx.data.npmLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForNpm(npm, owner, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(npm.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  if (mention === "word") {
+    // Many genuine packages get no further than this, so it takes a package.json that says otherwise to warn.
+    const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
+    if (!otherName) return null;
+    const otherDisplay = sanitizeInlineText(otherName);
+    return ev(
+      "NPM_REPOSITORY_MISMATCH",
+      "signal",
+      40,
+      {
+        en: `npm package "${pkgDisplay}" has no provenance, and ${fullNameDisplay} names its package "${otherDisplay}"`,
+        zh: `npm 包 "${pkgDisplay}" 没有来源证明，而 ${fullNameDisplay} 里的包名是 "${otherDisplay}"`,
+      },
+      {
+        en: `"${pkgDisplay}" may be an older name of the same package, or somebody else may have taken the name, so that repository's reputation does not verify it. If you want the package that ${fullNameDisplay} publishes now, check "${otherDisplay}" instead.`,
+        zh: `"${pkgDisplay}" 可能是同一个包的旧名字，也可能是别人抢先占用的名字，因此该仓库的信誉无法证明此包可信。如果想要的是 ${fullNameDisplay} 现在发布的包，请改为检查 "${otherDisplay}"。`,
+      },
+      { npmPackage: npm.name, claimedRepo: ctx.meta.fullName, repositoryPackage: otherName },
+    );
+  }
   return ev(
     "NPM_REPOSITORY_MISMATCH",
     "signal",
