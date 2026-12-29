@@ -169,6 +169,21 @@ export class GitHubClient {
     return this.state.remainingBy.core ?? null;
   }
 
+  /** True once the search quota is used up. */
+  get searchRateLimited(): boolean {
+    return this.state.limited.has("search");
+  }
+
+  /** Remaining search quota, as last reported by GitHub. */
+  get searchRemaining(): number | null {
+    return this.state.remainingBy.search ?? null;
+  }
+
+  /** True when the client is configured to wait for search quota resets (batch runs). */
+  get isWaitOnSearchLimit(): boolean {
+    return this.waitOnSearchLimit;
+  }
+
   /** True once the configured GitHub token was rejected with HTTP 401. */
   get tokenInvalid(): boolean {
     return this.state.tokenInvalid;
@@ -183,6 +198,7 @@ export class GitHubClient {
   resetLimits(): void {
     this.state.limited.clear();
     delete this.state.remainingBy.core;
+    delete this.state.remainingBy.search;
   }
 
   /** When the core quota resets (ms since epoch), if known. */
