@@ -237,6 +237,57 @@ describe("cli", () => {
     expect(await main(["scan", "--unknown-flag"])).toBe(1);
     expect(await main(["check", "--scope", "user", "owner/repo"])).toBe(1);
     expect(await main(["scan", "/nonexistent/path/to/mcp.json"])).toBe(1);
+
+    expect(await main(["scan", "--lang", "zh", "/nonexistent/path/to/mcp.json"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("路径不存在或无法访问"));
+    expect(err).toHaveBeenLastCalledWith(expect.not.stringContaining("Path does not exist"));
+
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-cli-badcfg-"));
+    try {
+      const badJson = join(dir, "broken.json");
+      writeFileSync(badJson, "{ broken", "utf8");
+      expect(await main(["scan", "--lang", "zh", badJson])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("无法读取"));
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("语法错误"));
+      expect(err).toHaveBeenLastCalledWith(expect.not.stringContaining("Cannot read"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports --lang, validates flags, and localizes output in `lurecheck update-ioc`", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "lurecheck-update-ioc-zh-"));
+    const prevCacheDir = process.env.LURECHECK_CACHE_DIR;
+    process.env.LURECHECK_CACHE_DIR = cacheDir;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await main(["update-ioc", "--help", "--lang", "en"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc [--lang en|zh]"));
+
+      expect(await main(["update-ioc", "--help", "--lang", "zh"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc [--lang en|zh]"));
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+
+      expect(await main(["update-ioc", "--lang", "fr"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining('unsupported language "fr"'));
+
+      expect(await main(["update-ioc", "--lang", "zh", "--bogus"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("未知选项"));
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--bogus"));
+
+      expect(await main(["update-ioc", "--json"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--json"));
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
+      const code = await main(["update-ioc", "--lang", "zh"]);
+      expect(code).toBe(1);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("IOC 条目：0 条（来源：无）"));
+    } finally {
+      if (prevCacheDir === undefined) delete process.env.LURECHECK_CACHE_DIR;
+      else process.env.LURECHECK_CACHE_DIR = prevCacheDir;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it("exits non-zero on `lurecheck update-ioc` when upstream refresh fails", async () => {

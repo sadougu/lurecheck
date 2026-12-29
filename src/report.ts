@@ -1,4 +1,10 @@
-import { formatCollectorName, localizeCheckError, parseLang } from "./i18n.js";
+import {
+  formatCollectorName,
+  formatScanScope,
+  localizeCheckError,
+  localizeUnreadableError,
+  parseLang,
+} from "./i18n.js";
 import { deriveScoreBreakdown } from "./score.js";
 import type {
   CheckResult,
@@ -335,16 +341,17 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const paint = painter(color);
   const lines: string[] = [];
 
-  const scopeText = report.scope === "explicit" ? (lang === "zh" ? "指定路径" : "explicit paths") : report.scope;
+  const scopeText = formatScanScope(report.scope, lang);
   lines.push(`${paint("bold", "lurecheck scan")} · ${scopeText}`);
 
   for (const u of report.unreadable) {
+    const errText = sanitizeInlineText(localizeUnreadableError(u, lang), 300);
     lines.push(
       paint(
         "yellow",
         lang === "zh"
-          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${u.error}）`
-          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${u.error})`,
+          ? `无法读取，其中内容未检查：${sanitizeInlineText(u.source, Infinity)} [${u.agent}]（${errText}）`
+          : `Could not read, nothing in it was checked: ${sanitizeInlineText(u.source, Infinity)} [${u.agent}] (${errText})`,
       ),
     );
   }
@@ -363,7 +370,7 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
   const s = report.summary;
   const summaryLine =
     lang === "zh"
-      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 个本地项`
+      ? `发现 ${s.sources} 个配置/技能源 · 检查 ${s.targets} 个目标（去重后 ${s.uniqueTargets} 个）· 跳过 ${s.skipped} 项`
       : `Scanned ${s.sources} source(s) · ${s.targets} target(s) (${s.uniqueTargets} unique) · ${s.skipped} skipped`;
   lines.push(paint("dim", summaryLine));
 
@@ -373,8 +380,8 @@ export function formatScanReport(report: ScanReport, lang: Lang, color = false):
       paint(
         "dim",
         lang === "zh"
-          ? "已扫描的配置文件中未发现可检查的 GitHub 仓库或 npm 包。"
-          : "No GitHub repositories or npm packages were found in the scanned configs.",
+          ? "已扫描的配置文件或技能目录中未发现可检查的 GitHub 仓库、npm 包或 PyPI 包。"
+          : "No checkable GitHub repositories, npm packages, or PyPI packages were found in the scanned configs or skill directories.",
       ),
     );
     return lines.join("\n");

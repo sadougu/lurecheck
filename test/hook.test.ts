@@ -1607,6 +1607,16 @@ describe("runHook CLI and Cursor fail-open contract", () => {
     expect(await runHook(["--agent", "claude"])).toBe(0);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
+
+    // Localized Chinese error on non-object JSON stdin while remaining fail-open
+    stdout = "";
+    stderr = "";
+    process.env.LURECHECK_LANG = "zh";
+    mockStdin("[]");
+    expect(await runHook(["--agent", "claude"])).toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("lurecheck hook: 标准输入应为 JSON 对象");
+    expect(stderr).not.toContain("expected a JSON object on stdin");
   });
 
   it("prints usage and exits 0 for --help and -h", async () => {

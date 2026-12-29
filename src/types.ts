@@ -165,6 +165,8 @@ export interface UnreadableSource {
   source: string;
   agent: string;
   error: string;
+  /** Localized error message corresponding to `error`, when available. */
+  errorLocalized?: Localized;
 }
 
 export interface ScanSourceReport {

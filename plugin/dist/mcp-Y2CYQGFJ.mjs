@@ -2,13 +2,13 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-47SHTHWF.mjs";
+} from "./chunk-ZT2JBZ4Y.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-PDDNSSPH.mjs";
+} from "./chunk-PMBWPDXG.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -18,9 +18,10 @@ import {
   checkerOptionsFromEnv,
   extractTargetsDetailed,
   localizeCheckError,
+  localizeUnreadableError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-2ZNDE3TD.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36839,7 +36840,11 @@ function serializeScanReport(report, lang) {
       ...serializeResult(entry.result, lang)
     })),
     skipped: report.skipped.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
-    unreadable: report.unreadable.map((entry) => ({ ...entry, source: sanitizeInlineText(entry.source, 1e3) })),
+    unreadable: report.unreadable.map((entry) => ({
+      source: sanitizeInlineText(entry.source, 1e3),
+      agent: entry.agent,
+      error: sanitizeInlineText(localizeUnreadableError(entry, lang), 300)
+    })),
     truncated: report.truncated,
     uncheckedTargets: report.uncheckedTargets.map((t) => sanitizeInlineText(t))
   };
@@ -36996,7 +37001,10 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
         };
       } catch (err) {
         if (err instanceof ScanPathError)
-          return { isError: true, content: [{ type: "text", text: sanitizeInlineText(err.message, 1e3) }] };
+          return {
+            isError: true,
+            content: [{ type: "text", text: sanitizeInlineText(err.localized[activeLang], 1e3) }]
+          };
         throw err;
       }
     }

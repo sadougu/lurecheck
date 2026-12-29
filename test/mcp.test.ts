@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
 import { compareCandidates, createServer, serializeResult } from "../src/mcp.js";
@@ -1331,6 +1331,62 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
         expect(sc.summary.uncheckedTargets).toBe(1);
         expect(sc.truncated).toBe(true);
         expect(sc.uncheckedTargets).toEqual(["acme/repo11"]);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("localizes ScanPathError and unreadable config errors in scan_local_config when lang is zh", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lurecheck-mcp-scan-zh-"));
+    try {
+      const brokenPath = join(dir, ".mcp.json");
+      writeFileSync(brokenPath, '{\n  "mcpServers": [\n', "utf8");
+
+      await withClient(async (client) => {
+        // Explicit missing path returns localized Chinese ScanPathError
+        const missingRes = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [join(dir, "missing.json")], lang: "zh" },
+        });
+        expect(missingRes.isError).toBe(true);
+        const missingContent = missingRes.content as Array<{ type: string; text: string }>;
+        expect(missingContent[0]?.text).toContain("路径不存在或无法访问");
+        expect(missingContent[0]?.text).not.toContain("Path does not exist");
+
+        // Explicit malformed file returns localized Chinese ScanPathError with syntax error
+        const brokenExplicit = await client.callTool({
+          name: "scan_local_config",
+          arguments: { paths: [brokenPath], lang: "zh" },
+        });
+        expect(brokenExplicit.isError).toBe(true);
+        const brokenContent = brokenExplicit.content as Array<{ type: string; text: string }>;
+        expect(brokenContent[0]?.text).toContain("无法读取");
+        expect(brokenContent[0]?.text).toContain("语法错误");
+        expect(brokenContent[0]?.text).not.toContain("Cannot read");
+
+        // Auto-discovered unreadable config localizes both text output and structuredContent.unreadable[0].error
+        const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(dir);
+        try {
+          const autoRes = await client.callTool({
+            name: "scan_local_config",
+            arguments: { scope: "project", lang: "zh" },
+          });
+          expect(autoRes.isError).toBeFalsy();
+          const autoContent = autoRes.content as Array<{ type: string; text: string }>;
+          expect(autoContent[0]?.text).toContain("lurecheck scan · 项目级");
+          expect(autoContent[0]?.text).toContain("语法错误");
+          expect(autoContent[0]?.text).not.toContain("syntax error");
+
+          const sc = autoRes.structuredContent as {
+            unreadable: Array<{ source: string; agent: string; error: string }>;
+          };
+          expect(sc.unreadable).toHaveLength(1);
+          expect(sc.unreadable[0]?.error).toContain("语法错误");
+          expect(sc.unreadable[0]?.error).not.toContain("syntax error");
+        } finally {
+          cwdSpy.mockRestore();
+        }
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -477,11 +477,19 @@ MY_SECRET = "${secrets[2]}"
     expect(report.summary.targets).toBe(0);
     expect(report.summary.worstVerdict).toBeNull();
     expect(report.unreadable).toEqual([
-      { source: join(badAutoDir, ".mcp.json"), agent: "Claude Code", error: "syntax error at line 1" },
+      {
+        source: join(badAutoDir, ".mcp.json"),
+        agent: "Claude Code",
+        error: "syntax error at line 1",
+        errorLocalized: { en: "syntax error at line 1", zh: "第 1 行语法错误" },
+      },
     ]);
     expect(report.summary.unreadable).toBe(1);
     expect(formatScanReport(report, "en", false)).toContain("nothing in it was checked");
-    expect(formatScanReport(report, "zh", false)).toContain("其中内容未检查");
+    const zhUnreadable = formatScanReport(report, "zh", false);
+    expect(zhUnreadable).toContain("其中内容未检查");
+    expect(zhUnreadable).toContain("第 1 行语法错误");
+    expect(zhUnreadable).not.toContain("syntax error");
   });
 
   it("does not quote a file it cannot parse", async () => {

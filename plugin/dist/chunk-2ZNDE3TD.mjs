@@ -688,6 +688,63 @@ function localizedNpmWithoutRepo(opts) {
 function localizeCheckError(r, lang) {
   return r.errorLocalized?.[lang] ?? r.error;
 }
+var SCAN_SCOPE_LABELS = {
+  all: { en: "all", zh: "\u5168\u90E8" },
+  user: { en: "user", zh: "\u7528\u6237\u7EA7" },
+  project: { en: "project", zh: "\u9879\u76EE\u7EA7" },
+  explicit: { en: "explicit paths", zh: "\u6307\u5B9A\u8DEF\u5F84" }
+};
+function formatScanScope(scope, lang) {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+function localizedConfigSyntaxError(line) {
+  return line === null ? { en: "syntax error", zh: "\u8BED\u6CD5\u9519\u8BEF" } : { en: `syntax error at line ${line}`, zh: `\u7B2C ${line} \u884C\u8BED\u6CD5\u9519\u8BEF` };
+}
+function localizedScanPathNotFound(rawPath) {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `\u8DEF\u5F84\u4E0D\u5B58\u5728\u6216\u65E0\u6CD5\u8BBF\u95EE\uFF1A${rawPath}`
+  };
+}
+function localizedScanUnsupportedPathType(rawPath) {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `\u4E0D\u652F\u6301\u7684\u8DEF\u5F84\u7C7B\u578B\uFF08\u65E2\u4E0D\u662F\u6587\u4EF6\u4E5F\u4E0D\u662F\u76EE\u5F55\uFF09\uFF1A${rawPath}`
+  };
+}
+function localizedConfigTopLevelObjectError() {
+  return {
+    en: "expected an object at the top level",
+    zh: "\u914D\u7F6E\u6587\u4EF6\u9876\u5C42\u5E94\u4E3A\u5BF9\u8C61"
+  };
+}
+function localizedUnexpectedContentError() {
+  return {
+    en: "unexpected content",
+    zh: "\u5185\u5BB9\u683C\u5F0F\u5F02\u5E38"
+  };
+}
+function localizedScanCannotRead(path, reason) {
+  return {
+    en: `Cannot read ${path}: ${reason.en}`,
+    zh: `\u65E0\u6CD5\u8BFB\u53D6 ${path}\uFF1A${reason.zh}`
+  };
+}
+function localizeUnreadableError(u, lang) {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+function formatUpdateIocSummary(size, loaded, stale, lang) {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources2 = [...loaded, ...stale.map((id) => `${id}\uFF08\u5DF2\u8FC7\u671F\uFF09`)];
+    return `IOC \u6761\u76EE\uFF1A${count} \u6761\uFF08\u6765\u6E90\uFF1A${sources2.join("\u3001") || "\u65E0"}\uFF09`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+function hookExpectedJsonObjectError(lang) {
+  return lang === "zh" ? "\u6807\u51C6\u8F93\u5165\u5E94\u4E3A JSON \u5BF9\u8C61" : "expected a JSON object on stdin";
+}
 function cliHelpText(version, lang) {
   if (lang === "zh") {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
@@ -701,7 +758,7 @@ function cliHelpText(version, lang) {
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
-  lurecheck update-ioc                  \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
+  lurecheck update-ioc [--lang en|zh]   \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
 
 \u9000\u51FA\u7801\uFF1A0 \u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7 \xB7 1 \u51FA\u9519/\u672A\u627E\u5230 \xB7 2 \u9700\u8981\u6838\u5B9E \xB7 3 \u9AD8\u98CE\u9669 \xB7 4 \u6570\u636E\u4E0D\u5168
 GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`gh auth login\`\uFF08\u6BCF\u5C0F\u65F6 60 \u2192 5,000 \u6B21\u8BF7\u6C42\uFF09\u3002`;
@@ -717,7 +774,7 @@ Usage
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
@@ -4633,6 +4690,16 @@ export {
   parseLang,
   formatCollectorName,
   localizeCheckError,
+  formatScanScope,
+  localizedConfigSyntaxError,
+  localizedScanPathNotFound,
+  localizedScanUnsupportedPathType,
+  localizedConfigTopLevelObjectError,
+  localizedUnexpectedContentError,
+  localizedScanCannotRead,
+  localizeUnreadableError,
+  formatUpdateIocSummary,
+  hookExpectedJsonObjectError,
   cliHelpText,
   hookHelpText,
   cliInvalidAgentError,

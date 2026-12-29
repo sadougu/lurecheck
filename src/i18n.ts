@@ -1,4 +1,4 @@
-import type { CheckResult, FailureReason, Lang, Localized } from "./types.js";
+import type { CheckResult, FailureReason, Lang, Localized, ScanScope, UnreadableSource } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
 export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
@@ -172,6 +172,78 @@ export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalize
   return r.errorLocalized?.[lang] ?? r.error;
 }
 
+// ---- Local scan & config localized labels / errors ------------------------
+
+export const SCAN_SCOPE_LABELS: Record<ScanScope | "explicit", Localized> = {
+  all: { en: "all", zh: "全部" },
+  user: { en: "user", zh: "用户级" },
+  project: { en: "project", zh: "项目级" },
+  explicit: { en: "explicit paths", zh: "指定路径" },
+};
+
+export function formatScanScope(scope: ScanScope | "explicit", lang: Lang): string {
+  return SCAN_SCOPE_LABELS[scope][lang];
+}
+
+export function localizedConfigSyntaxError(line: number | null): Localized {
+  return line === null
+    ? { en: "syntax error", zh: "语法错误" }
+    : { en: `syntax error at line ${line}`, zh: `第 ${line} 行语法错误` };
+}
+
+export function localizedScanPathNotFound(rawPath: string): Localized {
+  return {
+    en: `Path does not exist or cannot be accessed: ${rawPath}`,
+    zh: `路径不存在或无法访问：${rawPath}`,
+  };
+}
+
+export function localizedScanUnsupportedPathType(rawPath: string): Localized {
+  return {
+    en: `Unsupported path type (not a file or directory): ${rawPath}`,
+    zh: `不支持的路径类型（既不是文件也不是目录）：${rawPath}`,
+  };
+}
+
+export function localizedConfigTopLevelObjectError(): Localized {
+  return {
+    en: "expected an object at the top level",
+    zh: "配置文件顶层应为对象",
+  };
+}
+
+export function localizedUnexpectedContentError(): Localized {
+  return {
+    en: "unexpected content",
+    zh: "内容格式异常",
+  };
+}
+
+export function localizedScanCannotRead(path: string, reason: Localized): Localized {
+  return {
+    en: `Cannot read ${path}: ${reason.en}`,
+    zh: `无法读取 ${path}：${reason.zh}`,
+  };
+}
+
+export function localizeUnreadableError(u: Pick<UnreadableSource, "error" | "errorLocalized">, lang: Lang): string {
+  return u.errorLocalized?.[lang] ?? u.error;
+}
+
+export function formatUpdateIocSummary(size: number, loaded: string[], stale: string[], lang: Lang): string {
+  const count = size.toLocaleString("en");
+  if (lang === "zh") {
+    const sources = [...loaded, ...stale.map((id) => `${id}（已过期）`)];
+    return `IOC 条目：${count} 条（来源：${sources.join("、") || "无"}）`;
+  }
+  const sources = [...loaded, ...stale.map((id) => `${id} (stale)`)];
+  return `IOC entries: ${count} from ${sources.join(", ") || "none"}`;
+}
+
+export function hookExpectedJsonObjectError(lang: Lang): string {
+  return lang === "zh" ? "标准输入应为 JSON 对象" : "expected a JSON object on stdin";
+}
+
 // ---- CLI help & usage errors ----------------------------------------------
 
 export function cliHelpText(version: string, lang: Lang): string {
@@ -187,7 +259,7 @@ export function cliHelpText(version: string, lang: Lang): string {
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
-  lurecheck update-ioc                  刷新公开的已知恶意仓库列表
+  lurecheck update-ioc [--lang en|zh]   刷新公开的已知恶意仓库列表
 
 退出码：0 未发现诱饵信号 · 1 出错/未找到 · 2 需要核实 · 3 高风险 · 4 数据不全
 GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每小时 60 → 5,000 次请求）。`;
@@ -203,7 +275,7 @@ Usage
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
-  lurecheck update-ioc                  refresh the public malicious-repo lists
+  lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;

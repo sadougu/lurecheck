@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult, oneLineReason, verdictLabel } from "../src/report.js";
-import type { CheckResult, FailureReason } from "../src/types.js";
+import { formatUpdateIocSummary } from "../src/i18n.js";
+import { formatResult, formatScanReport, oneLineReason, verdictLabel } from "../src/report.js";
+import type { CheckResult, FailureReason, ScanReport } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
   const httpDir = join(cacheDir, "http");
@@ -1026,5 +1027,157 @@ describe("score breakdown and localized presentation layer", () => {
     expect(missing.error).toContain("provenance: no");
     expect(formatResult(missing, "en")).toContain("missing repository metadata");
     expect(formatResult(missing, "zh")).toContain("缺少仓库元数据");
+  });
+
+  it("localizes scan scopes, neutral skip summaries, empty-targets copy, and unreadable warnings in formatScanReport", () => {
+    const baseScan = (overrides: Partial<ScanReport> = {}): ScanReport => ({
+      scope: "all",
+      scannedAt: "2026-12-25T20:00:00.000Z",
+      summary: {
+        sources: 1,
+        unreadable: 0,
+        entries: 0,
+        targets: 0,
+        uniqueTargets: 0,
+        skipped: 0,
+        truncated: false,
+        uncheckedTargets: 0,
+        verdicts: {},
+        worstVerdict: null,
+      },
+      sources: [{ path: "/tmp/.mcp.json", agent: "Claude Code", kind: "mcp-config", entries: [], skipped: [] }],
+      results: [],
+      skipped: [],
+      unreadable: [],
+      truncated: false,
+      uncheckedTargets: [],
+      ...overrides,
+    });
+
+    // Scope labels in en and zh
+    const scopeCases: Array<[ScanReport["scope"], string, string]> = [
+      ["all", "all", "全部"],
+      ["user", "user", "用户级"],
+      ["project", "project", "项目级"],
+      ["explicit", "explicit paths", "指定路径"],
+    ];
+    for (const [scope, enLabel, zhLabel] of scopeCases) {
+      const enOut = formatScanReport(baseScan({ scope }), "en");
+      const zhOut = formatScanReport(baseScan({ scope }), "zh");
+      expect(enOut.split("\n")[0]).toBe(`lurecheck scan · ${enLabel}`);
+      expect(zhOut.split("\n")[0]).toBe(`lurecheck scan · ${zhLabel}`);
+    }
+
+    // Empty-targets copy mentions GitHub repositories, npm packages, PyPI packages, and skill directories
+    const emptyEn = formatScanReport(baseScan(), "en");
+    expect(emptyEn).toContain("GitHub repositories");
+    expect(emptyEn).toContain("npm packages");
+    expect(emptyEn).toContain("PyPI packages");
+    expect(emptyEn).toContain("skill directories");
+
+    const emptyZh = formatScanReport(baseScan(), "zh");
+    expect(emptyZh).toContain("GitHub 仓库");
+    expect(emptyZh).toContain("npm 包");
+    expect(emptyZh).toContain("PyPI 包");
+    expect(emptyZh).toContain("技能目录");
+
+    // Skipped container images and remote URLs are not mislabeled as 本地项 in Chinese
+    const skippedReport = baseScan({
+      summary: {
+        sources: 1,
+        unreadable: 0,
+        entries: 2,
+        targets: 0,
+        uniqueTargets: 0,
+        skipped: 2,
+        truncated: false,
+        uncheckedTargets: 0,
+        verdicts: {},
+        worstVerdict: null,
+      },
+      sources: [
+        {
+          path: "/tmp/.mcp.json",
+          agent: "Claude Code",
+          kind: "mcp-config",
+          entries: [],
+          skipped: [
+            {
+              source: "/tmp/.mcp.json",
+              agent: "Claude Code",
+              kind: "mcp-server",
+              name: "dockerSrv",
+              reason: "unsupported-source",
+            },
+            {
+              source: "/tmp/.mcp.json",
+              agent: "Claude Code",
+              kind: "mcp-server",
+              name: "remoteSrv",
+              reason: "non-github-url",
+            },
+          ],
+        },
+      ],
+      skipped: [
+        {
+          source: "/tmp/.mcp.json",
+          agent: "Claude Code",
+          kind: "mcp-server",
+          name: "dockerSrv",
+          reason: "unsupported-source",
+        },
+        {
+          source: "/tmp/.mcp.json",
+          agent: "Claude Code",
+          kind: "mcp-server",
+          name: "remoteSrv",
+          reason: "non-github-url",
+        },
+      ],
+    });
+    const skippedZh = formatScanReport(skippedReport, "zh");
+    expect(skippedZh).toContain("跳过 2 项");
+    expect(skippedZh).not.toContain("本地项");
+
+    // Unreadable warning selects localized error text in zh and English in en
+    const unreadableReport = baseScan({
+      sources: [],
+      summary: {
+        sources: 0,
+        unreadable: 1,
+        entries: 0,
+        targets: 0,
+        uniqueTargets: 0,
+        skipped: 0,
+        truncated: false,
+        uncheckedTargets: 0,
+        verdicts: {},
+        worstVerdict: null,
+      },
+      unreadable: [
+        {
+          source: "/tmp/broken.json",
+          agent: "Claude Code",
+          error: "syntax error at line 3",
+          errorLocalized: { en: "syntax error at line 3", zh: "第 3 行语法错误" },
+        },
+      ],
+    });
+    const unreadableEn = formatScanReport(unreadableReport, "en");
+    expect(unreadableEn).toContain("syntax error at line 3");
+    const unreadableZh = formatScanReport(unreadableReport, "zh");
+    expect(unreadableZh).toContain("第 3 行语法错误");
+    expect(unreadableZh).not.toContain("syntax error");
+
+    // update-ioc summary formatting in en and zh (loaded, stale, and empty)
+    expect(formatUpdateIocSummary(1200, ["island"], ["community"], "en")).toBe(
+      "IOC entries: 1,200 from island, community (stale)",
+    );
+    expect(formatUpdateIocSummary(1200, ["island"], ["community"], "zh")).toBe(
+      "IOC 条目：1,200 条（来源：island、community（已过期））",
+    );
+    expect(formatUpdateIocSummary(0, [], [], "en")).toBe("IOC entries: 0 from none");
+    expect(formatUpdateIocSummary(0, [], [], "zh")).toBe("IOC 条目：0 条（来源：无）");
   });
 });
