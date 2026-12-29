@@ -14,7 +14,17 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
-import type { Evidence, Localized, NpmInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
+import type {
+  Evidence,
+  Localized,
+  NpmInfo,
+  PypiInfo,
+  ReleaseInfo,
+  RepoData,
+  RepoMeta,
+  RepoRef,
+  TreeInfo,
+} from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export interface RuleContext {
@@ -71,21 +81,92 @@ function hasManifest(ctx: RuleContext): boolean {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
 
+const CHECKSUM_OR_SIG_ASSET =
+  /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i;
+
+function isBotUploader(uploader: string | null): boolean {
+  return uploader !== null && /\[bot\]$/.test(uploader);
+}
+
+/**
+ * True when a single non-draft release has non-empty assets, all uploaded by a `[bot]` account,
+ * including both a checksum/signature asset and at least one non-checksum payload asset.
+ */
+function isCiBuiltRelease(rel: ReleaseInfo): boolean {
+  if (rel.draft || rel.assets.length === 0) return false;
+  let hasChecksum = false;
+  let hasPayload = false;
+  for (const a of rel.assets) {
+    if (!isBotUploader(a.uploader)) return false;
+    if (CHECKSUM_OR_SIG_ASSET.test(a.name)) hasChecksum = true;
+    else hasPayload = true;
+  }
+  return hasChecksum && hasPayload;
+}
+
 function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
   if (ctx._ciBuiltReleases === undefined) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
   return ctx._ciBuiltReleases;
 }
 
 function computeCiBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
-  const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
-  const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some((a) =>
-    /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
-      a.name,
-    ),
+  const published = (ctx.data.releases ?? []).filter((r) => !r.draft && r.assets.length > 0);
+  if (published.length === 0) return { ci: false, checksums: false };
+  const ci = published.every(
+    (r) =>
+      r.assets.every((a) => isBotUploader(a.uploader)) && r.assets.some((a) => !CHECKSUM_OR_SIG_ASSET.test(a.name)),
   );
+  const checksums = ci && published.every((r) => isCiBuiltRelease(r));
   return { ci, checksums };
+}
+
+/**
+ * Verifies that a `repo-release` link targets a specific release asset on GitHub whose release
+ * passes `isCiBuiltRelease` and contains a bot-uploaded asset matching the linked filename.
+ * `/archive/` and `codeload.github.com` URLs serve git tree snapshots and are never exempted here.
+ */
+function isVerifiedCiReleaseLink(ctx: RuleContext, link: ReadmeLink): boolean {
+  if (link.location !== "repo-release") return false;
+  let u: URL;
+  try {
+    u = new URL(link.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+
+  const segments = u.pathname.split("/");
+  if (segments.length < 7 || segments[3]?.toLowerCase() !== "releases") return false;
+
+  const fourth = segments[4]?.toLowerCase();
+  let rel: ReleaseInfo | undefined;
+  let assetName: string;
+
+  try {
+    if (fourth === "download") {
+      const rawTagParts = segments.slice(5, -1);
+      const rawAsset = segments[segments.length - 1] ?? "";
+      if (rawTagParts.length === 0 || !rawAsset) return false;
+      const tag = rawTagParts.map((part) => decodeURIComponent(part)).join("/");
+      assetName = decodeURIComponent(rawAsset);
+      if (!tag || !assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && r.tagName === tag);
+    } else if (fourth === "latest" && segments[5]?.toLowerCase() === "download" && segments.length === 7) {
+      const rawAsset = segments[6] ?? "";
+      if (!rawAsset) return false;
+      assetName = decodeURIComponent(rawAsset);
+      if (!assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && !r.prerelease);
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  if (!rel || !isCiBuiltRelease(rel)) return false;
+  return rel.assets.some((a) => a.name === assetName && isBotUploader(a.uploader));
 }
 
 /** Owner commits made after the copied history, or simply the owner's commits. */
@@ -156,12 +237,11 @@ function cachedRunAnywayHits(ctx: RuleContext): string[] {
  */
 function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
   if (ctx._suspiciousArchiveLinks !== undefined) return ctx._suspiciousArchiveLinks;
-  const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
-    if (l.location === "repo-release" && ci && checksums) return false;
+    if (l.location === "repo-release" && isVerifiedCiReleaseLink(ctx, l)) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
     if (
       l.location === "other-github" &&
@@ -811,18 +891,20 @@ const npmRepositoryMismatch: Rule = (ctx) => {
 };
 
 const PYPI_PROJECT_FILES = new Set(["pyproject.toml", "setup.py", "setup.cfg"]);
+const MAX_PYPI_LINK_FILES = 3;
+const PYPI_MANIFEST_PRIORITY: Record<string, number> = {
+  "pyproject.toml": 0,
+  "setup.cfg": 1,
+  "setup.py": 2,
+};
 
-const pypiRepositoryMismatch: Rule = (ctx) => {
-  const pypi = ctx.data.pypi;
-  if (!pypi) return null;
-  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
-
+function readmeOrPathsNamePypi(pypi: PypiInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
-  const repoNorm = normalizePypiName(ctx.meta.name);
-  const ownerNorm = normalizePypiName(ctx.meta.owner);
-  const readmeL = ctx.data.readme.toLowerCase();
+  const repoNorm = normalizePypiName(meta.name);
+  const ownerNorm = normalizePypiName(meta.owner);
+  const readmeL = readme.toLowerCase();
 
   // The claimed name counts too: GitHub redirects it here only if this repository used to have it (dbt-core, now dbt).
   const matchesName = repoNorm === pkgNorm || normalizePypiName(pypi.repository?.repo ?? "") === pkgNorm;
@@ -837,16 +919,237 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
     !GENERIC_TREE_NAMES.has(pkgUnder) &&
-    ctx.data.tree.files.some((f) => {
+    tree.files.some((f) => {
       const parts = f.path.toLowerCase().split("/");
       const file = parts[parts.length - 1] ?? "";
-      if (PYPI_PROJECT_FILES.has(file)) return parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      if (PYPI_PROJECT_FILES.has(file)) {
+        return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
+      }
       if (file !== "__init__.py") return false;
       if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
       return false;
     });
-  if (matchesName || matchesReadme || matchesTree) return null;
+  return matchesName || matchesReadme || matchesTree;
+}
+
+/**
+ * Python manifest files to read from the claimed repository when its README, repo name, and paths do not already
+ * mention the PyPI package: the root manifest first, then manifests in the highest-likeness non-sample directories,
+ * then any secondary root manifests, capped at `MAX_PYPI_LINK_FILES`.
+ */
+export function pypiLinkFiles(data: RepoData): string[] {
+  const { pypi, meta, readme, tree } = data;
+  if (!pypi || !meta || readme === undefined || !tree) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+
+  const pkgNorm = normalizePypiName(pypi.name);
+  const nameWords = new Set(wordsOf(pkgNorm));
+  const lastWord = wordsOf(pkgNorm).at(-1);
+  const likeness = (dir: string) => {
+    const words = new Set(wordsOf(dir));
+    const shared = [...words].filter((w) => nameWords.has(w)).length;
+    return 2 * shared + (lastWord !== undefined && words.has(lastWord) ? 1 : 0);
+  };
+
+  const rootFiles: { path: string; priority: number }[] = [];
+  const byDir = new Map<string, { path: string; score: number; priority: number }>();
+  for (const { path } of tree.files) {
+    const parts = path.split("/");
+    const file = parts.at(-1)!.toLowerCase();
+    const priority = PYPI_MANIFEST_PRIORITY[file];
+    if (priority === undefined) continue;
+    if (parts.length === 1) {
+      rootFiles.push({ path, priority });
+      continue;
+    }
+    if (isSamplePath(path)) continue;
+    const score = Math.max(likeness(parts.at(-2)!), likeness(parts.at(-3) ?? "") - 1);
+    if (score <= 0) continue;
+    const dir = parts.slice(0, -1).join("/");
+    const existing = byDir.get(dir);
+    if (!existing || priority < existing.priority) {
+      byDir.set(dir, { path, score, priority });
+    }
+  }
+
+  rootFiles.sort((a, b) => a.priority - b.priority);
+  const [primaryRoot, ...extraRoots] = rootFiles.map((f) => f.path);
+  const nested = [...byDir.values()].sort(
+    (a, b) => b.score - a.score || a.priority - b.priority || a.path.length - b.path.length,
+  );
+  const files = [...(primaryRoot ? [primaryRoot] : []), ...nested.map((f) => f.path), ...extraRoots];
+  return files.slice(0, MAX_PYPI_LINK_FILES);
+}
+
+/*
+ * The files below come from the repository being checked, and one slow regex blocks the event loop, so the hook's own
+ * timeout cannot fire. Keep every pattern linear: no two unbounded repeats that can match the same characters.
+ */
+const MAX_SETUP_CALLS = 20;
+const PYPROJECT_NAME_SECTIONS = new Set(["project", "tool.poetry", "tool.flit.metadata"]);
+
+function parsePyprojectNames(text: string): string[] {
+  const names: string[] = [];
+  let section = "";
+  let inMultilineString: string | null = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (inMultilineString) {
+      if (line.includes(inMultilineString)) inMultilineString = null;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const triple = line.match(/("""|''')/);
+    if (triple?.[1]) {
+      const delim = triple[1];
+      const first = line.indexOf(delim);
+      const second = line.indexOf(delim, first + 3);
+      if (second === -1) inMultilineString = delim;
+      continue;
+    }
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      // Anything else after the bracket is an element of a multi-line array, not a header.
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
+      // Array-of-tables (`[[project.authors]]`) is never a package metadata section.
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
+      continue;
+    }
+    if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
+    const keyPattern = section === "tool.flit.metadata" ? /^(?:dist-name|module)\s*=\s*(.+)$/ : /^name\s*=\s*(.+)$/;
+    const kv = line.match(keyPattern);
+    if (!kv?.[1]) continue;
+    const val = kv[1].match(/^"([^"\\]+)"(?:\s*#.*)?$/)?.[1] ?? kv[1].match(/^'([^']+)'(?:\s*#.*)?$/)?.[1];
+    if (val) names.push(val.trim());
+  }
+  return names;
+}
+
+function parseSetupCfgNames(text: string): string[] {
+  const names: string[] = [];
+  let inMetadata = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    // Indented lines are continuation values of a previous key, not new keys.
+    if (/^\s/.test(rawLine)) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = line.match(/^\[([^\]]+)\](?:\s*[#;].*)?$/);
+    if (header?.[1]) {
+      inMetadata = header[1].trim().toLowerCase() === "metadata";
+      continue;
+    }
+    if (!inMetadata) continue;
+    const kv = line.match(/^name\s*[:=]\s*(.+)$/);
+    if (!kv?.[1]) continue;
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
+    const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
+    if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
+      names.push(unquoted);
+    }
+  }
+  return names;
+}
+
+function extractSetupCallTopLevel(text: string, openParenIdx: number): string {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  let out = "";
+  while (i < text.length && depth > 0) {
+    const ch = text[i]!;
+    if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = text.slice(i, i + 3) === ch.repeat(3);
+      const quoteLen = triple ? 3 : 1;
+      const start = i;
+      i += quoteLen;
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (triple ? text.slice(i, i + 3) === ch.repeat(3) : text[i] === ch) {
+          i += quoteLen;
+          break;
+        }
+        i++;
+      }
+      if (depth === 1) out += text.slice(start, i);
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 1) out += " ";
+      i++;
+      continue;
+    }
+    if (depth === 1) out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseSetupPyNames(text: string): string[] {
+  const names: string[] = [];
+  const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
+  for (const match of text.matchAll(callRe)) {
+    // Every call left open is read to the end of the file. Real files have one or two.
+    if (++calls > MAX_SETUP_CALLS) break;
+    const idx = match.index ?? 0;
+    const lineStart = text.lastIndexOf("\n", idx) + 1;
+    if (text.slice(lineStart, idx).includes("#")) continue;
+    const openParenIdx = idx + match[0].length - 1;
+    const topLevel = extractSetupCallTopLevel(text, openParenIdx);
+    const nameMatch = topLevel.match(
+      /(?:^|[,;\s])name\s*=\s*(?:"([^"\\]+)"|'([^'\\]+)'|([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:,|$)))/,
+    );
+    if (!nameMatch) continue;
+    const literal = nameMatch[1] ?? nameMatch[2];
+    if (literal) {
+      names.push(literal.trim());
+      continue;
+    }
+    const ident = nameMatch[3];
+    if (ident) {
+      const assignRe = new RegExp(`^${escapeRegExp(ident)}\\s*=\\s*(?:"([^"\\\\]+)"|'([^'\\\\]+)')`, "m");
+      const assigned = text.match(assignRe);
+      const val = assigned?.[1] ?? assigned?.[2];
+      if (val) names.push(val.trim());
+    }
+  }
+  return names;
+}
+
+/** Whether a Python manifest file from the claimed repository declares this PyPI package name. */
+export function fileVouchesForPypi(pypi: PypiInfo, file: { path: string; text: string }): boolean {
+  const pkgNorm = normalizePypiName(pypi.name);
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  let declared: string[];
+  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
+  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
+  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
+  else return false;
+  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+}
+
+const pypiRepositoryMismatch: Rule = (ctx) => {
+  const pypi = ctx.data.pypi;
+  if (!pypi) return null;
+  if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
+
+  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const files = ctx.data.pypiLinkFiles ?? [];
+  if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);

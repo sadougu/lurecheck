@@ -2,10 +2,11 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-YKD2GKSN.mjs";
+} from "./chunk-K72A2N3W.mjs";
 import {
   Checker,
   EXIT_CODES,
+  HOOK_EXTRACT_OPTIONS,
   Http,
   IOC_SOURCES,
   IocStore,
@@ -20,13 +21,14 @@ import {
   extractTargets,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
+  formatTargetLabel,
   githubRefFromString,
   mapLimited,
   parseLang,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-PCLQ4SNO.mjs";
+} from "./chunk-OEU5EWXR.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -430,15 +432,9 @@ function inferAgentFromPath(filePath) {
 function targetKey(t) {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
-function targetLabel(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 function sanitizeTarget(t) {
-  if (t.kind === "github") {
-    const clean = `${t.ref.owner}/${t.ref.repo}`;
-    return { kind: "github", ref: t.ref, raw: clean };
-  }
-  return { kind: t.kind, name: t.name, raw: `${t.kind}:${t.name}` };
+  const raw = formatTargetLabel(t);
+  return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 function dedupeTargetList(targets) {
   const seen = /* @__PURE__ */ new Set();
@@ -801,9 +797,7 @@ async function scanLocalConfigs(checker, opts = {}) {
     try {
       items = parseDiscoveredSource(src);
     } catch (err) {
-      const error = readFailure(err);
-      if (explicit) throw new ScanPathError(`Cannot read ${src.path}: ${error}`);
-      unreadable.push({ source: src.path, agent: src.agent, error });
+      unreadable.push({ source: src.path, agent: src.agent, error: readFailure(err) });
       continue;
     }
     itemsBySource.set(src.path, { source: src, items });
@@ -817,7 +811,9 @@ async function scanLocalConfigs(checker, opts = {}) {
       }
     }
   }
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) => targetLabel(t));
+  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map(
+    (t) => formatTargetLabel(t)
+  );
   const truncated = uncheckedTargets.length > 0;
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
@@ -856,7 +852,7 @@ async function scanLocalConfigs(checker, opts = {}) {
           agent: source.agent,
           kind: item.kind,
           name: item.name,
-          target: targetLabel(t),
+          target: formatTargetLabel(t),
           repo: res.repo,
           ...res.npmPackage ? { npmPackage: res.npmPackage } : {},
           ...res.pypiPackage ? { pypiPackage: res.pypiPackage } : {},
@@ -908,6 +904,19 @@ async function scanLocalConfigs(checker, opts = {}) {
 // src/cli.ts
 var VERSION = "0.1.8";
 var LANG_TOKEN_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})*$/i;
+function applyLangValue(f, raw) {
+  if (raw === null || !raw.trim()) {
+    f.langError = { kind: "missing" };
+    return;
+  }
+  const parsed = parseLang(raw);
+  if (parsed) {
+    f.lang = parsed;
+    f.langError = null;
+  } else {
+    f.langError = { kind: "unsupported", value: raw };
+  }
+}
 function parseFlags(args) {
   const f = {
     json: false,
@@ -935,30 +944,13 @@ function parseFlags(args) {
     } else if (a === "--lang") {
       const next = args[i + 1];
       if (!next || next.startsWith("-") || !LANG_TOKEN_RE.test(next)) {
-        f.langError = { kind: "missing" };
+        applyLangValue(f, null);
       } else {
         i++;
-        const parsed = parseLang(next);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: next };
-        }
+        applyLangValue(f, next);
       }
     } else if (a.startsWith("--lang=")) {
-      const raw = a.slice(7);
-      if (!raw.trim()) {
-        f.langError = { kind: "missing" };
-      } else {
-        const parsed = parseLang(raw);
-        if (parsed) {
-          f.lang = parsed;
-          f.langError = null;
-        } else {
-          f.langError = { kind: "unsupported", value: raw };
-        }
-      }
+      applyLangValue(f, a.slice(7));
     } else if (a === "--scope") {
       f.scope = args[++i] ?? "";
     } else if (a.startsWith("--scope=")) {
@@ -971,27 +963,38 @@ function parseFlags(args) {
   }
   return f;
 }
-async function cmdCheck(flags) {
+function validateCommandFlags(command, flags, allowScope) {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
-    return 0;
+    return { ok: false, exitCode: 0 };
   }
   if (flags.langError) {
-    console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
+    console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return { ok: false, exitCode: 1 };
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError("check", unknown, lang));
-    return 1;
+    console.error(cliUnknownOptionsError(command, unknown, lang));
+    return { ok: false, exitCode: 1 };
   }
+  return { ok: true, lang };
+}
+async function cmdCheck(flags) {
+  const guard = validateCommandFlags("check", flags, false);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   if (flags.positional.length === 0) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
   const checker = new Checker({ ...checkerOptionsFromEnv(), ...flags.noIoc ? { ioc: null } : {} });
-  const results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  let results;
+  try {
+    results = await mapLimited(flags.positional, 4, (t) => checker.check(t));
+  } finally {
+    checker.dispose();
+  }
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(results.length === 1 ? results[0] : results, null, 2)}
 `);
@@ -1005,19 +1008,9 @@ async function cmdCheck(flags) {
 }
 var VALID_SCOPES = /* @__PURE__ */ new Set(["user", "project", "all"]);
 async function cmdScan(flags) {
-  const lang = flags.lang ?? detectLang(null);
-  if (flags.help) {
-    console.log(cliHelpText(VERSION, lang));
-    return 0;
-  }
-  if (flags.langError) {
-    console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
-  }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
-    return 1;
-  }
+  const guard = validateCommandFlags("scan", flags, true);
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   let scope = "all";
   if (flags.scope !== null) {
     if (!VALID_SCOPES.has(flags.scope)) {
@@ -1039,6 +1032,8 @@ async function cmdScan(flags) {
       return 1;
     }
     throw err;
+  } finally {
+    checker.dispose();
   }
   if (flags.json || !process.stdout.isTTY) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}
@@ -1052,12 +1047,35 @@ async function cmdScan(flags) {
   return code === 0 && (report.unreadable.length > 0 || report.truncated) ? EXIT_CODES.incomplete : code;
 }
 function cmdParse(args) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(cliHelpText(VERSION, detectLang(null)));
-    return 0;
+  let mode = "hook";
+  let sawDoubleDash = false;
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i];
+    if (a === "--") {
+      sawDoubleDash = true;
+      i++;
+      break;
+    }
+    if (a === "--all") {
+      mode = "all";
+      i++;
+    } else if (a === "--hook") {
+      mode = "hook";
+      i++;
+    } else if (i === 0 && args.length === 1 && (a === "--help" || a === "-h")) {
+      console.log(cliHelpText(VERSION, detectLang(null)));
+      return 0;
+    } else {
+      break;
+    }
   }
-  const cmdArgs = args[0] === "--" ? args.slice(1) : args;
-  const targets = extractTargets(cmdArgs.join(" "));
+  let cmdArgs = args.slice(i);
+  if (!sawDoubleDash && cmdArgs.length >= 2 && /\s/.test(cmdArgs[0]) && cmdArgs.slice(1).every((a) => a === "--all" || a === "--hook")) {
+    for (const flag of cmdArgs.slice(1)) mode = flag === "--all" ? "all" : "hook";
+    cmdArgs = [cmdArgs[0]];
+  }
+  const targets = mode === "all" ? extractTargets(cmdArgs.join(" ")) : extractTargets(cmdArgs.join(" "), HOOK_EXTRACT_OPTIONS);
   process.stdout.write(`${JSON.stringify(targets, null, 2)}
 `);
   return 0;
@@ -1097,11 +1115,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-3EALADT2.mjs");
+      const { runHook } = await import("./hook-MXY4D6KP.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-43JWHZBH.mjs");
+      const { runMcpServer } = await import("./mcp-V3HFIBZN.mjs");
       await runMcpServer();
       return -1;
     }
