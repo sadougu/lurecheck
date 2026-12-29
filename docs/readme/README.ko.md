@@ -85,35 +85,23 @@ npx lurecheck scan
 
 ### Cursor *(실험적)*
 
-다음 내용을 `~/.cursor/hooks.json` 또는 프로젝트의 `.cursor/hooks.json`에 추가합니다.
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
-  }
-}
+```bash
+npm install -g lurecheck   # npx 지연 없이 로컬에서 직접 실행되도록 전역 설치 권장
+lurecheck setup cursor     # MCP 도구를 함께 등록하려면 --mcp, 프로젝트 단위는 --scope project
+lurecheck doctor           # 훅 구문, 바이너리 경로, 토큰, 오프라인 스모크 테스트 확인
 ```
+
+`lurecheck setup cursor`는 기존 훅을 유지한 채 로컬 직접 실행 명령을 `~/.cursor/hooks.json`(`--scope project` 사용 시 `.cursor/hooks.json`)에 병합합니다. 변경 내용을 미리 보려면 `--dry-run`, lurecheck 항목만 제거하려면 `--uninstall`을 사용하세요.
 
 ### Codex CLI *(실험적)*
 
-다음 내용을 `~/.codex/hooks.json` 또는 신뢰하는 프로젝트의 `.codex/hooks.json`에 추가합니다.
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
-      }
-    ]
-  }
-}
+```bash
+npm install -g lurecheck
+lurecheck setup codex      # MCP 도구를 함께 등록하려면 --mcp, 프로젝트 단위는 --scope project
+lurecheck doctor
 ```
 
-그런 다음 Codex에서 `/hooks`를 실행해 새 훅을 신뢰하도록 설정하세요. 검토하지 않은 훅은 Codex가 건너뜁니다.
+`lurecheck setup codex`는 다른 훅을 건드리지 않고 로컬 직접 실행 `PreToolUse` 훅을 `$CODEX_HOME/hooks.json`(기본 `~/.codex/hooks.json`, `--scope project` 사용 시 `.codex/hooks.json`)에 기록합니다. 그런 다음 Codex에서 `/hooks`를 실행해 새 훅을 신뢰하도록 설정하세요. 검토하지 않은 훅은 Codex가 건너뜁니다.
 
 ### 훅의 동작
 
@@ -128,6 +116,8 @@ npx lurecheck scan
 ¹ Codex 훅은 거부만 할 수 있고 확인을 요청할 수 없습니다. 따라서 Codex 자체의 승인 설정을 따릅니다.
 
 특정 `high` 대상만 통과시키려면 `LURECHECK_ALLOW=owner/repo`를 설정하세요. 차단 대신 확인을 받으려면 `LURECHECK_HIGH_ACTION=ask`를 설정하세요(Claude Code와 Cursor). 두 설정 모두 `known-malicious` 대상은 통과시키지 않습니다.
+
+**훅 하위 프로세스에 환경 변수 전달하기:** 훅 하위 프로세스는 에이전트의 환경을 상속하므로 Cursor 같은 GUI 앱에서는 `.bashrc`나 `.zshrc`의 `export`가 보이지 않을 수 있습니다. GitHub API 한도는 `gh auth login`을 해 두면 모든 에이전트에서 자동으로 적용됩니다. 그렇지 않다면 로그인 환경에 `GITHUB_TOKEN`, `LURECHECK_ALLOW`, `LURECHECK_HIGH_ACTION`을 설정(또는 변수가 설정된 셸에서 에디터 실행)하거나, `hooks.json`의 `command` 앞에 환경 변수를 직접 붙이세요(예: `LURECHECK_HIGH_ACTION=ask LURECHECK_ALLOW=owner/repo lurecheck hook --agent cursor`). `lurecheck doctor`로 토큰 인식 여부와 활성 환경 변수를 확인할 수 있습니다.
 
 명령 하나가 네 개 이상을 설치하면 처음 세 개를 확인한 뒤 여러분에게 확인을 요청합니다(Codex에서는 거부). lurecheck 자체에 오류가 나거나 15초를 넘기면 명령은 그대로 실행됩니다. 검사가 실패해도 작업을 막지 않습니다.
 
@@ -147,10 +137,17 @@ npx lurecheck scan
 
 ### MCP 서버
 
-다른 MCP 클라이언트에서 쓰거나, 훅 없이 도구만 쓰고 싶을 때:
+Claude Code, Cursor, Codex 또는 다른 MCP 클라이언트에서 쓸 때:
 
 ```bash
+# Claude Code
 claude mcp add lurecheck -- npx -y lurecheck mcp
+
+# Cursor (~/.cursor/mcp.json, --scope project 사용 시 .cursor/mcp.json)
+lurecheck setup cursor --mcp
+
+# Codex CLI ($CODEX_HOME/config.toml, --scope project 사용 시 .codex/config.toml)
+lurecheck setup codex --mcp
 ```
 
 | 도구 | 용도 |
@@ -254,6 +251,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             명령이 무엇을 설치하는지 표시
 lurecheck hook [--agent claude|codex|cursor]  에이전트의 훅 입력을 표준 입력에서 읽음
 lurecheck mcp                                 MCP 서버를 stdio로 실행

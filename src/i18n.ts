@@ -183,6 +183,10 @@ export function cliHelpText(version: string, lang: Lang): string {
       目标：owner/repo、GitHub URL、github:owner/repo、npm:<包名>、pypi:<包名> 或直接写 npm 包名
   lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
+  lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+      为 Cursor 或 Codex 安装/更新本地直接执行钩子（可选注册 MCP）
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+      只读诊断：检查钩子配置、npx 延迟、二进制路径、GitHub Token 与离线冒烟测试
   lurecheck parse "<shell 命令>"        列出命令将安装或拉取的仓库/包
   lurecheck hook [--agent claude|codex|cursor]
       Agent 钩子：从标准输入读取 hook JSON
@@ -199,6 +203,10 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+      install or update direct local hooks (and optional MCP server) for Cursor or Codex
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+      read-only diagnostics for hooks, npx latency, binary paths, GitHub token, and smoke test
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -207,6 +215,80 @@ Usage
 
 Exit codes: 0 no lure signals · 1 error/not found · 2 review · 3 high risk · 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests/hour).`;
+}
+
+export function setupHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck setup <cursor|codex|all> [选项]
+
+说明
+  为 Cursor 或 Codex CLI 自动配置本地直接执行的 lurecheck 钩子，避免每次命令调用 \`npx -y\` 带来的启动延迟。
+  合并配置时会保留所有无关的钩子、MCP 服务和 TOML 注释。
+
+目标
+  cursor             配置 Cursor（~/.cursor/hooks.json 或 .cursor/hooks.json）
+  codex              配置 Codex CLI（$CODEX_HOME/hooks.json 或 .codex/hooks.json）
+  all                同时配置 Cursor 和 Codex CLI
+
+选项
+  --scope <scope>    配置范围：user（默认）或 project
+  --mcp              同时注册（或与 --uninstall 一起移除）lurecheck MCP 服务
+  --dry-run          预览计划修改，不创建目录也不写入文件
+  --uninstall        仅移除 lurecheck 条目，保留其他配置
+  --json             以 JSON 格式输出结果
+  --lang <en|zh>     输出语言
+  -h, --help         显示此帮助信息`;
+  }
+  return `Usage
+  lurecheck setup <cursor|codex|all> [options]
+
+Description
+  Installs or updates direct local lurecheck hooks for Cursor or Codex CLI, avoiding \`npx -y\` startup overhead.
+  Merges idempotently while preserving all unrelated hooks, MCP servers, and TOML comments.
+
+Targets
+  cursor             Configure Cursor (~/.cursor/hooks.json or .cursor/hooks.json)
+  codex              Configure Codex CLI ($CODEX_HOME/hooks.json or .codex/hooks.json)
+  all                Configure both Cursor and Codex CLI
+
+Options
+  --scope <scope>    Config scope: user (default) or project
+  --mcp              Also register (or remove with --uninstall) the lurecheck MCP server
+  --dry-run          Preview planned changes without creating directories or writing files
+  --uninstall        Remove only lurecheck entries while preserving other config
+  --json             Output structured JSON
+  --lang <en|zh>     Output language
+  -h, --help         Show this help message`;
+}
+
+export function doctorHelpText(lang: Lang): string {
+  if (lang === "zh") {
+    return `用法
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+
+说明
+  只读诊断工具：验证 Cursor/Codex 钩子文件语法、检查可执行文件路径、提示 \`npx\` 延迟警告、
+  检查 GitHub Token 可用性，并通过本地钩子处理器运行离线冒烟测试。
+
+选项
+  --scope <scope>    检查范围：all（默认）、user 或 project
+  --json             以 JSON 格式输出诊断报告
+  --lang <en|zh>     输出语言
+  -h, --help         显示此帮助信息`;
+  }
+  return `Usage
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+
+Description
+  Read-only diagnostics: validates Cursor/Codex hook syntax, verifies configured binary paths,
+  flags \`npx\` latency warnings, checks GitHub token resolution, and runs an offline hook smoke test.
+
+Options
+  --scope <scope>    Config scope to check: all (default), user, or project
+  --json             Output structured JSON report
+  --lang <en|zh>     Output language
+  -h, --help         Show this help message`;
 }
 
 export function hookHelpText(lang: Lang): string {
@@ -271,10 +353,27 @@ export function cliMissingTargetError(lang: Lang): string {
     : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
 
-export function cliInvalidScopeError(value: string, lang: Lang): string {
+export function cliInvalidScopeError(value: string, lang: Lang, command = "scan"): string {
   return lang === "zh"
-    ? `lurecheck scan: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
-    : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+    ? `lurecheck ${command}: --scope 的值 "${value}" 无效（应为 user、project 或 all）`
+    : `lurecheck ${command}: invalid --scope "${value}" (expected user, project, or all)`;
+}
+
+export function cliInvalidSetupTargetError(value: string | null, lang: Lang): string {
+  if (value === null) {
+    return lang === "zh"
+      ? "lurecheck setup: 请指定目标（cursor、codex 或 all），例如 lurecheck setup cursor"
+      : "lurecheck setup: specify a target (cursor, codex, or all), e.g. lurecheck setup cursor";
+  }
+  return lang === "zh"
+    ? `lurecheck setup: 无效的目标 "${value}"（应为 cursor、codex 或 all）`
+    : `lurecheck setup: invalid target "${value}" (expected cursor, codex, or all)`;
+}
+
+export function cliInvalidSetupScopeError(value: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck setup: --scope 的值 "${value}" 无效（应为 user 或 project）`
+    : `lurecheck setup: invalid --scope "${value}" (expected user or project)`;
 }
 
 /** `value` is null when `--lang` came without one. */

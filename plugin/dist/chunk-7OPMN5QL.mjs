@@ -697,6 +697,10 @@ function cliHelpText(version, lang) {
       \u76EE\u6807\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216\u76F4\u63A5\u5199 npm \u5305\u540D
   lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
+  lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+      \u4E3A Cursor \u6216 Codex \u5B89\u88C5/\u66F4\u65B0\u672C\u5730\u76F4\u63A5\u6267\u884C\u94A9\u5B50\uFF08\u53EF\u9009\u6CE8\u518C MCP\uFF09
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+      \u53EA\u8BFB\u8BCA\u65AD\uFF1A\u68C0\u67E5\u94A9\u5B50\u914D\u7F6E\u3001npx \u5EF6\u8FDF\u3001\u4E8C\u8FDB\u5236\u8DEF\u5F84\u3001GitHub Token \u4E0E\u79BB\u7EBF\u5192\u70DF\u6D4B\u8BD5
   lurecheck parse "<shell \u547D\u4EE4>"        \u5217\u51FA\u547D\u4EE4\u5C06\u5B89\u88C5\u6216\u62C9\u53D6\u7684\u4ED3\u5E93/\u5305
   lurecheck hook [--agent claude|codex|cursor]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
@@ -713,6 +717,10 @@ Usage
       target: owner/repo, a GitHub URL, github:owner/repo, npm:<package>, pypi:<package> or a package name
   lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
+  lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+      install or update direct local hooks (and optional MCP server) for Cursor or Codex
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+      read-only diagnostics for hooks, npx latency, binary paths, GitHub token, and smoke test
   lurecheck parse "<shell command>"     show which repos/packages a command would install
   lurecheck hook [--agent claude|codex|cursor]
       agent hook: reads the hook JSON on stdin
@@ -721,6 +729,78 @@ Usage
 
 Exit codes: 0 no lure signals \xB7 1 error/not found \xB7 2 review \xB7 3 high risk \xB7 4 incomplete
 GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 requests/hour).`;
+}
+function setupHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck setup <cursor|codex|all> [\u9009\u9879]
+
+\u8BF4\u660E
+  \u4E3A Cursor \u6216 Codex CLI \u81EA\u52A8\u914D\u7F6E\u672C\u5730\u76F4\u63A5\u6267\u884C\u7684 lurecheck \u94A9\u5B50\uFF0C\u907F\u514D\u6BCF\u6B21\u547D\u4EE4\u8C03\u7528 \`npx -y\` \u5E26\u6765\u7684\u542F\u52A8\u5EF6\u8FDF\u3002
+  \u5408\u5E76\u914D\u7F6E\u65F6\u4F1A\u4FDD\u7559\u6240\u6709\u65E0\u5173\u7684\u94A9\u5B50\u3001MCP \u670D\u52A1\u548C TOML \u6CE8\u91CA\u3002
+
+\u76EE\u6807
+  cursor             \u914D\u7F6E Cursor\uFF08~/.cursor/hooks.json \u6216 .cursor/hooks.json\uFF09
+  codex              \u914D\u7F6E Codex CLI\uFF08$CODEX_HOME/hooks.json \u6216 .codex/hooks.json\uFF09
+  all                \u540C\u65F6\u914D\u7F6E Cursor \u548C Codex CLI
+
+\u9009\u9879
+  --scope <scope>    \u914D\u7F6E\u8303\u56F4\uFF1Auser\uFF08\u9ED8\u8BA4\uFF09\u6216 project
+  --mcp              \u540C\u65F6\u6CE8\u518C\uFF08\u6216\u4E0E --uninstall \u4E00\u8D77\u79FB\u9664\uFF09lurecheck MCP \u670D\u52A1
+  --dry-run          \u9884\u89C8\u8BA1\u5212\u4FEE\u6539\uFF0C\u4E0D\u521B\u5EFA\u76EE\u5F55\u4E5F\u4E0D\u5199\u5165\u6587\u4EF6
+  --uninstall        \u4EC5\u79FB\u9664 lurecheck \u6761\u76EE\uFF0C\u4FDD\u7559\u5176\u4ED6\u914D\u7F6E
+  --json             \u4EE5 JSON \u683C\u5F0F\u8F93\u51FA\u7ED3\u679C
+  --lang <en|zh>     \u8F93\u51FA\u8BED\u8A00
+  -h, --help         \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F`;
+  }
+  return `Usage
+  lurecheck setup <cursor|codex|all> [options]
+
+Description
+  Installs or updates direct local lurecheck hooks for Cursor or Codex CLI, avoiding \`npx -y\` startup overhead.
+  Merges idempotently while preserving all unrelated hooks, MCP servers, and TOML comments.
+
+Targets
+  cursor             Configure Cursor (~/.cursor/hooks.json or .cursor/hooks.json)
+  codex              Configure Codex CLI ($CODEX_HOME/hooks.json or .codex/hooks.json)
+  all                Configure both Cursor and Codex CLI
+
+Options
+  --scope <scope>    Config scope: user (default) or project
+  --mcp              Also register (or remove with --uninstall) the lurecheck MCP server
+  --dry-run          Preview planned changes without creating directories or writing files
+  --uninstall        Remove only lurecheck entries while preserving other config
+  --json             Output structured JSON
+  --lang <en|zh>     Output language
+  -h, --help         Show this help message`;
+}
+function doctorHelpText(lang) {
+  if (lang === "zh") {
+    return `\u7528\u6CD5
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+
+\u8BF4\u660E
+  \u53EA\u8BFB\u8BCA\u65AD\u5DE5\u5177\uFF1A\u9A8C\u8BC1 Cursor/Codex \u94A9\u5B50\u6587\u4EF6\u8BED\u6CD5\u3001\u68C0\u67E5\u53EF\u6267\u884C\u6587\u4EF6\u8DEF\u5F84\u3001\u63D0\u793A \`npx\` \u5EF6\u8FDF\u8B66\u544A\u3001
+  \u68C0\u67E5 GitHub Token \u53EF\u7528\u6027\uFF0C\u5E76\u901A\u8FC7\u672C\u5730\u94A9\u5B50\u5904\u7406\u5668\u8FD0\u884C\u79BB\u7EBF\u5192\u70DF\u6D4B\u8BD5\u3002
+
+\u9009\u9879
+  --scope <scope>    \u68C0\u67E5\u8303\u56F4\uFF1Aall\uFF08\u9ED8\u8BA4\uFF09\u3001user \u6216 project
+  --json             \u4EE5 JSON \u683C\u5F0F\u8F93\u51FA\u8BCA\u65AD\u62A5\u544A
+  --lang <en|zh>     \u8F93\u51FA\u8BED\u8A00
+  -h, --help         \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F`;
+  }
+  return `Usage
+  lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
+
+Description
+  Read-only diagnostics: validates Cursor/Codex hook syntax, verifies configured binary paths,
+  flags \`npx\` latency warnings, checks GitHub token resolution, and runs an offline hook smoke test.
+
+Options
+  --scope <scope>    Config scope to check: all (default), user, or project
+  --json             Output structured JSON report
+  --lang <en|zh>     Output language
+  -h, --help         Show this help message`;
 }
 function hookHelpText(lang) {
   if (lang === "zh") {
@@ -772,8 +852,17 @@ function cliUnknownOptionsError(command, unknown, lang) {
 function cliMissingTargetError(lang) {
   return lang === "zh" ? "lurecheck check: \u8BF7\u81F3\u5C11\u63D0\u4F9B\u4E00\u4E2A\u68C0\u67E5\u76EE\u6807\uFF0C\u4F8B\u5982 lurecheck check owner/repo" : "lurecheck check: give at least one target, e.g. lurecheck check owner/repo";
 }
-function cliInvalidScopeError(value, lang) {
-  return lang === "zh" ? `lurecheck scan: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck scan: invalid --scope "${value}" (expected user, project, or all)`;
+function cliInvalidScopeError(value, lang, command = "scan") {
+  return lang === "zh" ? `lurecheck ${command}: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user\u3001project \u6216 all\uFF09` : `lurecheck ${command}: invalid --scope "${value}" (expected user, project, or all)`;
+}
+function cliInvalidSetupTargetError(value, lang) {
+  if (value === null) {
+    return lang === "zh" ? "lurecheck setup: \u8BF7\u6307\u5B9A\u76EE\u6807\uFF08cursor\u3001codex \u6216 all\uFF09\uFF0C\u4F8B\u5982 lurecheck setup cursor" : "lurecheck setup: specify a target (cursor, codex, or all), e.g. lurecheck setup cursor";
+  }
+  return lang === "zh" ? `lurecheck setup: \u65E0\u6548\u7684\u76EE\u6807 "${value}"\uFF08\u5E94\u4E3A cursor\u3001codex \u6216 all\uFF09` : `lurecheck setup: invalid target "${value}" (expected cursor, codex, or all)`;
+}
+function cliInvalidSetupScopeError(value, lang) {
+  return lang === "zh" ? `lurecheck setup: --scope \u7684\u503C "${value}" \u65E0\u6548\uFF08\u5E94\u4E3A user \u6216 project\uFF09` : `lurecheck setup: invalid --scope "${value}" (expected user or project)`;
 }
 function cliLangError(command, value, lang) {
   if (value === null) {
@@ -4634,11 +4723,15 @@ export {
   formatCollectorName,
   localizeCheckError,
   cliHelpText,
+  setupHelpText,
+  doctorHelpText,
   hookHelpText,
   cliInvalidAgentError,
   cliUnknownOptionsError,
   cliMissingTargetError,
   cliInvalidScopeError,
+  cliInvalidSetupTargetError,
+  cliInvalidSetupScopeError,
   cliLangError,
   githubWebUrlRef,
   githubRefFromString,
@@ -4648,6 +4741,7 @@ export {
   extractTargetsFromArgvDetailed,
   extractTargets,
   discoverToken,
+  discoverTokenAsync,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
   EXIT_CODES,

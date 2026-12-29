@@ -85,35 +85,23 @@ npx lurecheck scan
 
 ### Cursor *（試験的）*
 
-次の内容を `~/.cursor/hooks.json`、またはプロジェクトの `.cursor/hooks.json` に追加します。
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
-  }
-}
+```bash
+npm install -g lurecheck   # npx の起動オーバーヘッドを避けるためグローバル導入を推奨
+lurecheck setup cursor     # MCP ツールも登録するなら --mcp、プロジェクト単位なら --scope project
+lurecheck doctor           # フック構文、バイナリパス、トークン、オフライン動作を確認
 ```
+
+`lurecheck setup cursor` は既存のフックを保ったまま、ローカル直接実行のコマンドを `~/.cursor/hooks.json`（`--scope project` 時は `.cursor/hooks.json`）にマージします。変更内容の事前確認には `--dry-run`、lurecheck の項目だけの削除には `--uninstall` を使えます。
 
 ### Codex CLI *（試験的）*
 
-次の内容を `~/.codex/hooks.json`、または信頼済みプロジェクトの `.codex/hooks.json` に追加します。
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
-      }
-    ]
-  }
-}
+```bash
+npm install -g lurecheck
+lurecheck setup codex      # MCP ツールも登録するなら --mcp、プロジェクト単位なら --scope project
+lurecheck doctor
 ```
 
-その後、Codex で `/hooks` を実行し、新しいフックを信頼済みにしてください。確認していないフックは Codex にスキップされます。
+`lurecheck setup codex` は既存のフックを壊さずに、ローカル直接実行の `PreToolUse` フックを `$CODEX_HOME/hooks.json`（既定は `~/.codex/hooks.json`、`--scope project` 時は `.codex/hooks.json`）に書き込みます。その後、Codex で `/hooks` を実行し、新しいフックを信頼済みにしてください。確認していないフックは Codex にスキップされます。
 
 ### フックの動作
 
@@ -128,6 +116,8 @@ npx lurecheck scan
 ¹ Codex のフックは拒否のみ可能で、確認を求めることはできません。そのため Codex 自身の承認設定に従います。
 
 特定の `high` 対象だけを通すには `LURECHECK_ALLOW=owner/repo` を設定します。拒否ではなく確認にしたい場合は `LURECHECK_HIGH_ACTION=ask` を設定します（Claude Code と Cursor）。どちらを設定しても `known-malicious` は通りません。
+
+**フックの子プロセスへ環境変数を渡す方法：** フックはエージェントの環境を引き継ぐため、Cursor のような GUI アプリでは `.bashrc` や `.zshrc` の `export` が見えないことがあります。GitHub API の上限引き上げには `gh auth login` が全エージェントで自動利用されます。それ以外はログイン環境に `GITHUB_TOKEN`・`LURECHECK_ALLOW`・`LURECHECK_HIGH_ACTION` を設定（またはそれらを設定したシェルからエディタを起動）するか、`hooks.json` の `command` の先頭に環境変数を付けてください（例：`LURECHECK_HIGH_ACTION=ask LURECHECK_ALLOW=owner/repo lurecheck hook --agent cursor`）。`lurecheck doctor` でトークンと有効な環境変数を確認できます。
 
 1 つのコマンドで 4 つ以上をインストールする場合、最初の 3 つを確認したうえであなたに確認を求めます（Codex では拒否します）。lurecheck 自体のエラーや 15 秒を超えた場合、コマンドはそのまま実行されます。確認の失敗で作業が止まることはありません。
 
@@ -147,10 +137,17 @@ npx lurecheck scan
 
 ### MCP サーバー
 
-ほかの MCP クライアントで使う場合や、フックなしでツールだけ使いたい場合：
+Claude Code、Cursor、Codex、またはほかの MCP クライアントで使う場合：
 
 ```bash
+# Claude Code
 claude mcp add lurecheck -- npx -y lurecheck mcp
+
+# Cursor（~/.cursor/mcp.json、--scope project 時は .cursor/mcp.json）
+lurecheck setup cursor --mcp
+
+# Codex CLI（$CODEX_HOME/config.toml、--scope project 時は .codex/config.toml）
+lurecheck setup codex --mcp
 ```
 
 | ツール | 用途 |
@@ -254,6 +251,8 @@ Scanned 2 source(s) · 3 target(s) (3 unique) · 3 skipped
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             コマンドがインストールするものを表示
 lurecheck hook [--agent claude|codex|cursor]  エージェントのフック入力を標準入力から読む
 lurecheck mcp                                 MCP サーバーを stdio で起動

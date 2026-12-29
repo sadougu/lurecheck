@@ -85,35 +85,23 @@ The plugin adds the hook, four [MCP tools](#mcp-server) and a skill that tells C
 
 ### Cursor *(experimental)*
 
-Add this to `~/.cursor/hooks.json`, or to `.cursor/hooks.json` in a project:
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
-  }
-}
+```bash
+npm install -g lurecheck   # recommended so hooks run directly without npx overhead
+lurecheck setup cursor     # add --mcp for MCP tools, or --scope project for .cursor/
+lurecheck doctor           # verify hook syntax, binary path, token, and offline smoke test
 ```
+
+`lurecheck setup cursor` merges a direct local hook command into `~/.cursor/hooks.json` (or `.cursor/hooks.json` with `--scope project`), preserving existing hooks. Use `--dry-run` to preview changes or `--uninstall` to remove only the lurecheck entry.
 
 ### Codex CLI *(experimental)*
 
-Add this to `~/.codex/hooks.json`, or to `.codex/hooks.json` in a trusted project:
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
-      }
-    ]
-  }
-}
+```bash
+npm install -g lurecheck
+lurecheck setup codex      # add --mcp for MCP tools, or --scope project for .codex/
+lurecheck doctor
 ```
 
-Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you have not reviewed.
+`lurecheck setup codex` writes a direct local `PreToolUse` hook into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`, or `.codex/hooks.json` with `--scope project`) without touching unrelated hooks. Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you have not reviewed.
 
 ### What the hook does
 
@@ -128,6 +116,8 @@ Then run `/hooks` in Codex and trust the new hook. Codex skips hooks that you ha
 ¹ Codex hooks can deny but not ask, so Codex's own approval settings decide.
 
 To let one `high` target through, set `LURECHECK_ALLOW=owner/repo`. To be asked instead of blocked, set `LURECHECK_HIGH_ACTION=ask` (Claude Code and Cursor). Neither setting unblocks a `known-malicious` target.
+
+**Passing environment variables to hooks:** hook subprocesses inherit your agent's environment, so GUI apps like Cursor may not see exports from `.bashrc` or `.zshrc`. For GitHub API quota, `gh auth login` works automatically across all agents; otherwise export `GITHUB_TOKEN`, `LURECHECK_ALLOW`, or `LURECHECK_HIGH_ACTION` in your login environment (or launch the editor from a shell where they are set), or prefix the hook `command` in `hooks.json` (for example `LURECHECK_HIGH_ACTION=ask LURECHECK_ALLOW=owner/repo lurecheck hook --agent cursor`). Run `lurecheck doctor` to confirm token resolution and active hook variables.
 
 If one command installs more than three things, lurecheck checks the first three and then asks you, or denies on Codex. If lurecheck itself fails or takes longer than 15 seconds, the command runs: a broken check never blocks your work.
 
@@ -147,10 +137,17 @@ Run `npx lurecheck parse "<command>"` to see what lurecheck finds in a command.
 
 ### MCP server
 
-For any other MCP client, or if you want the tools without the hook:
+For Claude Code, Cursor, Codex, or any other MCP client:
 
 ```bash
+# Claude Code
 claude mcp add lurecheck -- npx -y lurecheck mcp
+
+# Cursor (~/.cursor/mcp.json or .cursor/mcp.json with --scope project)
+lurecheck setup cursor --mcp
+
+# Codex CLI ($CODEX_HOME/config.toml or .codex/config.toml with --scope project)
+lurecheck setup codex --mcp
 ```
 
 | Tool | Purpose |
@@ -254,6 +251,8 @@ Trust never cancels a decisive rule. It is also ignored when a package claims a 
 ```text
 lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
 lurecheck parse "<shell command>"             show what a command would install
 lurecheck hook [--agent claude|codex|cursor]  read an agent's hook input on stdin
 lurecheck mcp                                 run the MCP server over stdio

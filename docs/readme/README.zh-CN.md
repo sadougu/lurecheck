@@ -87,35 +87,23 @@ npx lurecheck scan
 
 ### Cursor *（实验性）*
 
-把下面的内容加到 `~/.cursor/hooks.json`，或项目里的 `.cursor/hooks.json`：
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "beforeShellExecution": [{ "command": "npx -y lurecheck hook --agent cursor", "timeout": 30 }]
-  }
-}
+```bash
+npm install -g lurecheck   # 推荐全局安装，让钩子直接本地运行，避免 npx 启动延迟
+lurecheck setup cursor     # 加 --mcp 同时注册 MCP 工具，加 --scope project 写入 .cursor/
+lurecheck doctor           # 验证钩子语法、可执行文件路径、Token 与离线冒烟测试
 ```
+
+`lurecheck setup cursor` 会将本地直接执行的钩子命令合并写入 `~/.cursor/hooks.json`（加 `--scope project` 时为 `.cursor/hooks.json`），同时保留其他已有钩子。可用 `--dry-run` 预览修改，或用 `--uninstall` 仅移除 lurecheck 条目。
 
 ### Codex CLI *（实验性）*
 
-把下面的内容加到 `~/.codex/hooks.json`，或受信任项目里的 `.codex/hooks.json`：
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "npx -y lurecheck hook --agent codex", "timeout": 30 }]
-      }
-    ]
-  }
-}
+```bash
+npm install -g lurecheck
+lurecheck setup codex      # 加 --mcp 同时注册 MCP 工具，加 --scope project 写入 .codex/
+lurecheck doctor
 ```
 
-然后在 Codex 里运行 `/hooks`，信任这个新 hook。没有经过你确认的 hook，Codex 会直接跳过。
+`lurecheck setup codex` 会将本地直接执行的 `PreToolUse` 钩子合并写入 `$CODEX_HOME/hooks.json`（默认 `~/.codex/hooks.json`，加 `--scope project` 时为 `.codex/hooks.json`），不影响其他钩子。然后在 Codex 里运行 `/hooks`，信任这个新 hook。没有经过你确认的 hook，Codex 会直接跳过。
 
 ### hook 会怎么处理
 
@@ -130,6 +118,8 @@ npx lurecheck scan
 ¹ Codex 的 hook 只能拦截，不能询问，所以由 Codex 自己的审批设置决定。
 
 要放行某个 `high` 目标，设置 `LURECHECK_ALLOW=owner/repo`。想改成询问而不是拦截，设置 `LURECHECK_HIGH_ACTION=ask`（适用于 Claude Code 和 Cursor）。这两个设置都不能放行 `known-malicious`。
+
+**向钩子子进程传递环境变量：** 钩子子进程继承的是 Agent 进程的环境，Cursor 这类桌面应用未必会读取 `.bashrc` 或 `.zshrc` 里的 `export`。GitHub API 额度推荐直接用 `gh auth login`（所有 Agent 自动生效）；否则请在登录环境中导出 `GITHUB_TOKEN`、`LURECHECK_ALLOW` 或 `LURECHECK_HIGH_ACTION`（或从已设置环境变量的终端启动编辑器），或者直接在 `hooks.json` 的 `command` 前加上环境变量前缀（例如 `LURECHECK_HIGH_ACTION=ask LURECHECK_ALLOW=owner/repo lurecheck hook --agent cursor`）。运行 `lurecheck doctor` 可确认 Token 状态与当前生效的钩子环境变量。
 
 如果一条命令要安装三个以上的东西，lurecheck 会先查前三个，然后询问你（在 Codex 上则是拦截）。如果 lurecheck 自己出错，或检查超过 15 秒，命令会照常执行，不会卡住你的工作。
 
@@ -149,10 +139,17 @@ npx lurecheck scan
 
 ### MCP server
 
-用于其他 MCP 客户端，或者只想要工具、不想要 hook 时：
+适用于 Claude Code、Cursor、Codex 或其他 MCP 客户端：
 
 ```bash
+# Claude Code
 claude mcp add lurecheck -- npx -y lurecheck mcp
+
+# Cursor（写入 ~/.cursor/mcp.json，加 --scope project 时为 .cursor/mcp.json）
+lurecheck setup cursor --mcp
+
+# Codex CLI（写入 $CODEX_HOME/config.toml，加 --scope project 时为 .codex/config.toml）
+lurecheck setup codex --mcp
 ```
 
 | 工具 | 用途 |
@@ -256,6 +253,8 @@ lurecheck scan · project
 ```text
 lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc]
 lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc]
+lurecheck setup <cursor|codex|all> [--scope user|project] [--mcp] [--dry-run] [--uninstall] [--lang en|zh]
+lurecheck doctor [--scope user|project|all] [--json] [--lang en|zh]
 lurecheck parse "<shell 命令>"                显示一条命令会安装什么
 lurecheck hook [--agent claude|codex|cursor]  从标准输入读取 agent 的 hook 数据
 lurecheck mcp                                 启动 MCP server（stdio）

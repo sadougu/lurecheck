@@ -290,4 +290,69 @@ describe("cli", () => {
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it("routes setup and doctor --help, validates flags, and supports localized Chinese output", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await main(["--help", "--lang", "en"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck setup"));
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck doctor"));
+
+    expect(await main(["setup", "--help", "--lang", "en"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck setup <cursor|codex|all>"));
+
+    expect(await main(["setup", "--help", "--lang", "zh"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("用法"));
+
+    expect(await main(["doctor", "--help", "--lang", "zh"])).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("只读诊断工具"));
+
+    expect(await main(["setup"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("specify a target"));
+
+    expect(await main(["setup", "bogus"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid target "bogus"'));
+
+    expect(await main(["setup", "cursor", "--scope", "all"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid --scope "all"'));
+
+    expect(await main(["doctor", "--scope", "bogus"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining('invalid --scope "bogus"'));
+
+    expect(await main(["doctor", "--mcp"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--mcp"));
+
+    expect(await main(["check", "--dry-run", "owner/repo"])).toBe(1);
+    expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--dry-run"));
+  });
+
+  it("executes setup --dry-run --json and doctor --json through main()", async () => {
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      out += String(chunk);
+      return true;
+    });
+    const prevNoGh = process.env.LURECHECK_NO_GH;
+    process.env.LURECHECK_NO_GH = "1";
+    try {
+      const setupCode = await main(["setup", "cursor", "--dry-run", "--mcp", "--json"]);
+      expect(setupCode).toBe(0);
+      const setupReport = JSON.parse(out);
+      expect(setupReport.target).toBe("cursor");
+      expect(setupReport.dryRun).toBe(true);
+      expect(setupReport.mcp).toBe(true);
+      expect(setupReport.changes).toHaveLength(2);
+
+      out = "";
+      const docCode = await main(["doctor", "--scope", "project", "--json"]);
+      expect(docCode).toBe(0);
+      const docReport = JSON.parse(out);
+      expect(docReport.scope).toBe("project");
+      expect(docReport.checks.some((c: { id: string }) => c.id === "smoke-test:hook")).toBe(true);
+    } finally {
+      if (prevNoGh === undefined) delete process.env.LURECHECK_NO_GH;
+      else process.env.LURECHECK_NO_GH = prevNoGh;
+    }
+  });
 });

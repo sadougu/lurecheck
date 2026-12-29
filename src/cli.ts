@@ -1,17 +1,31 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
+import { formatDoctorReport, runDoctor } from "./doctor.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
   cliInvalidScopeError,
+  cliInvalidSetupScopeError,
+  cliInvalidSetupTargetError,
   cliLangError,
   cliMissingTargetError,
   cliUnknownOptionsError,
+  doctorHelpText,
   parseLang,
+  setupHelpText,
 } from "./i18n.js";
 import { extractTargets } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { EXIT_CODES, VERDICT_RANK } from "./score.js";
+import {
+  formatSetupReport,
+  runSetup,
+  SetupConfigError,
+  type SetupScope,
+  type SetupTarget,
+  VALID_SETUP_SCOPES,
+  VALID_SETUP_TARGETS,
+} from "./setup.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import type { Lang, ScanReport, ScanScope } from "./types.js";
 import { mapLimited } from "./util.js";
@@ -26,6 +40,9 @@ interface Flags {
   langError: LangError | null;
   noIoc: boolean;
   scope: string | null;
+  mcp: boolean;
+  dryRun: boolean;
+  uninstall: boolean;
   help: boolean;
   unknown: string[];
   positional: string[];
@@ -41,6 +58,9 @@ function parseFlags(args: string[]): Flags {
     langError: null,
     noIoc: false,
     scope: null,
+    mcp: false,
+    dryRun: false,
+    uninstall: false,
     help: false,
     unknown: [],
     positional: [],
@@ -56,6 +76,12 @@ function parseFlags(args: string[]): Flags {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (a === "--mcp") {
+      f.mcp = true;
+    } else if (a === "--dry-run") {
+      f.dryRun = true;
+    } else if (a === "--uninstall") {
+      f.uninstall = true;
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -98,6 +124,14 @@ function parseFlags(args: string[]): Flags {
   return f;
 }
 
+function extraSetupFlags(flags: Flags): string[] {
+  const extra: string[] = [];
+  if (flags.mcp) extra.push("--mcp");
+  if (flags.dryRun) extra.push("--dry-run");
+  if (flags.uninstall) extra.push("--uninstall");
+  return extra;
+}
+
 async function cmdCheck(flags: Flags): Promise<number> {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
@@ -108,7 +142,7 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliLangError("check", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
-  const unknown = flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = [...flags.unknown, ...(flags.scope !== null ? ["--scope"] : []), ...extraSetupFlags(flags)];
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError("check", unknown, lang));
     return 1;
@@ -142,8 +176,9 @@ async function cmdScan(flags: Flags): Promise<number> {
     console.error(cliLangError("scan", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return 1;
   }
-  if (flags.unknown.length > 0) {
-    console.error(cliUnknownOptionsError("scan", flags.unknown, lang));
+  const scanUnknown = [...flags.unknown, ...extraSetupFlags(flags)];
+  if (scanUnknown.length > 0) {
+    console.error(cliUnknownOptionsError("scan", scanUnknown, lang));
     return 1;
   }
   let scope: ScanScope = "all";
@@ -218,6 +253,102 @@ async function cmdUpdateIoc(args: string[]): Promise<number> {
   return failed ? 1 : 0;
 }
 
+async function cmdSetup(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(setupHelpText(lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("setup", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [...flags.unknown, ...(flags.noIoc ? ["--no-ioc"] : [])];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("setup", unknown, lang));
+    return 1;
+  }
+  if (flags.positional.length !== 1) {
+    const first = flags.positional[0] ?? null;
+    console.error(cliInvalidSetupTargetError(flags.positional.length > 1 ? flags.positional.join(" ") : first, lang));
+    return 1;
+  }
+  const rawTarget = flags.positional[0]!.toLowerCase();
+  if (!VALID_SETUP_TARGETS.includes(rawTarget as SetupTarget)) {
+    console.error(cliInvalidSetupTargetError(flags.positional[0]!, lang));
+    return 1;
+  }
+  let scope: SetupScope = "user";
+  if (flags.scope !== null) {
+    if (!VALID_SETUP_SCOPES.includes(flags.scope as SetupScope)) {
+      console.error(cliInvalidSetupScopeError(flags.scope, lang));
+      return 1;
+    }
+    scope = flags.scope as SetupScope;
+  }
+
+  try {
+    const report = runSetup({
+      target: rawTarget as SetupTarget,
+      scope,
+      mcp: flags.mcp,
+      dryRun: flags.dryRun,
+      uninstall: flags.uninstall,
+    });
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+      process.stdout.write(`${formatSetupReport(report, lang, color)}\n`);
+    }
+    return 0;
+  } catch (err) {
+    if (err instanceof SetupConfigError) {
+      console.error(`lurecheck setup: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+}
+
+async function cmdDoctor(flags: Flags): Promise<number> {
+  const lang = flags.lang ?? detectLang(null);
+  if (flags.help) {
+    console.log(doctorHelpText(lang));
+    return 0;
+  }
+  if (flags.langError) {
+    console.error(cliLangError("doctor", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
+    return 1;
+  }
+  const unknown = [...flags.unknown, ...(flags.noIoc ? ["--no-ioc"] : []), ...extraSetupFlags(flags)];
+  if (unknown.length > 0) {
+    console.error(cliUnknownOptionsError("doctor", unknown, lang));
+    return 1;
+  }
+  if (flags.positional.length > 0) {
+    console.error(cliUnknownOptionsError("doctor", flags.positional, lang));
+    return 1;
+  }
+  let scope: ScanScope = "all";
+  if (flags.scope !== null) {
+    if (!VALID_SCOPES.has(flags.scope as ScanScope)) {
+      console.error(cliInvalidScopeError(flags.scope, lang, "doctor"));
+      return 1;
+    }
+    scope = flags.scope as ScanScope;
+  }
+
+  const report = await runDoctor({ scope });
+  if (flags.json) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+    process.stdout.write(`${formatDoctorReport(report, lang, color)}\n`);
+  }
+  return report.summary.fail > 0 ? 1 : 0;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -225,6 +356,10 @@ export async function main(argv: string[]): Promise<number> {
       return cmdCheck(parseFlags(rest));
     case "scan":
       return cmdScan(parseFlags(rest));
+    case "setup":
+      return cmdSetup(parseFlags(rest));
+    case "doctor":
+      return cmdDoctor(parseFlags(rest));
     case "parse":
       return cmdParse(rest);
     case "hook": {
