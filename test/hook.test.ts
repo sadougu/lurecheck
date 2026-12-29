@@ -15,7 +15,7 @@ import {
 } from "../src/hook.js";
 import { oneLineReason } from "../src/report.js";
 import { IocStore } from "../src/sources/ioc.js";
-import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget } from "../src/target.js";
+import { githubRefFromString, githubShortRefFromString, githubWebUrlRef, parseTarget, refKey } from "../src/target.js";
 import type { CheckResult, Evidence, Verdict } from "../src/types.js";
 
 function result(verdict: Verdict, over: Partial<CheckResult> = {}): CheckResult {
@@ -1846,5 +1846,143 @@ describe("targets and IOC lists", () => {
     expect(store.lookup({ owner: "settings", repo: "tokens" })).toBeNull();
     expect(store.lookup({ owner: "orgs", repo: "fake" })).toBeNull();
     expect(store.lookup({ owner: "x", repo: "y" })).toBeNull();
+  });
+
+  it("matches legacy IOC CSV parsing identically across canonical, shorthand, quoted, and edge-case inputs", () => {
+    const legacyParseKeys = (text: string): Set<string> => {
+      const keys = new Set<string>();
+      for (const line of text.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+        const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+        if (!first) continue;
+        const ref =
+          githubRefFromString(first) ??
+          githubShortRefFromString(first) ??
+          githubRefFromString(`https://github.com/${first}`);
+        if (ref) keys.add(refKey(ref));
+      }
+      return keys;
+    };
+
+    const corpus = [
+      "\uFEFFrepository,zip_sha256",
+      '"repository","zip_sha256"',
+      "'Repository' , hash",
+      "   ",
+      "# comment line",
+      "# https://github.com/commented/repo,deadbeef",
+      "",
+      ",only-second-col",
+      '"",deadbeef',
+      "https://github.com/DomingosNgongo/walmart-mcp,c156a7b8c9d0e1f2a3b4c5d6e7f80910",
+      '"https://github.com/QuotedOwner/quoted-repo","0123456789abcdef"',
+      "'http://WWW.GITHUB.COM/UpperHost/DotGit.GIT',deadbeef",
+      "https://github.com/QueryOwner/query-repo?tab=readme-ov-file,aaaa",
+      "https://github.com/FragOwner/frag-repo#installation,bbbb",
+      "https://github.com/PathOwner/path-repo/tree/main/src,cccc",
+      "https://github.com/TrailSlash/repo/,dddd",
+      "https://github.com/DotRepo/repo.,eeee",
+      "https://github.com/DotSeg/ignored/../resolved-repo,ffff",
+      "https://github.com/PctDotSeg/ignored/%2e%2e/pct-resolved,1111",
+      "https://github.com/DropDotSeg/repo/..,2222",
+      "https://github.com/%70ct-owner/%70ct-repo,3333",
+      "https://github.com:443/PortOwner/port-repo,4444",
+      "https://user:pass@github.com/UserInfo/user-repo,5555",
+      "https://raw.githubusercontent.com/RawOwner/raw-repo/main/install.sh,6666",
+      "https://codeload.github.com/CodeLoad/cl-repo/zip/refs/heads/main,7777",
+      "git@github.com:SshOwner/ssh-repo.git,8888",
+      "git+https://github.com/GitPlus/gp-repo@v1.2.3,9999",
+      "ShortOwner/short-repo,aaaa",
+      '"ShortQuoted/sq-repo",bbbb',
+      "github:GhPrefix/gp-short#main,cccc",
+      "GH:GhShort/gs-short#feature/branch,dddd",
+      "gh:DotFrag/df-short#v1.2.3,eeee",
+      "EmbedHost/ignored#https://github.com/EmbedWinner/from-url,ffff",
+      "EmbedBare/ignored#github.com/EmbedBareWin/from-bare,0000",
+      "EmbedSsh/ignored#git@github.com:EmbedSshWin/from-ssh,1111",
+      "evil/lure/",
+      "/LeadingSlash/ls-repo",
+      "NoteOwner/note-repo # stolen copy",
+      "SpaceNote/sn-repo  reported 2026-07",
+      "AtRef/at-repo@v1",
+      "ColonTail/ct-repo:",
+      "BareHost/bh-repo.git",
+      "github.com/BareDomain/bd-repo",
+      "settings/tokens,1234",
+      "https://github.com/orgs/fake-org,5678",
+      "https://github.com/settings/tokens https://github.com/SecondUrl/after-reserved",
+      "https://api.github.com/repos/ApiOwner/api-repo",
+      "https://example.com/github.com/OtherHost/oh-repo",
+      "https://github.com/%ZZ/bad-pct",
+      "not-a-repo",
+      '"  SpacedInside/si-repo  ",abcd',
+      "\u00A0NbspOwner/nbsp-repo\u00A0,ef01",
+    ];
+
+    for (const sep of ["\n", "\r\n"]) {
+      const text = corpus.join(sep);
+      const expected = legacyParseKeys(text);
+      const store = IocStore.fromList([text], "parity-test");
+      expect(store.size, `size mismatch for sep=${JSON.stringify(sep)}`).toBe(expected.size);
+
+      // Verify every single line individually and in aggregate against legacy parsing.
+      for (const key of expected) {
+        const [owner, repo] = key.split("/");
+        expect(store.lookup({ owner: owner!, repo: repo! }), `missing key ${key}`).not.toBeNull();
+      }
+      for (const line of corpus) {
+        const lineExpected = legacyParseKeys(line);
+        const lineStore = IocStore.fromList([line], "line-parity");
+        expect(lineStore.size, `per-line size mismatch for: ${line}`).toBe(lineExpected.size);
+        for (const key of lineExpected) {
+          const [owner, repo] = key.split("/");
+          expect(
+            lineStore.lookup({ owner: owner!, repo: repo! }),
+            `per-line missing ${key} for: ${line}`,
+          ).not.toBeNull();
+        }
+      }
+    }
+  });
+
+  it("parses canonical full URL and clean shorthand IOC rows without constructing URL objects", () => {
+    const OriginalURL = globalThis.URL;
+    let urlCalls = 0;
+    const TrackingURL = new Proxy(OriginalURL, {
+      construct(target, args, newTarget) {
+        urlCalls++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+
+    globalThis.URL = TrackingURL;
+    try {
+      const store = IocStore.fromList([
+        '"repository","zip_sha256"',
+        "# comment",
+        "https://github.com/DomingosNgongo/walmart-mcp,c156a7b8c9d0",
+        '"https://github.com/FastOwner/fast-repo.git","deadbeef"',
+        "HTTP://WWW.GITHUB.COM/UpperFast/upper-repo/tree/main,0123456789abcdef",
+        "https://github.com/QueryFast/query-repo?tab=readme,aaaa",
+        "https://github.com/FragFast/frag-repo#readme,bbbb",
+        "short-owner/short-repo,cccc",
+        '"github:prefixed-owner/prefixed-repo#main",dddd',
+        "gh:gh-owner/gh-repo#feature/branch,eeee",
+      ]);
+
+      expect(urlCalls).toBe(0);
+      expect(store.size).toBe(8);
+      expect(store.lookup({ owner: "domingosngongo", repo: "walmart-mcp" })).not.toBeNull();
+      expect(store.lookup({ owner: "fastowner", repo: "fast-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "upperfast", repo: "upper-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "queryfast", repo: "query-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "fragfast", repo: "frag-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "short-owner", repo: "short-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "prefixed-owner", repo: "prefixed-repo" })).not.toBeNull();
+      expect(store.lookup({ owner: "gh-owner", repo: "gh-repo" })).not.toBeNull();
+    } finally {
+      globalThis.URL = OriginalURL;
+    }
   });
 });

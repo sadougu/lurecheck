@@ -67,8 +67,29 @@ function normalizeHost(hostname: string): string {
   return hostname.toLowerCase().replace(/\.+$/, "");
 }
 
+/** Returns true when a lowercased owner string is a reserved GitHub path segment. */
+export function isReservedOwnerLower(lowerOwner: string): boolean {
+  return lowerOwner.length <= 16 && RESERVED_OWNERS.has(lowerOwner);
+}
+
 export function cleanRepoName(name: string): string {
-  return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
+  if (!name) return name;
+  const last = name.charCodeAt(name.length - 1);
+  if (
+    last === 116 ||
+    last === 84 ||
+    last === 46 ||
+    last === 44 ||
+    last === 59 ||
+    last === 58 ||
+    last === 41 ||
+    last === 93 ||
+    last === 39 ||
+    last === 34
+  ) {
+    return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
+  }
+  return name;
 }
 
 export function refFromMatch(owner: string | undefined, repo: string | undefined): RepoRef | null {
