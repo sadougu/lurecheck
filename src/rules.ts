@@ -14,7 +14,7 @@ import {
 } from "./readme.js";
 import { isDomainNamespace } from "./sources/registries.js";
 import { normalizePypiName } from "./target.js";
-import type { Evidence, Localized, NpmInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
+import type { Evidence, Localized, NpmInfo, ReleaseInfo, RepoData, RepoMeta, RepoRef, TreeInfo } from "./types.js";
 import { daysBetween, looksLikeAgentArtifact, safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
 export const DEFAULT_MIN_PACKAGE_AGE_HOURS = 48;
@@ -75,21 +75,92 @@ function hasManifest(ctx: RuleContext): boolean {
   return (ctx.data.tree?.files ?? []).some((f) => MANIFESTS.test(f.path));
 }
 
+const CHECKSUM_OR_SIG_ASSET =
+  /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i;
+
+function isBotUploader(uploader: string | null): boolean {
+  return uploader !== null && /\[bot\]$/.test(uploader);
+}
+
+/**
+ * True when a single non-draft release has non-empty assets, all uploaded by a `[bot]` account,
+ * including both a checksum/signature asset and at least one non-checksum payload asset.
+ */
+function isCiBuiltRelease(rel: ReleaseInfo): boolean {
+  if (rel.draft || rel.assets.length === 0) return false;
+  let hasChecksum = false;
+  let hasPayload = false;
+  for (const a of rel.assets) {
+    if (!isBotUploader(a.uploader)) return false;
+    if (CHECKSUM_OR_SIG_ASSET.test(a.name)) hasChecksum = true;
+    else hasPayload = true;
+  }
+  return hasChecksum && hasPayload;
+}
+
 function ciBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
   if (ctx._ciBuiltReleases === undefined) ctx._ciBuiltReleases = computeCiBuiltReleases(ctx);
   return ctx._ciBuiltReleases;
 }
 
 function computeCiBuiltReleases(ctx: RuleContext): { ci: boolean; checksums: boolean } {
-  const rel = ctx.data.releases?.find((r) => !r.draft && r.assets.length > 0);
-  if (!rel) return { ci: false, checksums: false };
-  const ci = rel.assets.every((a) => a.uploader !== null && /\[bot\]$/.test(a.uploader));
-  const checksums = rel.assets.some((a) =>
-    /(\.sha(256|512)(sum)?|\.b2sum|\.sig|\.asc|\.intoto\.jsonl|(^|[_.-])(sha(256|512)sums?|shasums?\d*|checksums?)(\.txt)?)$/i.test(
-      a.name,
-    ),
+  const published = (ctx.data.releases ?? []).filter((r) => !r.draft && r.assets.length > 0);
+  if (published.length === 0) return { ci: false, checksums: false };
+  const ci = published.every(
+    (r) =>
+      r.assets.every((a) => isBotUploader(a.uploader)) && r.assets.some((a) => !CHECKSUM_OR_SIG_ASSET.test(a.name)),
   );
+  const checksums = ci && published.every((r) => isCiBuiltRelease(r));
   return { ci, checksums };
+}
+
+/**
+ * Verifies that a `repo-release` link targets a specific release asset on GitHub whose release
+ * passes `isCiBuiltRelease` and contains a bot-uploaded asset matching the linked filename.
+ * `/archive/` and `codeload.github.com` URLs serve git tree snapshots and are never exempted here.
+ */
+function isVerifiedCiReleaseLink(ctx: RuleContext, link: ReadmeLink): boolean {
+  if (link.location !== "repo-release") return false;
+  let u: URL;
+  try {
+    u = new URL(link.url);
+  } catch {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return false;
+
+  const segments = u.pathname.split("/");
+  if (segments.length < 7 || segments[3]?.toLowerCase() !== "releases") return false;
+
+  const fourth = segments[4]?.toLowerCase();
+  let rel: ReleaseInfo | undefined;
+  let assetName: string;
+
+  try {
+    if (fourth === "download") {
+      const rawTagParts = segments.slice(5, -1);
+      const rawAsset = segments[segments.length - 1] ?? "";
+      if (rawTagParts.length === 0 || !rawAsset) return false;
+      const tag = rawTagParts.map((part) => decodeURIComponent(part)).join("/");
+      assetName = decodeURIComponent(rawAsset);
+      if (!tag || !assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && r.tagName === tag);
+    } else if (fourth === "latest" && segments[5]?.toLowerCase() === "download" && segments.length === 7) {
+      const rawAsset = segments[6] ?? "";
+      if (!rawAsset) return false;
+      assetName = decodeURIComponent(rawAsset);
+      if (!assetName) return false;
+      rel = ctx.data.releases?.find((r) => !r.draft && !r.prerelease);
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  if (!rel || !isCiBuiltRelease(rel)) return false;
+  return rel.assets.some((a) => a.name === assetName && isBotUploader(a.uploader));
 }
 
 /** Owner commits made after the copied history, or simply the owner's commits. */
@@ -160,12 +231,11 @@ function cachedRunAnywayHits(ctx: RuleContext): string[] {
  */
 function suspiciousArchiveLinks(ctx: RuleContext): ReadmeLink[] {
   if (ctx._suspiciousArchiveLinks !== undefined) return ctx._suspiciousArchiveLinks;
-  const { ci, checksums } = ciBuiltReleases(ctx);
   const selfOwners = ctx.selfOwners ?? [ctx.meta.owner.toLowerCase()];
   const established = isEstablished(ctx);
   const strongTrust = established && hasOrganicEngagement(ctx.meta);
   ctx._suspiciousArchiveLinks = (ctx.readme?.lureArchiveLinks ?? []).filter((l) => {
-    if (l.location === "repo-release" && ci && checksums) return false;
+    if (l.location === "repo-release" && isVerifiedCiReleaseLink(ctx, l)) return false;
     if (l.location === "ci-artifact" && l.linkOwner !== undefined && selfOwners.includes(l.linkOwner)) return false;
     if (
       l.location === "other-github" &&
