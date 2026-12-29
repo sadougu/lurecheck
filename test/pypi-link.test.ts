@@ -346,4 +346,32 @@ describe("PyPI mismatch guardrails and bounded manifest reads", () => {
       }),
     ).toBe(false);
   });
+
+  it("reads names after array elements and trailing comments", () => {
+    const pypi = { name: "real-pkg", repository: { owner: "acme", repo: "platform" }, latest: "1.0.0" };
+    for (const [path, text] of [
+      ["pyproject.toml", '[ project ] # metadata\nmatrix = [\n  ["a", "b"],\n]\nname = "real-pkg" # the name\n'],
+      ["setup.cfg", "[metadata] ; about\nname = real-pkg  # the name\n"],
+      ["setup.py", 'setup(\n    name="real-pkg",\n)\n'],
+    ] as const) {
+      expect(fileVouchesForPypi(pypi, { path, text }), path).toBe(true);
+    }
+  });
+
+  it("reads hostile manifests in linear time", () => {
+    const pypi = { name: "evil-pkg", repository: { owner: "acme", repo: "platform" }, latest: "1.0.0" };
+    const size = 512 * 1024;
+    for (const [name, path, text] of [
+      ["unclosed header", "pyproject.toml", `[${" ".repeat(size)}x`],
+      ["header with text after it", "pyproject.toml", `[a${" ".repeat(size)}] x`],
+      ["spaces in a value", "setup.cfg", `[metadata]\nname = a${" ".repeat(size)}b`],
+      ["calls left open", "setup.py", ";setup(".repeat(size / 7)],
+      ["commented calls on one line", "setup.py", `#${" setup(".repeat(size / 7)}`],
+      ["spaces after a name", "setup.py", `setup(name = a${" ".repeat(size)}b)`],
+    ] as const) {
+      const start = performance.now();
+      expect(fileVouchesForPypi(pypi, { path, text }), name).toBe(false);
+      expect(performance.now() - start, name).toBeLessThan(1000);
+    }
+  });
 });

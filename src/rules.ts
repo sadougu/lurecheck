@@ -982,6 +982,11 @@ export function pypiLinkFiles(data: RepoData): string[] {
   return files.slice(0, MAX_PYPI_LINK_FILES);
 }
 
+/*
+ * The files below come from the repository being checked, and one slow regex blocks the event loop, so the hook's own
+ * timeout cannot fire. Keep every pattern linear: no two unbounded repeats that can match the same characters.
+ */
+const MAX_SETUP_CALLS = 20;
 const PYPROJECT_NAME_SECTIONS = new Set(["project", "tool.poetry", "tool.flit.metadata"]);
 
 function parsePyprojectNames(text: string): string[] {
@@ -1003,10 +1008,12 @@ function parsePyprojectNames(text: string): string[] {
       if (second === -1) inMultilineString = delim;
       continue;
     }
-    const header = line.match(/^\[(\[?)\s*([^\]]+?)\s*\]\]?(?:\s*#.*)?$/);
-    if (header) {
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      // Anything else after the bracket is an element of a multi-line array, not a header.
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
       // Array-of-tables (`[[project.authors]]`) is never a package metadata section.
-      section = header[1] ? "" : header[2]!.replace(/\s+/g, "").toLowerCase();
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
       continue;
     }
     if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
@@ -1035,7 +1042,8 @@ function parseSetupCfgNames(text: string): string[] {
     if (!inMetadata) continue;
     const kv = line.match(/^name\s*[:=]\s*(.+)$/);
     if (!kv?.[1]) continue;
-    const rawVal = kv[1].replace(/\s+[#;].*$/, "").trim();
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
     const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
     if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
       names.push(unquoted);
@@ -1093,7 +1101,10 @@ function extractSetupCallTopLevel(text: string, openParenIdx: number): string {
 function parseSetupPyNames(text: string): string[] {
   const names: string[] = [];
   const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
   for (const match of text.matchAll(callRe)) {
+    // Every call left open is read to the end of the file. Real files have one or two.
+    if (++calls > MAX_SETUP_CALLS) break;
     const idx = match.index ?? 0;
     const lineStart = text.lastIndexOf("\n", idx) + 1;
     if (text.slice(lineStart, idx).includes("#")) continue;

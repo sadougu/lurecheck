@@ -138,13 +138,6 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedPackageWithoutRepo(ecosystem: Ecosystem): Localized {
-  return {
-    en: `The ${ecosystem} package does not name a GitHub repository, so its source cannot be checked.`,
-    zh: `该 ${ecosystem} 包没有写明对应的 GitHub 仓库，因此无法检查其来源。`,
-  };
-}
-
 export function localizedNpmWithoutRepo(opts: {
   host?: string;
   latest: string | null;

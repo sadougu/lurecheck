@@ -4326,6 +4326,7 @@ function pypiLinkFiles(data) {
   const files = [...primaryRoot ? [primaryRoot] : [], ...nested.map((f) => f.path), ...extraRoots];
   return files.slice(0, MAX_PYPI_LINK_FILES);
 }
+var MAX_SETUP_CALLS = 20;
 var PYPROJECT_NAME_SECTIONS = /* @__PURE__ */ new Set(["project", "tool.poetry", "tool.flit.metadata"]);
 function parsePyprojectNames(text) {
   const names = [];
@@ -4346,9 +4347,10 @@ function parsePyprojectNames(text) {
       if (second === -1) inMultilineString = delim;
       continue;
     }
-    const header = line.match(/^\[(\[?)\s*([^\]]+?)\s*\]\]?(?:\s*#.*)?$/);
-    if (header) {
-      section = header[1] ? "" : header[2].replace(/\s+/g, "").toLowerCase();
+    if (line.startsWith("[")) {
+      const end = line.indexOf("]");
+      if (end === -1 || !/^\]?\s*(?:#|$)/.test(line.slice(end + 1))) continue;
+      section = line[1] === "[" ? "" : line.slice(1, end).replace(/\s+/g, "").toLowerCase();
       continue;
     }
     if (!PYPROJECT_NAME_SECTIONS.has(section)) continue;
@@ -4375,7 +4377,8 @@ function parseSetupCfgNames(text) {
     if (!inMetadata) continue;
     const kv = line.match(/^name\s*[:=]\s*(.+)$/);
     if (!kv?.[1]) continue;
-    const rawVal = kv[1].replace(/\s+[#;].*$/, "").trim();
+    const comment = kv[1].search(/\s[#;]/);
+    const rawVal = (comment === -1 ? kv[1] : kv[1].slice(0, comment)).trim();
     const unquoted = rawVal.match(/^"([^"]+)"$/)?.[1] ?? rawVal.match(/^'([^']+)'$/)?.[1] ?? rawVal;
     if (unquoted && /^[a-z0-9][a-z0-9._-]*$/i.test(unquoted)) {
       names.push(unquoted);
@@ -4431,7 +4434,9 @@ function extractSetupCallTopLevel(text, openParenIdx) {
 function parseSetupPyNames(text) {
   const names = [];
   const callRe = /(?:^|[^\w.])(?:(?:setuptools|distutils\.core)\.)?setup\s*\(/gm;
+  let calls = 0;
   for (const match of text.matchAll(callRe)) {
+    if (++calls > MAX_SETUP_CALLS) break;
     const idx = match.index ?? 0;
     const lineStart = text.lastIndexOf("\n", idx) + 1;
     if (text.slice(lineStart, idx).includes("#")) continue;
