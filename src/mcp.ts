@@ -8,7 +8,8 @@ import { extractTargetsDetailed } from "./parse-command.js";
 import { detectLang, formatResult, formatScanReport, VERDICT_LABEL } from "./report.js";
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
-import type { CheckResult, Evidence, Lang, ScanReport, Target } from "./types.js";
+import { formatTargetLabel } from "./target.js";
+import type { CheckResult, Evidence, Lang, ScanReport } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
 const READ_ONLY_ANNOTATIONS = {
@@ -156,10 +157,6 @@ const scanReportOutputShape = {
 };
 
 const MAX_COMMAND_TARGETS = 5;
-
-function formatTargetId(t: Target): string {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 
 const MAX_DATA_ITEMS = 10;
 const MAX_DATA_DEPTH = 3;
@@ -337,7 +334,7 @@ export function createServer(checker = new Checker(checkerOptionsFromEnv())): Mc
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       const textParts = results.map((r) => formatResult(r, activeLang, false));
-      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetLabel(t)));
       if (truncated) {
         const warning =
           activeLang === "zh"
