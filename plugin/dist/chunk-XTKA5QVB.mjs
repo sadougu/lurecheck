@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-V6QP2CKY.mjs";
+} from "./chunk-SX6ZUUD6.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -1095,11 +1095,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-KPRDMBY7.mjs");
+      const { runHook } = await import("./hook-NPJT6R7C.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-LMMUICXW.mjs");
+      const { runMcpServer } = await import("./mcp-S4SEOOBM.mjs");
       await runMcpServer();
       return -1;
     }

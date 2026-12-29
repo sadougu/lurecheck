@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-V6QP2CKY.mjs";
+} from "./chunk-SX6ZUUD6.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,

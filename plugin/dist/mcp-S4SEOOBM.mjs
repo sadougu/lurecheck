@@ -2,13 +2,13 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-7AXDWJVU.mjs";
+} from "./chunk-XTKA5QVB.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-V6QP2CKY.mjs";
+} from "./chunk-SX6ZUUD6.mjs";
 import {
   Checker,
   VERDICT_RANK,
