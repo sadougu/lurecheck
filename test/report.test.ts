@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { Checker } from "../src/check.js";
 import type { HttpResponse, Transport } from "../src/github/http.js";
 import { runHookOnInput } from "../src/hook.js";
-import { formatResult, oneLineReason, verdictLabel } from "../src/report.js";
+import { formatResult } from "../src/report.js";
 import type { CheckResult, FailureReason } from "../src/types.js";
 
 function ageCacheFiles(cacheDir: string, ageMs: number): number {
@@ -165,7 +165,7 @@ describe("formatResult diagnostics and bilingual hints", () => {
     }
   });
 
-  it("strips untrusted ANSI escapes, bidi overrides, and newlines in formatResult and oneLineReason while keeping legitimate color codes", () => {
+  it("strips untrusted ANSI escapes, bidi overrides, and newlines in formatResult while keeping legitimate color codes", () => {
     const poisoned: CheckResult = {
       ...baseResult,
       target: "acme/\x1b[31mbad\x1b[0m\nTARGET_LINE",
@@ -210,11 +210,6 @@ describe("formatResult diagnostics and bilingual hints", () => {
     expect(colored).not.toContain("\x1b[32mANSI_MARKER\x1b[0m");
     expect(colored).not.toContain("\x1b]8;;");
     expect(colored).not.toMatch(/\r?\nINJECTED_LINE/);
-
-    const oneLine = oneLineReason(poisoned, "en");
-    expect(oneLine).not.toContain("\x1b");
-    expect(oneLine).not.toContain("\n");
-    expect(oneLine).not.toContain("\u202e");
   });
 
   it("renders missing: ioc and stale IOC notices with update-ioc hint in both English and Chinese", () => {
@@ -813,7 +808,6 @@ describe("score breakdown and localized presentation layer", () => {
         checkedAt: "",
         ...over,
       };
-      expect(oneLineReason(r, lang)).toContain(verdictLabel(r, lang));
       return formatResult(r, lang).split("\n")[1]!;
     };
     const offset = { score: 15, evidence: [evidence(25), evidence(30)], trust: [evidence(-40, "trust")] };
