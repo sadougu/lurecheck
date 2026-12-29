@@ -2,13 +2,13 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-32IDBK5X.mjs";
+} from "./chunk-ML4BB4KT.mjs";
 import {
   VERDICT_LABEL,
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-O2BSCTAA.mjs";
+} from "./chunk-7KGWUMA6.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -17,10 +17,11 @@ import {
   __toESM,
   checkerOptionsFromEnv,
   extractTargetsDetailed,
+  formatTargetLabel,
   localizeCheckError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-AVGWE7OK.mjs";
+} from "./chunk-U2IMPBJN.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36773,9 +36774,6 @@ var scanReportOutputShape = {
   uncheckedTargets: external_exports.array(external_exports.string())
 };
 var MAX_COMMAND_TARGETS = 5;
-function formatTargetId(t) {
-  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
-}
 var MAX_DATA_ITEMS = 10;
 var MAX_DATA_DEPTH = 3;
 function boundedData(value, depth = 0) {
@@ -36916,7 +36914,7 @@ function createServer(checker = new Checker(checkerOptionsFromEnv())) {
       }
       const results = await Promise.all(targets.map((t) => checker.check(t)));
       const textParts = results.map((r) => formatResult(r, activeLang, false));
-      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetId(t)));
+      const uncheckedIds = uncheckedTargets.map((t) => sanitizeInlineText(formatTargetLabel(t)));
       if (truncated) {
         const warning = activeLang === "zh" ? `\u8B66\u544A\uFF1A\u547D\u4EE4\u5305\u542B ${totalCount} \u4E2A\u72EC\u7ACB\u76EE\u6807\uFF0C\u4EC5\u68C0\u67E5\u4E86\u524D ${targets.length} \u4E2A\u3002\u672A\u68C0\u67E5\u7684\u76EE\u6807\uFF08${uncheckedIds.length} \u4E2A\uFF09\uFF1A${uncheckedIds.join("\u3001")}\u3002\u8FD0\u884C\u524D\u8BF7\u4F7F\u7528 check_repo \u68C0\u67E5\u5269\u4F59\u76EE\u6807\u3002` : `WARNING: Command contains ${totalCount} unique targets; only the first ${targets.length} were checked. Unchecked targets (${uncheckedIds.length}): ${uncheckedIds.join(", ")}. Check them with check_repo before running this command.`;
         textParts.push(warning);
