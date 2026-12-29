@@ -12,7 +12,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-BZZW552M.mjs";
+} from "./chunk-Y6EFIH2E.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {

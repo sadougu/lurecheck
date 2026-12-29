@@ -3,7 +3,7 @@ import {
   detectLang,
   resultSubject,
   scanLocalConfigs
-} from "./chunk-DRVH75NF.mjs";
+} from "./chunk-5FHDZTXH.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -20,7 +20,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-BZZW552M.mjs";
+} from "./chunk-Y6EFIH2E.mjs";
 
 // src/hook-adapters.ts
 var VALID_AGENTS = ["claude", "codex", "cursor", "copilot", "gemini"];
