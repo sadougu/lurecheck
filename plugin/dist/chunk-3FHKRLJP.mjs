@@ -940,6 +940,9 @@ function parseTarget(input) {
   if (npm?.[1]) return { kind: "npm", name: npm[1].toLowerCase(), raw };
   return null;
 }
+function formatTargetLabel(t) {
+  return t.kind === "github" ? `${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`;
+}
 function refKey(ref) {
   return `${ref.owner}/${ref.repo}`.toLowerCase();
 }
@@ -4636,6 +4639,7 @@ export {
   githubWebUrlRef,
   githubRefFromString,
   parseTarget,
+  formatTargetLabel,
   refKey,
   extractTargetsDetailed,
   extractTargetsFromArgvDetailed,
