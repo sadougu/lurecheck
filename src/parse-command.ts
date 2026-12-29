@@ -1143,38 +1143,60 @@ function analyzeSegment(tokens: string[], out: Target[], opts: { skipCommon: boo
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb) && depth < 3) {
-    const isPs = verb === "powershell" || verb === "pwsh";
-    let psValueFlag = false;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === "<<<") {
-        if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
-        return;
-      }
-      if (a === "--") break;
-      const isCmdFlag = isPs ? /^-(c|command)$/i.test(a) : /^-[a-z]*c[a-z]*$/i.test(a);
-      if (isCmdFlag) {
-        let next = i + 1;
-        if (!isPs && args[next] === "--") next++;
-        if (args[next]) {
-          const script = isPs ? args.slice(next).join(" ") : args[next]!;
-          analyzeScript(script, out, opts, depth + 1);
+    if (verb === "powershell" || verb === "pwsh") {
+      let psValueFlag = false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
+          return;
         }
-        // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
-        // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
-        if (psValueFlag) break;
+        if (a === "--") break;
+        if (/^-(c|command)$/i.test(a)) {
+          const next = i + 1;
+          if (args[next]) {
+            analyzeScript(args.slice(next).join(" "), out, opts, depth + 1);
+          }
+          // `-ep bypass` / `-w hidden` one-liners are the usual lure form, so do not stop at known commands:
+          // the check below also finds a GitHub URL held in a variable (`$u = '…'; iwr $u`).
+          if (psValueFlag) break;
+          return;
+        }
+        if (PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
+          psValueFlag = true;
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-")) break;
+      }
+    } else {
+      let hasCmdFlag = false;
+      let cmdIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "<<<") {
+          if (args[i + 1]) analyzeScript(args[i + 1]!, out, opts, depth + 1);
+          return;
+        }
+        if (a === "--" || a === "-") {
+          cmdIndex = i + 1;
+          break;
+        }
+        if (!a.startsWith("-") && !a.startsWith("+")) {
+          cmdIndex = i;
+          break;
+        }
+        if (/^-[a-z]*c[a-z]*$/i.test(a)) {
+          hasCmdFlag = true;
+        }
+        if (SHELL_VALUE_FLAGS.has(a) || /^[+-][a-z]*o$/i.test(a)) {
+          i++;
+        }
+      }
+      if (hasCmdFlag && cmdIndex !== -1 && args[cmdIndex]) {
+        analyzeScript(args[cmdIndex]!, out, opts, depth + 1);
         return;
       }
-      if (isPs && PS_VALUE_FLAG.test(a) && !args[i + 1]?.startsWith("-")) {
-        psValueFlag = true;
-        i++;
-        continue;
-      }
-      if (!isPs && SHELL_VALUE_FLAGS.has(a)) {
-        i++;
-        continue;
-      }
-      if (!a.startsWith("-") && !(!isPs && a.startsWith("+"))) break;
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
