@@ -316,6 +316,8 @@ const RUNNER_BOOLEAN_FLAGS = new Set([
 ]);
 
 const RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+const RUNNER_SHORT_CALL_RE = /^-[yqsgDSPOEBfladn]+c$/;
+const RUNNER_SHORT_CALL_EQ_RE = /^-[yqsgDSPOEBfladn]+c=/;
 
 function isKnownBooleanFlag(arg: string, booleanFlags?: ReadonlySet<string>): boolean {
   if (!booleanFlags) return false;
@@ -359,6 +361,7 @@ interface PackageManagerDescriptor {
   runnerSubcommands: ReadonlySet<string>;
   runnerPreValueFlags: ReadonlySet<string>;
   allowPreShortPackageFlag: boolean;
+  allowCallFlag: boolean;
   installSubcommands: ReadonlySet<string>;
   createSubcommands: ReadonlySet<string>;
   createValueFlags: ReadonlySet<string>;
@@ -366,6 +369,7 @@ interface PackageManagerDescriptor {
 
 const PM_INSTALL_SUBS = words("install i add a isntall global");
 const RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+const NPM_RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-c", "--call"]);
 const RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 const NPM_CREATE_VALUE_FLAGS = new Set([
   ...RUNNER_VALUE_FLAGS,
@@ -382,9 +386,10 @@ const NPM_CREATE_VALUE_FLAGS = new Set([
 const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
   npm: {
     runnerSubcommands: words("exec x"),
-    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
-    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package`, `-c`, and `--call` consume the next token before `exec`/`x`.
+    runnerPreValueFlags: NPM_RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
     allowPreShortPackageFlag: false,
+    allowCallFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS,
@@ -393,6 +398,7 @@ const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
     runnerSubcommands: words("dlx"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -401,6 +407,7 @@ const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
     runnerSubcommands: words("dlx"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -409,6 +416,7 @@ const PACKAGE_MANAGER_DESCRIPTORS: Record<string, PackageManagerDescriptor> = {
     runnerSubcommands: words("x"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS,
@@ -1400,9 +1408,35 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
 
-/** Explicit `--package` / `-p` flags placed before a package-manager runner subcommand (`exec`, `x`, `dlx`). */
-function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, allowShortValue: boolean): string[] {
+/** Consumes `-c`, `--call`, `-c=…`, `--call=…`, or bundled short flags ending in `c` (e.g. `-yc`). */
+function consumeCallFlag(args: string[], i: number, callScripts: string[]): number | null {
+  const a = args[i]!;
+  if (a === "-c" || a === "--call" || RUNNER_SHORT_CALL_RE.test(a)) {
+    if (args[i + 1]) callScripts.push(args[i + 1]!);
+    return args[i + 1] !== undefined ? i + 1 : i;
+  }
+  if (a.startsWith("--call=")) {
+    const val = a.slice(7);
+    if (val) callScripts.push(val);
+    return i;
+  }
+  if (a.startsWith("-c=") || RUNNER_SHORT_CALL_EQ_RE.test(a)) {
+    const val = a.slice(a.indexOf("=") + 1);
+    if (val) callScripts.push(val);
+    return i;
+  }
+  return null;
+}
+
+/** Explicit `--package` / `-p` flags (and `-c` / `--call` scripts for npm) placed before a runner subcommand. */
+function preSubcommandPackages(
+  args: string[],
+  valueFlags: ReadonlySet<string>,
+  allowShortValue: boolean,
+  allowCallFlag: boolean,
+): { explicit: string[]; callScripts: string[] } {
   const explicit: string[] = [];
+  const callScripts: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--") break;
@@ -1416,17 +1450,28 @@ function preSubcommandPackages(args: string[], valueFlags: ReadonlySet<string>, 
       if (val) explicit.push(val);
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
+    } else if (allowCallFlag) {
+      const next = consumeCallFlag(args, i, callScripts);
+      if (next !== null) {
+        i = next;
+      } else if (a === "<<<" || valueFlags.has(a)) {
+        i++;
+      }
     } else if (a === "<<<" || valueFlags.has(a)) {
       i++;
     }
   }
-  return explicit;
+  return { explicit, callScripts };
 }
 
-/** npx/bunx/pnpm dlx: returns candidate packages with their position, plus explicit `-p`/`--package` specs. */
-function runnerPackage(args: string[]): { candidates: { pkg: string; index: number }[]; explicit: string[] } {
+/** npx/bunx/pnpm dlx: returns candidate packages with their position, explicit `-p`/`--package` specs, and `-c`/`--call` scripts. */
+function runnerPackage(
+  args: string[],
+  allowCallFlag = false,
+): { candidates: { pkg: string; index: number }[]; explicit: string[]; callScripts: string[] } {
   const explicit: string[] = [];
   const candidates: { pkg: string; index: number }[] = [];
+  const callScripts: string[] = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -1442,22 +1487,28 @@ function runnerPackage(args: string[]): { candidates: { pkg: string; index: numb
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
       prevUnknownFlag = false;
-    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
-      i++;
-      prevUnknownFlag = false;
     } else if (a === "--") {
       if (args[i + 1]) candidates.push({ pkg: args[i + 1]!, index: i + 1 });
       break;
-    } else if (a.startsWith("-")) {
-      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, index: i });
-      if (!prevUnknownFlag) break;
-      // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
-      prevUnknownFlag = false;
+      const next = allowCallFlag ? consumeCallFlag(args, i, callScripts) : null;
+      if (next !== null) {
+        i = next;
+        prevUnknownFlag = false;
+      } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+        i++;
+        prevUnknownFlag = false;
+      } else if (a.startsWith("-")) {
+        prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+      } else {
+        candidates.push({ pkg: a, index: i });
+        if (!prevUnknownFlag) break;
+        // The previous flag was unrecognized and had no `=`, so `a` might be its value; keep scanning.
+        prevUnknownFlag = false;
+      }
     }
   }
-  return { candidates, explicit };
+  return { candidates, explicit, callScripts };
 }
 
 /** Splits an `env -S` / `env --split-string` payload into argv tokens. */
@@ -2048,12 +2099,19 @@ function analyzeSegment(
   const runner =
     verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const preExplicit =
+    const allowCallFlag = verb === "npx" || (pm?.allowCallFlag ?? false);
+    const pre =
       pm && runnerSub
-        ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag)
-        : [];
-    const { candidates, explicit } = runnerPackage(runner);
-    const allExplicit = [...preExplicit, ...explicit];
+        ? preSubcommandPackages(
+            args.slice(0, runnerSub.index),
+            pm.runnerPreValueFlags,
+            pm.allowPreShortPackageFlag,
+            pm.allowCallFlag,
+          )
+        : { explicit: [], callScripts: [] };
+    const { candidates, explicit, callScripts } = runnerPackage(runner, allowCallFlag);
+    const allExplicit = [...pre.explicit, ...explicit];
+    const allCallScripts = [...pre.callScripts, ...callScripts];
     for (const e of allExplicit) packageTarget(e, out, opts);
     // Reading a tool's arguments once is enough, and keeps a command padded with thousands of flags from holding the hook
     // until it times out: the first occurrence already sees everything after the later ones.
@@ -2065,6 +2123,10 @@ function analyzeSegment(
         extractRunnerToolTarget(name, runner.slice(index + 1), out);
       }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
+    }
+    for (const script of allCallScripts) {
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
     }
     return;
   }
