@@ -521,7 +521,7 @@ function extractTargetsFromFrontmatter(frontmatter: string): {
     if (!FRONTMATTER_PROVENANCE_KEYS.has(key)) continue;
 
     if (key === "install") {
-      const detailed = extractTargetsDetailed(val, { skipCommon: true, limit: 10 });
+      const detailed = extractTargetsDetailed(val, { skipCommon: true, skipProjectInstalls: false, limit: 10 });
       targets.push(...detailed.targets);
       unchecked.push(...detailed.uncheckedTargets);
       continue;
@@ -632,7 +632,7 @@ export function parseSkillMarkdown(content: string): {
       .split(/\r?\n/)
       .map((l) => l.replace(/^\s*\$\s+/, ""))
       .join("\n");
-    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, limit: 10 });
+    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, skipProjectInstalls: false, limit: 10 });
     targets.push(...detailed.targets);
     unchecked.push(...detailed.uncheckedTargets);
   }
