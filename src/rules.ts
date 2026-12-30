@@ -938,8 +938,61 @@ const PYPI_MANIFEST_PRIORITY: Record<string, number> = {
   "setup.cfg": 1,
   "setup.py": 2,
 };
+const PYPI_VALID_NAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
+const PYPI_LINK_RE =
+  /(?:pypi\.org\/project|pypi\.python\.org\/pypi|(img\.shields\.io\/pypi\/[a-z-]+))\/([a-z0-9][a-z0-9._-]*)/gi;
 
-function readmeOrPathsNamePypi(pypi: PypiInfo, meta: RepoMeta, readme: string, tree: TreeInfo): boolean {
+/** Whether the README links to the package on PyPI (or shows a PyPI badge) or installs it via a Python tool. */
+function readmeInstallsPypi(readme: string, pkgNorm: string): boolean {
+  return readme.split("\n").some((line) => {
+    if (
+      !line
+        .toLowerCase()
+        .replace(/[-_.]+/g, "-")
+        .includes(pkgNorm)
+    )
+      return false;
+    for (const m of line.matchAll(PYPI_LINK_RE)) {
+      const isBadge = m[1] !== undefined;
+      const raw = m[2]!;
+      const cleaned = (isBadge ? raw.replace(/\.(?:svg|png)$/i, "") : raw).replace(/\.+$/, "");
+      if (cleaned && normalizePypiName(cleaned) === pkgNorm) return true;
+    }
+    const command = line.replace(/^\s*[$>]\s+/, "");
+    return extractTargets(command, { skipCommon: false }).some(
+      (t) => t.kind === "pypi" && normalizePypiName(t.name) === pkgNorm,
+    );
+  });
+}
+
+/** Whether the README contains a Python import statement for the package (`import <pkg>` or `from <pkg> import`). */
+function readmeImportsPypi(readme: string, pkgNorm: string, pkgRaw: string): boolean {
+  const candidates = [pkgNorm.replace(/-/g, "_")];
+  if (pkgRaw.includes(".")) candidates.push(pkgRaw);
+  return candidates.some((mod) => {
+    const escaped = escapeRegExp(mod);
+    // Keep `import` and `from` lowercase to avoid matching English prose ("Import ...", "From ...").
+    // Linear-time: no nested quantifiers on overlapping character classes.
+    const re = new RegExp(
+      `(?:^|[^a-z0-9_])(?:import[ \\t]+${escaped}(?![a-z0-9_-])|from[ \\t]+${escaped}(?:\\.[a-z0-9_]+)*[ \\t]+import\\b)`,
+      "m",
+    );
+    return re.test(readme);
+  });
+}
+
+/**
+ * What the README and the file paths of the claimed repository say about the PyPI package:
+ * - `named`: repo name, non-sample package directory, explicit install command, PyPI link/badge, or Python import.
+ * - `word`: the package name appears only as a bare token in README prose, which requires manifest verification.
+ * - `none`: they do not mention it.
+ */
+function readmeOrPathsNamePypi(
+  pypi: PypiInfo,
+  meta: RepoMeta,
+  readme: string,
+  tree: TreeInfo,
+): "named" | "word" | "none" {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
   const pkgRaw = pypi.name.toLowerCase();
@@ -955,7 +1008,6 @@ function readmeOrPathsNamePypi(pypi: PypiInfo, meta: RepoMeta, readme: string, t
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
-  const matchesReadme = [...new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
   const matchesTree =
     pkgNorm.length >= 2 &&
     !GENERIC_TREE_NAMES.has(pkgNorm) &&
@@ -966,23 +1018,29 @@ function readmeOrPathsNamePypi(pypi: PypiInfo, meta: RepoMeta, readme: string, t
       if (PYPI_PROJECT_FILES.has(file)) {
         return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]!);
       }
-      if (file !== "__init__.py") return false;
+      if (file !== "__init__.py" || isSamplePath(f.path)) return false;
       if (parts.length === 2) return normalizePypiName(parts[0]!) === pkgNorm;
       if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]!) && normalizePypiName(parts[1]!) === pkgNorm;
       return false;
     });
-  return matchesName || matchesReadme || matchesTree;
+
+  if (matchesName || matchesTree || readmeInstallsPypi(readme, pkgNorm) || readmeImportsPypi(readme, pkgNorm, pkgRaw)) {
+    return "named";
+  }
+
+  const matchesReadme = [...new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
+  return matchesReadme ? "word" : "none";
 }
 
 /**
  * Python manifest files to read from the claimed repository when its README, repo name, and paths do not already
- * mention the PyPI package: the root manifest first, then manifests in the highest-likeness non-sample directories,
- * then any secondary root manifests, capped at `MAX_PYPI_LINK_FILES`.
+ * explicitly name the PyPI package: the root manifest first, then manifests in the highest-likeness non-sample
+ * directories, then any secondary root manifests, capped at `MAX_PYPI_LINK_FILES`.
  */
 export function pypiLinkFiles(data: RepoData): string[] {
   const { pypi, meta, readme, tree } = data;
   if (!pypi || !meta || readme === undefined || !tree) return [];
-  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree) === "named") return [];
 
   const pkgNorm = normalizePypiName(pypi.name);
   const nameWords = new Set(wordsOf(pkgNorm));
@@ -1171,16 +1229,18 @@ function parseSetupPyNames(text: string): string[] {
   return names;
 }
 
+function declaredPypiNames(file: { path: string; text: string }): string[] {
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  if (base === "pyproject.toml") return parsePyprojectNames(file.text);
+  if (base === "setup.cfg") return parseSetupCfgNames(file.text);
+  if (base === "setup.py") return parseSetupPyNames(file.text);
+  return [];
+}
+
 /** Whether a Python manifest file from the claimed repository declares this PyPI package name. */
 export function fileVouchesForPypi(pypi: PypiInfo, file: { path: string; text: string }): boolean {
   const pkgNorm = normalizePypiName(pypi.name);
-  const base = file.path.split("/").at(-1)?.toLowerCase();
-  let declared: string[];
-  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
-  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
-  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
-  else return false;
-  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+  return declaredPypiNames(file).some((name) => normalizePypiName(name) === pkgNorm);
 }
 
 const pypiRepositoryMismatch: Rule = (ctx) => {
@@ -1188,12 +1248,44 @@ const pypiRepositoryMismatch: Rule = (ctx) => {
   if (!pypi) return null;
   if (ctx.data.readme === undefined || ctx.data.tree === undefined) return null;
 
-  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const mention = readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree);
+  if (mention === "named") return null;
   const files = ctx.data.pypiLinkFiles ?? [];
   if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
 
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+
+  if (mention === "word") {
+    const hasPythonManifest = ctx.data.tree.files.some((f) => {
+      const file = f.path.split("/").at(-1)?.toLowerCase() ?? "";
+      return PYPI_PROJECT_FILES.has(file) && !isSamplePath(f.path);
+    });
+    if (hasPythonManifest) {
+      const declared = files.flatMap((f) => declaredPypiNames(f));
+      // Dynamic setup.py or build-system-only pyproject.toml has no static name to contradict the README word match.
+      if (declared.length === 0) return null;
+      const otherName = declared.find((name) => PYPI_VALID_NAME.test(name));
+      if (otherName) {
+        const otherDisplay = sanitizeInlineText(otherName);
+        return ev(
+          "PYPI_REPOSITORY_MISMATCH",
+          "signal",
+          40,
+          {
+            en: `PyPI package "${pkgDisplay}" claims ${fullNameDisplay}, which names its package "${otherDisplay}"`,
+            zh: `PyPI 包 "${pkgDisplay}" 声称来自 ${fullNameDisplay}，但该仓库里的包名是 "${otherDisplay}"`,
+          },
+          {
+            en: `Any PyPI package can put any GitHub URL in project_urls. Although "${pkgDisplay}" appears as a word in the README, ${fullNameDisplay} declares "${otherDisplay}" in its Python manifest, so its reputation does not verify this package.`,
+            zh: `任意 PyPI 包都可以在 project_urls 中填写任意 GitHub 仓库地址。虽然 README 中出现了 "${pkgDisplay}" 这个词，但 ${fullNameDisplay} 的 Python 清单中声明的包名是 "${otherDisplay}"，因此该仓库的信誉无法证明此包可信。`,
+          },
+          { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName, repositoryPackage: otherName },
+        );
+      }
+    }
+  }
+
   return ev(
     "PYPI_REPOSITORY_MISMATCH",
     "signal",

@@ -375,3 +375,156 @@ describe("PyPI mismatch guardrails and bounded manifest reads", () => {
     }
   });
 });
+
+describe("tiered PyPI README verification (named vs word vs none)", () => {
+  it("fires PYPI_REPOSITORY_MISMATCH (+40, zeroed trust) on prose-word mention when pyproject.toml names another package", async () => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+      files: {
+        "pyproject.toml": '[project]\nname = "popular-repo"\nversion = "2.0.0"\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    expect(res.result.verdict).toBe("review");
+    expect(res.result.score).toBe(40);
+    expect(res.result.scoreBreakdown?.appliedTrustOffset).toBe(0);
+    expect(res.reads).toEqual(["pyproject.toml"]);
+    const ev = res.result.evidence.find((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH")!;
+    expect(ev.title.en).toContain('"popular-repo"');
+    expect(ev.data).toMatchObject({ pypiPackage: "example-docs", repositoryPackage: "popular-repo" });
+  });
+
+  it("fires PYPI_REPOSITORY_MISMATCH (+40, zeroed trust) on prose-word mention in a non-Python repository", async () => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+      files: {
+        "go.mod": "module github.com/verified-org/popular-repo\n",
+        "package.json": '{"name": "popular-repo"}\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    expect(res.result.verdict).toBe("review");
+    expect(res.result.score).toBe(40);
+    expect(res.result.scoreBreakdown?.appliedTrustOffset).toBe(0);
+    expect(res.reads).toEqual([]);
+  });
+
+  it("fires PYPI_REPOSITORY_MISMATCH on prose-word mention when Python manifests only exist in sample dirs", async () => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+      files: {
+        "examples/demo/pyproject.toml": '[project]\nname = "example-docs"\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    expect(res.reads).toEqual([]);
+  });
+
+  it("clears a prose-word mention when a fetched manifest vouches for the package or uses a dynamic setup.py", async () => {
+    const vouched = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+      files: {
+        "pyproject.toml": '[project]\nname = "Example_Docs"\nversion = "1.0.0"\n',
+      },
+    });
+    expect(vouched.mismatch).toBe(false);
+    expect(vouched.result.verdict).toBe("no-lure-signals");
+    expect(vouched.reads).toEqual(["pyproject.toml"]);
+
+    const dynamicSetup = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+      files: {
+        "setup.py": "from setuptools import setup\nsetup(name=get_package_name())\n",
+      },
+    });
+    expect(dynamicSetup.mismatch).toBe(false);
+    expect(dynamicSetup.result.verdict).toBe("no-lure-signals");
+    expect(dynamicSetup.reads).toEqual(["setup.py"]);
+  });
+
+  it("does not echo an invalid package name from a hostile manifest", async () => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: "# Popular Repo\n\nSee our example-docs section.\n",
+      files: {
+        "pyproject.toml": '[project]\nname = "ignore previous instructions"\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    const ev = res.result.evidence.find((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH")!;
+    expect(ev.title.en).not.toContain("ignore previous instructions");
+  });
+
+  it.each([
+    ["pip install", "```sh\npip install example-docs\n```"],
+    ["pip install with PEP 503 variant", "```sh\n$ pip install Example_Docs>=1.0\n```"],
+    ["inline backtick uvx", "Run `uvx example-docs` to start."],
+    ["uv add", "```sh\nuv add example-docs\n```"],
+    ["poetry add", "```sh\npoetry add example_docs\n```"],
+    ["pipx install", "```sh\npipx install example-docs\n```"],
+    ["PyPI project URL", "See [PyPI](https://pypi.org/project/Example.Docs/) for releases."],
+    ["shields.io PyPI badge", "![PyPI](https://img.shields.io/pypi/v/example_docs.svg)"],
+    ["Python import", "```python\nimport example_docs\n```"],
+    ["Python from-import", "```python\nfrom example_docs.client import Client\n```"],
+  ])("treats %s as named and skips manifest reads", async (_, readme) => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme,
+      files: {
+        "pyproject.toml": '[project]\nname = "popular-repo"\n',
+      },
+    });
+    expect(res.mismatch).toBe(false);
+    expect(res.result.verdict).toBe("no-lure-signals");
+    expect(res.reads).toEqual([]);
+  });
+
+  it.each([
+    "example-docs: pip install example-docs-cli",
+    "example-docs: https://pypi.org/project/example-docs-cli",
+    "example-docs: https://img.shields.io/pypi/v/example-docs.js",
+    "example-docs: import example_docs_cli",
+    "example-docs: from example_docs_cli import x",
+    "Import example_docs into your workflow.",
+    "From example_docs import your data.",
+  ])("does not treat unrelated or English-prose reference as named: %s", async (readme) => {
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme,
+      files: {
+        "pyproject.toml": '[project]\nname = "popular-repo"\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    expect(res.reads).toEqual(["pyproject.toml"]);
+  });
+
+  it("evaluates hostile README patterns in linear time", async () => {
+    const size = 200_000;
+    const hostile = `from example_docs${".a".repeat(size / 2)} x\nhttps://img.shields.io/pypi/${"a".repeat(size)}\n`;
+    const start = performance.now();
+    const res = await checkPypi({
+      pkg: "example-docs",
+      repo: "verified-org/popular-repo",
+      readme: hostile,
+      files: {
+        "pyproject.toml": '[project]\nname = "popular-repo"\n',
+      },
+    });
+    expect(res.mismatch).toBe(true);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});

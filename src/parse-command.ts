@@ -1259,6 +1259,17 @@ const UV_RUN_VALUE_FLAGS = new Set([
   ),
 ]);
 
+const UV_ADD_VALUE_FLAGS = new Set([
+  ...PIP_VALUE_FLAGS,
+  ...words("--extra --optional --package --script --bounds --rev --tag --branch --source"),
+]);
+
+const POETRY_VALUE_FLAGS = words("-C --directory -P --project");
+const POETRY_ADD_VALUE_FLAGS = words(
+  "-G --group -E --extras --python --platform --markers --source --git --rev --tag --branch --subdirectory " +
+    "-C --directory -P --project",
+);
+
 const PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 
 /** Extracts a PEP 503 normalized PyPI package name from a PEP 508 / uvx spec, or null for paths/URLs. */
@@ -2018,6 +2029,22 @@ function analyzeSegment(
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
       if (second?.value === "install" && !opts.skipCommon) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "add" && !opts.skipCommon) {
+      for (const a of positionalArgs(args.slice(first.index + 1), UV_ADD_VALUE_FLAGS)) {
+        pypiTarget(a, out, opts);
+      }
+      return;
+    }
+  }
+
+  if (verb === "poetry") {
+    const first = findFirstPositional(args, POETRY_VALUE_FLAGS);
+    if (first?.value === "add" && !opts.skipCommon) {
+      for (const a of positionalArgs(args.slice(first.index + 1), POETRY_ADD_VALUE_FLAGS)) {
+        pypiTarget(a, out, opts);
       }
       return;
     }
