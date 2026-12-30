@@ -232,6 +232,27 @@ export function localizedScanUnsupportedPathType(rawPath: string): Localized {
   };
 }
 
+export function localizedScanNotRegularFile(): Localized {
+  return {
+    en: "not a regular file",
+    zh: "不是常规文件",
+  };
+}
+
+function formatByteLimit(maxBytes: number): string {
+  if (maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MiB`;
+  if (maxBytes % 1024 === 0) return `${maxBytes / 1024} KiB`;
+  return `${maxBytes} bytes`;
+}
+
+export function localizedScanFileTooLarge(maxBytes: number): Localized {
+  const limit = formatByteLimit(maxBytes);
+  return {
+    en: `file exceeds maximum size limit (${limit})`,
+    zh: `文件超过最大大小限制（${limit}）`,
+  };
+}
+
 export function localizedConfigTopLevelObjectError(): Localized {
   return {
     en: "expected an object at the top level",

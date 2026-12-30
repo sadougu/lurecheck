@@ -905,6 +905,24 @@ function localizedScanUnsupportedPathType(rawPath) {
     zh: `\u4E0D\u652F\u6301\u7684\u8DEF\u5F84\u7C7B\u578B\uFF08\u65E2\u4E0D\u662F\u6587\u4EF6\u4E5F\u4E0D\u662F\u76EE\u5F55\uFF09\uFF1A${rawPath}`
   };
 }
+function localizedScanNotRegularFile() {
+  return {
+    en: "not a regular file",
+    zh: "\u4E0D\u662F\u5E38\u89C4\u6587\u4EF6"
+  };
+}
+function formatByteLimit(maxBytes) {
+  if (maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MiB`;
+  if (maxBytes % 1024 === 0) return `${maxBytes / 1024} KiB`;
+  return `${maxBytes} bytes`;
+}
+function localizedScanFileTooLarge(maxBytes) {
+  const limit = formatByteLimit(maxBytes);
+  return {
+    en: `file exceeds maximum size limit (${limit})`,
+    zh: `\u6587\u4EF6\u8D85\u8FC7\u6700\u5927\u5927\u5C0F\u9650\u5236\uFF08${limit}\uFF09`
+  };
+}
 function localizedConfigTopLevelObjectError() {
   return {
     en: "expected an object at the top level",
@@ -6557,6 +6575,8 @@ export {
   localizedConfigSyntaxError,
   localizedScanPathNotFound,
   localizedScanUnsupportedPathType,
+  localizedScanNotRegularFile,
+  localizedScanFileTooLarge,
   localizedConfigTopLevelObjectError,
   localizedUnexpectedContentError,
   localizedScanCwdEmpty,
