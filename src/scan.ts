@@ -1,4 +1,15 @@
-import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  type Dirent,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  type Stats,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Checker } from "./check.js";
@@ -8,6 +19,8 @@ import {
   localizedScanCwdEmpty,
   localizedScanCwdNotDirectory,
   localizedScanCwdNotFound,
+  localizedScanFileTooLarge,
+  localizedScanNotRegularFile,
   localizedScanPathNotFound,
   localizedScanUnsupportedPathType,
   localizedUnexpectedContentError,
@@ -133,11 +146,76 @@ function projectCandidates(cwd: string): CandidatePath[] {
   ];
 }
 
+/** Maximum byte sizes for locally scanned files to prevent unbounded reads. */
+export const MAX_MCP_CONFIG_BYTES = 1024 * 1024;
+export const MAX_SKILL_MD_BYTES = 1024 * 1024;
+export const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
 function safeStat(p: string) {
   try {
     return statSync(p);
   } catch {
     return null;
+  }
+}
+
+function hasNonDirectoryEntry(p: string): boolean {
+  const st = safeStat(p);
+  return Boolean(st && !st.isDirectory());
+}
+
+/**
+ * Opens a file non-blockingly (where supported), verifies it is a regular file within `maxBytes`,
+ * and reads at most `maxBytes + 1` bytes in bounded chunks so FIFOs, device files, and oversized
+ * files cannot hang or exhaust memory.
+ */
+function readBoundedRegularFile(filePath: string, maxBytes: number): string {
+  const openFlags =
+    process.platform !== "win32" && typeof constants.O_NONBLOCK === "number"
+      ? constants.O_RDONLY | constants.O_NONBLOCK
+      : constants.O_RDONLY;
+
+  let fd: number;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EISDIR" || code === "ENXIO" || code === "EOPNOTSUPP") {
+      throw new ScanPathError(localizedScanNotRegularFile());
+    }
+    throw err;
+  }
+
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new ScanPathError(localizedScanNotRegularFile());
+    }
+    if (st.size > maxBytes) {
+      throw new ScanPathError(localizedScanFileTooLarge(maxBytes));
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const readLimit = maxBytes + 1;
+    const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, readLimit));
+
+    while (totalBytes < readLimit) {
+      const toRead = Math.min(buf.length, readLimit - totalBytes);
+      const bytesRead = readSync(fd, buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        throw new ScanPathError(localizedScanFileTooLarge(maxBytes));
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+
+    return Buffer.concat(chunks, totalBytes).toString("utf8");
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -150,7 +228,7 @@ function canonicalPath(p: string): string {
 }
 
 function isSkillDirectory(dir: string): boolean {
-  return existsSync(join(dir, "SKILL.md")) || existsSync(join(dir, ".git", "config"));
+  return hasNonDirectoryEntry(join(dir, "SKILL.md")) || hasNonDirectoryEntry(join(dir, ".git", "config"));
 }
 
 function collectSkillDirsFromRoot(rootDir: string, agent: string, seen: Set<string>, out: DiscoveredSource[]): void {
@@ -194,7 +272,7 @@ export function discoverLocalSources(opts: DiscoverOptions = {}): DiscoveredSour
     const st = safeStat(c.path);
     if (!st) continue;
     if (c.kind === "mcp-config") {
-      if (!st.isFile()) continue;
+      if (st.isDirectory()) continue;
       const key = canonicalPath(c.path);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -239,7 +317,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
 
     if (st.isDirectory()) {
       // If the directory directly contains SKILL.md, treat it as a skill directory.
-      if (existsSync(join(full, "SKILL.md"))) {
+      if (hasNonDirectoryEntry(join(full, "SKILL.md"))) {
         pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
         continue;
       }
@@ -249,7 +327,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
       for (const c of projectCandidates(full)) {
         const cst = safeStat(c.path);
         if (!cst) continue;
-        if (c.kind === "mcp-config" && cst.isFile()) {
+        if (c.kind === "mcp-config" && !cst.isDirectory()) {
           pushUnique({ path: c.path, agent: c.agent, kind: "mcp-config" });
         } else if (c.kind === "skills-root" && cst.isDirectory()) {
           collectSkillDirsFromRoot(c.path, c.agent, seen, out);
@@ -260,7 +338,7 @@ export function resolveExplicitSources(paths: string[], cwd: string = process.cw
       collectSkillDirsFromRoot(full, "Skill", seen, out);
 
       // Fallback: if nothing else was found and the directory has `.git/config`, treat it as a skill repo.
-      if (out.length === beforeCount && existsSync(join(full, ".git", "config"))) {
+      if (out.length === beforeCount && hasNonDirectoryEntry(join(full, ".git", "config"))) {
         pushUnique({ path: full, agent: "Skill", kind: "skill-dir" });
       }
       continue;
@@ -649,7 +727,7 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
   let localMarkdown: string | undefined;
 
   if (source.kind === "skill-file") {
-    const md = readFileSync(source.path, "utf8");
+    const md = readBoundedRegularFile(source.path, MAX_SKILL_MD_BYTES);
     localMarkdown = md;
     const parsed = parseSkillMarkdown(md);
     skillName = parsed.name ?? basename(dirname(source.path));
@@ -658,26 +736,28 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
 
     // Also check sibling .git/config if SKILL.md sits inside a git repo.
     const gitCfg = join(dirname(source.path), ".git", "config");
-    if (existsSync(gitCfg)) {
+    if (hasNonDirectoryEntry(gitCfg)) {
       try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
+        targets.push(...extractTargetsFromGitConfig(readBoundedRegularFile(gitCfg, MAX_GIT_CONFIG_BYTES)));
+      } catch (err) {
+        if (err instanceof ScanPathError) throw err;
         /* ignore unreadable .git/config */
       }
     }
   } else {
     skillName = basename(source.path);
     const gitCfg = join(source.path, ".git", "config");
-    if (existsSync(gitCfg)) {
+    if (hasNonDirectoryEntry(gitCfg)) {
       try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
+        targets.push(...extractTargetsFromGitConfig(readBoundedRegularFile(gitCfg, MAX_GIT_CONFIG_BYTES)));
+      } catch (err) {
+        if (err instanceof ScanPathError) throw err;
         /* ignore unreadable .git/config */
       }
     }
     const skillMd = join(source.path, "SKILL.md");
-    if (existsSync(skillMd)) {
-      const md = readFileSync(skillMd, "utf8");
+    if (hasNonDirectoryEntry(skillMd)) {
+      const md = readBoundedRegularFile(skillMd, MAX_SKILL_MD_BYTES);
       localMarkdown = md;
       const parsed = parseSkillMarkdown(md);
       if (parsed.name) skillName = parsed.name;
@@ -717,7 +797,7 @@ function readFailure(err: unknown): Localized {
 
 function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
   if (source.kind === "skill-dir" || source.kind === "skill-file") return parseSkillSource(source);
-  const content = readFileSync(source.path, "utf8");
+  const content = readBoundedRegularFile(source.path, MAX_MCP_CONFIG_BYTES);
   const toml = extname(source.path).toLowerCase() === ".toml";
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }

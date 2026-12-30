@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,9 @@ import { formatScanReport } from "../src/report.js";
 import {
   discoverLocalSources,
   extractTargetsFromGitConfig,
+  MAX_GIT_CONFIG_BYTES,
+  MAX_MCP_CONFIG_BYTES,
+  MAX_SKILL_MD_BYTES,
   parseSkillMarkdown,
   ScanPathError,
   scanLocalConfigs,
@@ -1006,5 +1010,125 @@ args = [
         reason: "local-only",
       },
     ]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects non-regular files (FIFO SKILL.md and symlinks to /dev/zero) into report.unreadable without hanging",
+    async () => {
+      const dir = makeTempDir("lurecheck-nonregular-");
+      const fifoSkillDir = join(dir, ".claude", "skills", "fifo-skill");
+      mkdirSync(fifoSkillDir, { recursive: true });
+      execFileSync("mkfifo", [join(fifoSkillDir, "SKILL.md")]);
+
+      const devZeroSkillDir = join(dir, ".claude", "skills", "devzero-skill");
+      mkdirSync(devZeroSkillDir, { recursive: true });
+      symlinkSync("/dev/zero", join(devZeroSkillDir, "SKILL.md"));
+
+      symlinkSync("/dev/zero", join(dir, ".mcp.json"));
+
+      // Symlink to a valid regular SKILL.md must continue to work.
+      const realSkill = writeNested(dir, "real-skill.md", "---\nname: valid-linked-skill\n---\n\nSafe content.\n");
+      const validLinkDir = join(dir, ".claude", "skills", "valid-link");
+      mkdirSync(validLinkDir, { recursive: true });
+      symlinkSync(realSkill, join(validLinkDir, "SKILL.md"));
+
+      const { checker, calls } = stubChecker();
+      const report = await scanLocalConfigs(checker, { scope: "project", cwd: dir, homeDir: dir });
+
+      expect(calls).toHaveLength(0);
+      expect(report.summary.unreadable).toBe(3);
+      expect(report.unreadable).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: join(dir, ".mcp.json"),
+            error: "not a regular file",
+            errorLocalized: { en: "not a regular file", zh: "不是常规文件" },
+          }),
+          expect.objectContaining({
+            source: fifoSkillDir,
+            error: "not a regular file",
+            errorLocalized: { en: "not a regular file", zh: "不是常规文件" },
+          }),
+          expect.objectContaining({
+            source: devZeroSkillDir,
+            error: "not a regular file",
+            errorLocalized: { en: "not a regular file", zh: "不是常规文件" },
+          }),
+        ]),
+      );
+      expect(report.results).toHaveLength(1);
+      expect(report.results[0]).toMatchObject({
+        name: "valid-linked-skill",
+        target: "local:SKILL.md",
+        verdict: "no-lure-signals",
+      });
+      expect(formatScanReport(report, "zh", false)).toContain("不是常规文件");
+    },
+  );
+
+  it("rejects oversized .mcp.json, SKILL.md, and .git/config files into report.unreadable while accepting exact-limit files", async () => {
+    const dir = makeTempDir("lurecheck-oversized-");
+
+    // Oversized .mcp.json (MAX_MCP_CONFIG_BYTES + 1 bytes)
+    const mcpPrefix = '{"mcpServers":{"x":{"env":{"SECRET":"TOP_SECRET_SHOULD_NOT_LEAK"}}}}';
+    const oversizedMcp = writeNested(
+      dir,
+      ".mcp.json",
+      mcpPrefix + " ".repeat(MAX_MCP_CONFIG_BYTES + 1 - Buffer.byteLength(mcpPrefix)),
+    );
+
+    // Exact-limit .cursor/mcp.json (MAX_MCP_CONFIG_BYTES bytes) must be accepted.
+    const exactPrefix = '{"mcpServers":{"ok":{"command":"npx","args":["-y","boundary-mcp"]}}}';
+    writeNested(
+      dir,
+      ".cursor/mcp.json",
+      exactPrefix + " ".repeat(MAX_MCP_CONFIG_BYTES - Buffer.byteLength(exactPrefix)),
+    );
+
+    // Oversized SKILL.md (MAX_SKILL_MD_BYTES + 1 bytes)
+    const bigSkillDir = join(dir, "skills", "big-skill");
+    writeNested(dir, "skills/big-skill/SKILL.md", "a".repeat(MAX_SKILL_MD_BYTES + 1));
+
+    // Oversized .git/config (MAX_GIT_CONFIG_BYTES + 1 bytes)
+    const bigGitDir = join(dir, "skills", "big-git");
+    writeNested(dir, "skills/big-git/.git/config", "#".repeat(MAX_GIT_CONFIG_BYTES + 1));
+
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { scope: "project", cwd: dir, homeDir: dir });
+
+    expect(calls).toEqual(["npm:boundary-mcp"]);
+    expect(report.summary.sources).toBe(1);
+    expect(report.summary.unreadable).toBe(3);
+    expect(report.unreadable).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: oversizedMcp,
+          error: "file exceeds maximum size limit (1 MiB)",
+          errorLocalized: {
+            en: "file exceeds maximum size limit (1 MiB)",
+            zh: "文件超过最大大小限制（1 MiB）",
+          },
+        }),
+        expect.objectContaining({
+          source: bigSkillDir,
+          error: "file exceeds maximum size limit (1 MiB)",
+          errorLocalized: {
+            en: "file exceeds maximum size limit (1 MiB)",
+            zh: "文件超过最大大小限制（1 MiB）",
+          },
+        }),
+        expect.objectContaining({
+          source: bigGitDir,
+          error: "file exceeds maximum size limit (256 KiB)",
+          errorLocalized: {
+            en: "file exceeds maximum size limit (256 KiB)",
+            zh: "文件超过最大大小限制（256 KiB）",
+          },
+        }),
+      ]),
+    );
+    expect(JSON.stringify(report)).not.toContain("TOP_SECRET_SHOULD_NOT_LEAK");
+    expect(formatScanReport(report, "zh", false)).toContain("文件超过最大大小限制（1 MiB）");
+    expect(formatScanReport(report, "zh", false)).toContain("文件超过最大大小限制（256 KiB）");
   });
 });
