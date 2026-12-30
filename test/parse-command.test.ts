@@ -150,6 +150,66 @@ describe("extractTargets (command substitutions inside double quotes and redirec
     const deep = `${'echo "$('.repeat(200)}git clone https://github.com/example-owner/example-lure${')"'.repeat(200)}`;
     expect(() => tokenize(deep)).not.toThrow();
     expect(() => extractTargets(deep)).not.toThrow();
+    expect(extractTargetsDetailed(deep)).toMatchObject({
+      truncated: true,
+      depthExceeded: true,
+    });
+  });
+
+  it("propagates depthExceeded when command substitutions exceed MAX_SUBST_DEPTH without false positives at the limit", () => {
+    const nestDollar = (levels: number, inner: string) => `${'echo "$('.repeat(levels)}${inner}${')"'.repeat(levels)}`;
+    const nestBacktick = (levels: number, inner: string) => {
+      let cmd = inner;
+      for (let i = 0; i < levels; i++) {
+        const escaped = cmd.replace(/[\\"`]/g, (c) => `\\${c}`);
+        cmd = `echo "\`${escaped}\`"`;
+      }
+      return cmd;
+    };
+
+    // 6-level double-quoted $() and backtick substitutions stay within MAX_SUBST_DEPTH and still extract targets.
+    expect(extractTargetsDetailed(nestDollar(6, "npx example-pkg"))).toMatchObject({
+      targets: [{ kind: "npm", name: "example-pkg" }],
+      truncated: false,
+      depthExceeded: false,
+    });
+    expect(extractTargetsDetailed(nestBacktick(6, "npx example-pkg"))).toMatchObject({
+      targets: [{ kind: "npm", name: "example-pkg" }],
+      truncated: false,
+      depthExceeded: false,
+    });
+
+    // Plain text, single-quoted, and escaped substitutions at depth 6 must not set depthExceeded.
+    for (const benign of [
+      nestDollar(6, "echo ok"),
+      nestDollar(6, "echo '$(npx example-pkg)'"),
+      nestDollar(6, 'echo "\\$(npx example-pkg)"'),
+      nestDollar(6, 'echo "\\`npx example-pkg\\`"'),
+      nestDollar(6, 'echo "$HOME"'),
+      nestDollar(6, "cat <<EOF\nplain prose\n\\$(npx example-pkg)\n\\`npx example-pkg\\`\nEOF\n"),
+    ]) {
+      expect(extractTargetsDetailed(benign), benign).toMatchObject({
+        targets: [],
+        truncated: false,
+        depthExceeded: false,
+      });
+    }
+
+    // 7-level double-quoted $(), backtick, and unquoted heredoc substitutions exceed MAX_SUBST_DEPTH and fail closed.
+    for (const deep of [
+      nestDollar(7, "npx example-pkg"),
+      nestBacktick(7, "npx example-pkg"),
+      nestDollar(7, "cat <<EOF\n$(npx example-pkg)\nEOF\n"),
+      nestDollar(7, "cat <<EOF\n`npx example-pkg`\nEOF\n"),
+      nestDollar(6, 'cat <<EOF\n$(echo "$(npx example-pkg)")\nEOF\n'),
+      // Unquoted $() nested past MAX_SUBST_DEPTH inside scanDollarParen.
+      `echo "$(${"echo $(".repeat(7)}npx example-pkg${")".repeat(7)})"`,
+    ]) {
+      expect(extractTargetsDetailed(deep), deep).toMatchObject({
+        truncated: true,
+        depthExceeded: true,
+      });
+    }
   });
 
   const CASE_SUBST_CASES: [string, string[]][] = [
