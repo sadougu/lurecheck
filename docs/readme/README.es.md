@@ -355,9 +355,11 @@ npm test          # sin conexión, con respuestas de la API grabadas
 npm run lint
 npm run typecheck
 npm run build     # empaqueta dist/ y lo copia en plugin/dist/
+node dist/cli.mjs --version
+node plugin/dist/cli.mjs --version
 ```
 
-Incluye en el commit el `plugin/dist/` recompilado; [AGENTS.md](../../AGENTS.md) tiene la lista completa de comprobaciones. Para probar el plugin desde el código, ejecuta `claude --plugin-dir ./plugin`.
+No incluyas `plugin/dist/` en los commits de un pull request: CI lo recompila y hace commit automáticamente en `main` tras el merge. [AGENTS.md](../../AGENTS.md) tiene la lista completa de comprobaciones. Para probar el plugin desde el código, ejecuta `claude --plugin-dir ./plugin`.
 
 ## Licencia
 

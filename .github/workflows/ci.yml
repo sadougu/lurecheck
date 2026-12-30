@@ -25,6 +25,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Disallow plugin/dist edits in pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          CHANGED="$(git diff --name-only HEAD^1 HEAD -- plugin/dist)"
+          if [ -n "$CHANGED" ]; then
+            echo "Error: Pull requests must not modify files under plugin/dist." >&2
+            echo "CI automatically rebuilds and commits plugin/dist on main after merge." >&2
+            echo "Revert plugin/dist changes in this branch (e.g. git checkout origin/${GITHUB_BASE_REF} -- plugin/dist && git clean -fd plugin/dist)." >&2
+            printf '%s\n' "$CHANGED" >&2
+            exit 1
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
@@ -34,15 +46,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Verify committed plugin/dist is up to date
-        run: |
-          STATUS="$(git status --porcelain plugin/dist)"
-          if [ -n "$STATUS" ] || ! git diff --exit-code -- plugin/dist; then
-            echo "Error: plugin/dist is out of date with the build output." >&2
-            echo "Run 'npm run build' and commit the updated plugin/dist files." >&2
-            git status --short plugin/dist >&2
-            exit 1
-          fi
       - name: Smoke test bundled CLI
         run: |
           node dist/cli.mjs --version
