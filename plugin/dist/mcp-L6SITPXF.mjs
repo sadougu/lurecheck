@@ -2,7 +2,7 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-MRRGCX6W.mjs";
+} from "./chunk-FQWHHAPW.mjs";
 import {
   detectLang,
   failureHint,
@@ -36665,7 +36665,7 @@ var verdictSchema = external_exports.enum([
   "not-found",
   "error"
 ]);
-var failureReasonSchema = external_exports.enum([
+var FAILURE_REASONS = [
   "rate-limit",
   "budget",
   "token-invalid",
@@ -36674,18 +36674,9 @@ var failureReasonSchema = external_exports.enum([
   "network",
   "timeout",
   "server-error"
-]);
-var coverageReasonSchema = external_exports.enum([
-  "fetch-errors",
-  "rate-limit",
-  "budget",
-  "token-invalid",
-  "forbidden",
-  "legal-unavailable",
-  "network",
-  "timeout",
-  "server-error"
-]);
+];
+var failureReasonSchema = external_exports.enum(FAILURE_REASONS);
+var coverageReasonSchema = external_exports.enum(["fetch-errors", ...FAILURE_REASONS]);
 var failureDetailSchema = external_exports.looseObject({
   collector: external_exports.string(),
   reason: failureReasonSchema,
