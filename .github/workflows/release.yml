@@ -85,6 +85,42 @@ jobs:
           fi
           echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify packed tarball
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          ENTRIES="$(tar -tzf "$TARBALL")"
+          printf '%s\n' "$ENTRIES"
+
+          if printf '%s\n' "$ENTRIES" | grep -Fxq "package/dist/eval.mjs"; then
+            echo "Tarball ${TARBALL} must not contain package/dist/eval.mjs" >&2
+            exit 1
+          fi
+
+          BAD_READMES="$(printf '%s\n' "$ENTRIES" | grep -iE '(^|/)readme' | grep -Fxv "package/README.md" || true)"
+          if [ -n "$BAD_READMES" ]; then
+            echo "Tarball ${TARBALL} contains unexpected README files:" >&2
+            printf '%s\n' "$BAD_READMES" >&2
+            exit 1
+          fi
+
+          for required in package/dist/cli.mjs package/README.md package/LICENSE package/package.json; do
+            if ! printf '%s\n' "$ENTRIES" | grep -Fxq "$required"; then
+              echo "Tarball ${TARBALL} is missing required file: ${required}" >&2
+              exit 1
+            fi
+          done
+
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          npm install --prefix "$TMPDIR" "./${TARBALL}"
+          INSTALLED_VER="$("${TMPDIR}/node_modules/.bin/lurecheck" --version)"
+          if [ "$INSTALLED_VER" != "$PKG_VER" ]; then
+            echo "Installed tarball CLI version (${INSTALLED_VER}) does not match package.json version (${PKG_VER})" >&2
+            exit 1
+          fi
+
       - name: Generate SHA-256 checksums
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
@@ -120,6 +156,10 @@ jobs:
         with:
           name: npm-tarball
           path: dist-tarball
+
+      - name: Verify tarball checksum
+        working-directory: dist-tarball
+        run: sha256sum -c SHA256SUMS.txt
 
       - name: Publish to npm with provenance
         env:
