@@ -2333,6 +2333,26 @@ function packageTarget(spec, out, opts) {
     return;
   out.push({ kind: "npm", name, raw: spec });
 }
+function denoNpmTarget(spec, out, opts) {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  let pkgWithVersion;
+  if (spec.startsWith("@")) {
+    const firstSlash = spec.indexOf("/");
+    if (firstSlash === -1) return;
+    const subpathSlash = spec.indexOf("/", firstSlash + 1);
+    pkgWithVersion = subpathSlash === -1 ? spec : spec.slice(0, subpathSlash);
+  } else {
+    const subpathSlash = spec.indexOf("/");
+    pkgWithVersion = subpathSlash === -1 ? spec : spec.slice(0, subpathSlash);
+  }
+  const at = pkgWithVersion.indexOf("@", spec.startsWith("@") ? 1 : 0);
+  const name = (at === -1 ? pkgWithVersion : pkgWithVersion.slice(0, at)).toLowerCase();
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
+  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))) {
+    return;
+  }
+  out.push({ kind: "npm", name, raw: spec });
+}
 function createPackageTarget(spec, out, opts) {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const shortRef = githubShortRefFromString(spec);
@@ -2501,7 +2521,7 @@ function extractPipx(subcmd, args, out, opts) {
     } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
       const val = a.slice("--preinstall=".length);
       if (val) pypiTarget(val, out, opts);
-    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+    } else if ((subcmd === "install" || subcmd === "inject") && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
       i++;
@@ -2510,7 +2530,8 @@ function extractPipx(subcmd, args, out, opts) {
       if (subcmd === "run") break;
     }
   }
-  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
+  const targets = subcmd === "inject" ? names.slice(1) : names;
+  if (!hasSpec && !editable) for (const name of targets) pypiTarget(name, out, opts);
 }
 function preSubcommandPackages(args, valueFlags, allowShortValue) {
   const explicit = [];
@@ -3026,7 +3047,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
   }
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
-      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
+      if (/^npm:/i.test(a)) denoNpmTarget(a.slice(4), out, opts);
     }
   }
   if (verb === "uvx") {
@@ -3065,7 +3086,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
   }
   if (verb === "pipx") {
     const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
-    if (first?.value === "run" || first?.value === "install") {
+    if (first?.value === "run" || first?.value === "install" || first?.value === "inject") {
       extractPipx(first.value, args.slice(first.index + 1), out, opts);
       return;
     }
@@ -3104,8 +3125,10 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
   if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
-    const global = installSub.value === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || flagArgs.includes("--location=global") || locIdx !== -1 && flagArgs[locIdx + 1] === "global";
+    const hasGlobalLocation = flagArgs.some(
+      (a, i) => a === "--location=global" || a === "-L=global" || (a === "--location" || a === "-L") && flagArgs[i + 1] === "global"
+    );
+    const global = installSub.value === "global" || flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) || flagArgs.includes("--global") || hasGlobalLocation;
     const afterSub = args.slice(installSub.index + 1);
     let pkgs;
     if (installSub.value === "global") {
