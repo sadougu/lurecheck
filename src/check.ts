@@ -5,9 +5,8 @@ import {
   type Ecosystem,
   localizedInvalidTargetError,
   localizedLookupError,
-  localizedNpmWithoutRepo,
   localizedPackageNotFound,
-  localizedPypiWithoutRepo,
+  localizedRegistryWithoutRepo,
 } from "./i18n.js";
 
 import { DEFAULT_MIN_PACKAGE_AGE_HOURS, newlyPublishedPackageEvidence, runRules } from "./rules.js";
@@ -328,7 +327,8 @@ export class Checker {
         base,
         signal: opts.signal,
         withoutRepo: (info) => ({
-          errorLocalized: localizedNpmWithoutRepo({
+          errorLocalized: localizedRegistryWithoutRepo({
+            ecosystem: "npm",
             host: info.repositoryHost,
             latest: info.latest,
             hasProvenance: info.hasProvenance,
@@ -358,7 +358,11 @@ export class Checker {
         base,
         signal: opts.signal,
         withoutRepo: (info) => ({
-          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          errorLocalized: localizedRegistryWithoutRepo({
+            ecosystem: "PyPI",
+            host: info.repositoryHost,
+            latest: info.latest,
+          }),
           extra: {
             ...(info.repositoryHost ? { repositoryHost: info.repositoryHost } : {}),
             ...(info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {}),
