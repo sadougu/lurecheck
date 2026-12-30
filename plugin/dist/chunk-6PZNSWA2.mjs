@@ -529,7 +529,7 @@ var Http = class {
       return Promise.reject(abortError(signal));
     }
     entry.waiters++;
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       let done = false;
       const onAbort = () => {
         if (done) return;
@@ -549,7 +549,7 @@ var Http = class {
           if (done) return;
           done = true;
           signal?.removeEventListener("abort", onAbort);
-          resolve(isLeader ? res : { ...res, fromNetwork: false });
+          resolve2(isLeader ? res : { ...res, fromNetwork: false });
         },
         (err) => {
           if (done) return;
@@ -800,8 +800,8 @@ var RUN_ANYWAY_LABELS = {
   }
 };
 function formatPatternList(ids, labels, lang) {
-  const sep = lang === "zh" ? "\u3001" : ", ";
-  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep);
+  const sep2 = lang === "zh" ? "\u3001" : ", ";
+  return ids.map((id) => labels[id]?.[lang] ?? id).join(sep2);
 }
 var TARGET_EXAMPLES_EN = "Expected e.g. owner/repo, https://github.com/owner/repo, gh:owner/repo, npm:<package>, or pypi:<package>. Run `lurecheck --help` for all formats.";
 var TARGET_EXAMPLES_ZH = "\u652F\u6301\u683C\u5F0F\u5982 owner/repo\u3001https://github.com/owner/repo\u3001gh:owner/repo\u3001npm:<\u5305\u540D> \u6216 pypi:<\u5305\u540D>\u3002\u8FD0\u884C `lurecheck --help` \u67E5\u770B\u5168\u90E8\u683C\u5F0F\u3002";
@@ -952,16 +952,16 @@ function cliHelpText(version, lang) {
     return `lurecheck ${version} \u2014\u2014 \u68C0\u67E5 GitHub \u4ED3\u5E93\u3001skill \u6216 MCP server \u662F\u5426\u540D\u526F\u5176\u5B9E
 
 \u7528\u6CD5
-  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
-  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
+  lurecheck check <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>] [--config <\u8DEF\u5F84>] [--no-repo-config] [--ignore-rule <\u89C4\u5219>]
+  lurecheck <\u76EE\u6807...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>] [--config <\u8DEF\u5F84>] [--no-repo-config] [--ignore-rule <\u89C4\u5219>]
       \u663E\u5F0F\u76EE\u6807\u5FEB\u6377\u65B9\u5F0F\uFF1Aowner/repo\u3001GitHub URL\u3001github:owner/repo\u3001gh:owner/repo\u3001
       npmjs.com / pypi.org URL\u3001npm:<\u5305\u540D>\u3001pypi:<\u5305\u540D> \u6216 @scope/package
       \uFF08\u4E0D\u5E26\u524D\u7F00\u7684 npm \u5305\u540D\u8BF7\u4F7F\u7528 \`lurecheck check <\u5305\u540D>\`\uFF09
-  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>]
+  lurecheck scan [\u8DEF\u5F84...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <\u5C0F\u65F6>] [--config <\u8DEF\u5F84>] [--no-repo-config] [--ignore-rule <\u89C4\u5219>]
       \u5BA1\u8BA1\u672C\u5730 MCP \u914D\u7F6E\u6587\u4EF6\u4E0E skill \u76EE\u5F55\uFF08\u4E0D\u4F20\u8DEF\u5F84\u65F6\u81EA\u52A8\u53D1\u73B0\uFF09
   lurecheck parse [--hook|--all] "<shell \u547D\u4EE4>"
       \u9884\u89C8 hook \u4F1A\u68C0\u67E5\u7684\u4ED3\u5E93/\u5305\uFF08\u9ED8\u8BA4 --hook\uFF1B\u4F20 --all \u67E5\u770B\u5168\u90E8\u76EE\u6807\uFF09
-  lurecheck hook [--agent claude|codex|cursor|copilot]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--config <\u8DEF\u5F84>] [--no-repo-config] [--ignore-rule <\u89C4\u5219>]
       Agent \u94A9\u5B50\uFF1A\u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 hook JSON
   lurecheck mcp                         \u542F\u52A8 MCP \u670D\u52A1\uFF08stdio\uFF09
   lurecheck update-ioc [--lang en|zh]   \u5237\u65B0\u516C\u5F00\u7684\u5DF2\u77E5\u6076\u610F\u4ED3\u5E93\u5217\u8868
@@ -974,16 +974,16 @@ GitHub Token\uFF1A\u8BBE\u7F6E GITHUB_TOKEN\u3001GH_TOKEN \u6216\u8FD0\u884C \`g
   return `lurecheck ${version} \u2014 is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
-  lurecheck hook [--agent claude|codex|cursor|copilot]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
@@ -996,37 +996,45 @@ GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 \u2192 5,000 reque
 function hookHelpText(lang) {
   if (lang === "zh") {
     return `\u7528\u6CD5
-  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin] [--config <\u8DEF\u5F84>] [--no-repo-config] [--ignore-rule <\u89C4\u5219>]
 
 \u8BF4\u660E
   \u4ECE\u6807\u51C6\u8F93\u5165\u8BFB\u53D6 Agent \u7684 PreToolUse / beforeShellExecution / preToolUse hook JSON\uFF0C\u68C0\u67E5\u547D\u4EE4\u6216 URL \u4E2D\u7684\u76EE\u6807\u6765\u6E90\u3002
   \u68C0\u67E5\u51FA\u9519\u3001\u8D85\u65F6\u6216\u6570\u636E\u4E0D\u5168\u65F6\u4FDD\u6301 fail-open\uFF08\u4E0D\u963B\u585E\u547D\u4EE4\uFF09\u3002
 
 \u9009\u9879
-  --agent <name>   \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex\u3001cursor \u6216 copilot\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
-  --plugin         \u4EE5 Claude Code \u63D2\u4EF6\u6A21\u5F0F\u8F93\u51FA\u6392\u67E5\u5EFA\u8BAE
-  -h, --help       \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
+  --agent <name>          \u6307\u5B9A Agent \u534F\u8BAE\uFF1Aclaude\u3001codex\u3001cursor \u6216 copilot\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF09
+  --plugin                \u4EE5 Claude Code \u63D2\u4EF6\u6A21\u5F0F\u8F93\u51FA\u6392\u67E5\u5EFA\u8BAE
+  --config <path>         \u6307\u5B9A\u7528\u6237\u914D\u7F6E\u6587\u4EF6\u8DEF\u5F84\uFF08\u8986\u76D6 LURECHECK_CONFIG \u4E0E\u9ED8\u8BA4\u8DEF\u5F84\uFF09
+  --no-repo-config        \u5FFD\u7565\u4ED3\u5E93\u5185\u7684 .lurecheck.json \u914D\u7F6E
+  --ignore-rule <ruleId>  \u5FFD\u7565\u6307\u5B9A\u7684\u975E\u5173\u952E\u542F\u53D1\u5F0F\u89C4\u5219\uFF08\u53EF\u91CD\u590D\u4F20\u5165\uFF09
+  -h, --help              \u663E\u793A\u6B64\u5E2E\u52A9\u4FE1\u606F
 
 \u73AF\u5883\u53D8\u91CF
   GITHUB_TOKEN / GH_TOKEN     \u63D0\u9AD8 GitHub API \u989D\u5EA6\uFF0860 \u2192 5,000 \u6B21/\u5C0F\u65F6\uFF09
+  LURECHECK_CONFIG            \u7528\u6237\u914D\u7F6E\u6587\u4EF6\u8DEF\u5F84
   LURECHECK_HOOK_TIMEOUT_MS   \u94A9\u5B50\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 15000\uFF09
   LURECHECK_HIGH_ACTION       \u9AD8\u98CE\u9669\u5904\u7406\u65B9\u5F0F\uFF1Adeny\uFF08\u9ED8\u8BA4\uFF09\u6216 ask
   LURECHECK_ALLOW             \u9017\u53F7\u5206\u9694\u7684\u653E\u884C\u76EE\u6807\u5217\u8868\uFF08\u4EC5\u5BF9\u542F\u53D1\u5F0F\u9AD8\u98CE\u9669\u751F\u6548\uFF09`;
   }
   return `Usage
-  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
 
 Description
   Reads agent PreToolUse / beforeShellExecution / preToolUse hook JSON from stdin and checks target provenance.
   Stays fail-open on runtime errors, timeouts, or incomplete checks.
 
 Options
-  --agent <name>   Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
-  --plugin         Format inspection hints for Claude Code plugin mode
-  -h, --help       Show this help message
+  --agent <name>          Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
+  --plugin                Format inspection hints for Claude Code plugin mode
+  --config <path>         Path to user config file (overrides LURECHECK_CONFIG and default path)
+  --no-repo-config        Disable repository .lurecheck.json discovery
+  --ignore-rule <ruleId>  Suppress a non-critical heuristic rule (repeatable)
+  -h, --help              Show this help message
 
 Environment
   GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 \u2192 5,000 requests/hour)
+  LURECHECK_CONFIG            Path to user config file
   LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
   LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
   LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
@@ -1073,6 +1081,9 @@ function cliLangError(command, value, lang) {
     return lang === "zh" ? `lurecheck ${command}: --lang \u9700\u8981\u6307\u5B9A\u8BED\u8A00\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: --lang requires a language value (supported: ${SUPPORTED_LANGS.join(", ")}).`;
   }
   return lang === "zh" ? `lurecheck ${command}: \u4E0D\u652F\u6301\u7684\u8BED\u8A00 "${value}"\uFF08\u652F\u6301\uFF1A${SUPPORTED_LANGS.join("\u3001")}\uFF09\u3002` : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+function cliMissingFlagValueError(command, flag, lang) {
+  return lang === "zh" ? `lurecheck ${command}: ${flag} \u9700\u8981\u6307\u5B9A\u53C2\u6570\u503C\u3002` : `lurecheck ${command}: ${flag} requires a value.`;
 }
 
 // src/target.ts
@@ -2329,7 +2340,7 @@ function packageTarget(spec, out, opts) {
   }
   const name = stripVersion(spec).toLowerCase();
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
+  if (opts.skipCommon && (COMMON_NPM.has(name) || opts.extraCommonNpm?.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/")))
     return;
   out.push({ kind: "npm", name, raw: spec });
 }
@@ -2361,7 +2372,7 @@ function createPackageTarget(spec, out, opts) {
     normalized = stripped.startsWith("create-") ? stripped : `create-${stripped}`;
   }
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(normalized)) return;
-  if (opts.skipCommon && (COMMON_NPM.has(normalized) || normalized.startsWith("@modelcontextprotocol/server-") || normalized.startsWith("@types/"))) {
+  if (opts.skipCommon && (COMMON_NPM.has(normalized) || opts.extraCommonNpm?.has(normalized) || normalized.startsWith("@modelcontextprotocol/server-") || normalized.startsWith("@types/"))) {
     return;
   }
   out.push({ kind: "npm", name: normalized, raw: spec });
@@ -2410,7 +2421,7 @@ function pypiTarget(spec, out, opts) {
   }
   const name = parsePypiSpec(spec);
   if (!name) return;
-  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  if (opts.skipCommon && (COMMON_PYPI.has(name) || opts.extraCommonPypi?.has(name))) return;
   out.push({ kind: "pypi", name, raw: spec });
 }
 function splitWithSpecs(val) {
@@ -3192,17 +3203,822 @@ function dedupeTargetsDetailed(out, limit, depthExceeded) {
 function extractTargetsDetailed(command, opts = {}) {
   const out = [];
   const state = { depthExceeded: false };
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeScript(
+    command,
+    out,
+    {
+      skipCommon: opts.skipCommon ?? false,
+      extraCommonNpm: opts.extraCommonNpm,
+      extraCommonPypi: opts.extraCommonPypi
+    },
+    state
+  );
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
   const state = { depthExceeded: false };
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeSegment(
+    argv,
+    out,
+    {
+      skipCommon: opts.skipCommon ?? false,
+      extraCommonNpm: opts.extraCommonNpm,
+      extraCommonPypi: opts.extraCommonPypi
+    },
+    state
+  );
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargets(command, opts = {}) {
   return extractTargetsDetailed(command, opts).targets;
+}
+
+// src/score.ts
+var HIGH_THRESHOLD = 60;
+var REVIEW_THRESHOLD = 30;
+function resolveThresholds(thresholds) {
+  return {
+    review: thresholds?.review ?? REVIEW_THRESHOLD,
+    high: thresholds?.high ?? HIGH_THRESHOLD
+  };
+}
+function emptyScoreBreakdown(thresholds) {
+  const resolved = resolveThresholds(thresholds);
+  return {
+    riskTotal: 0,
+    trustOffset: 0,
+    appliedTrustOffset: 0,
+    critical: false,
+    thresholds: resolved
+  };
+}
+function hasUnverifiedPackageLink(evidence) {
+  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+}
+function deriveScoreBreakdown(r, thresholds) {
+  const resolved = resolveThresholds(thresholds);
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
+  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
+  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
+  const critical = r.evidence.some((e) => e.severity === "critical");
+  return {
+    riskTotal,
+    trustOffset,
+    appliedTrustOffset,
+    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
+    critical,
+    thresholds: resolved
+  };
+}
+var ESSENTIAL = ["meta", "readme", "commits", "tree"];
+var REASON_PRIORITY = [
+  "rate-limit",
+  "forbidden",
+  "legal-unavailable",
+  "token-invalid",
+  "budget",
+  "timeout",
+  "server-error",
+  "network"
+];
+function primaryReason(data, missing) {
+  if (data.rateLimited) return "rate-limit";
+  const failures = data.failures ?? [];
+  if (failures.length > 0) {
+    const metaFailure = failures.find((f) => f.collector === "meta");
+    if (metaFailure) return metaFailure.reason;
+    for (const r of REASON_PRIORITY) {
+      if (failures.some((f) => f.reason === r)) return r;
+    }
+    return failures[0].reason;
+  }
+  return missing.length > 0 ? "fetch-errors" : void 0;
+}
+function coverageOf(data) {
+  const missing = [...new Set(data.missing)];
+  const reason = primaryReason(data, missing);
+  return {
+    complete: missing.length === 0,
+    missing,
+    ...reason ? { reason } : {},
+    ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
+    ...data.resetAt ? { resetAt: data.resetAt } : {},
+    ...data.stale ? { stale: true } : {},
+    ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
+    ...data.iocStale ? { iocStale: true } : {},
+    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
+    ...data.tokenInvalid ? { tokenInvalid: true } : {}
+  };
+}
+function decide(data, evidence, opts = {}) {
+  const thresholds = resolveThresholds(opts.thresholds);
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage = coverageOf(data);
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust }, thresholds);
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  let verdict;
+  if (data.ioc) verdict = "known-malicious";
+  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
+  else if (!data.meta) verdict = "incomplete";
+  else if (scoreBreakdown.critical || score >= thresholds.high) verdict = "high";
+  else if (score >= thresholds.review) verdict = "review";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else verdict = "no-lure-signals";
+  return { verdict, score, scoreBreakdown, risk, trust, coverage };
+}
+function decideLocal(evidence, opts = {}) {
+  const thresholds = resolveThresholds(opts.thresholds);
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage = { complete: true, missing: [] };
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust }, thresholds);
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  let verdict;
+  if (scoreBreakdown.critical || score >= thresholds.high) verdict = "high";
+  else if (score >= thresholds.review) verdict = "review";
+  else verdict = "no-lure-signals";
+  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
+}
+var EXIT_CODES = {
+  "no-lure-signals": 0,
+  error: 1,
+  "not-found": 1,
+  review: 2,
+  high: 3,
+  "known-malicious": 3,
+  incomplete: 4
+};
+var VERDICT_RANK = {
+  "known-malicious": 6,
+  high: 5,
+  review: 4,
+  incomplete: 3,
+  error: 2,
+  "not-found": 1,
+  "no-lure-signals": 0
+};
+
+// src/config.ts
+import { existsSync, readFileSync, realpathSync, statSync } from "fs";
+import { homedir as homedir2 } from "os";
+import { dirname, isAbsolute, join as join2, resolve, sep } from "path";
+var ConfigError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ConfigError";
+  }
+};
+var NON_DISABLEABLE_RULES = /* @__PURE__ */ new Set(["KNOWN_MALICIOUS", "IOC_KNOWN_MALICIOUS"]);
+var OWNER_RE2 = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+var NPM_SCOPE_RE = /^@[a-z0-9][\w.~-]*$/;
+function defaultConfig() {
+  return {
+    allow: {
+      targets: /* @__PURE__ */ new Set(),
+      orgs: /* @__PURE__ */ new Set(),
+      scopes: /* @__PURE__ */ new Set()
+    },
+    rules: {
+      disabled: /* @__PURE__ */ new Set()
+    },
+    thresholds: {
+      review: REVIEW_THRESHOLD,
+      high: HIGH_THRESHOLD
+    },
+    skipCommon: {
+      npm: /* @__PURE__ */ new Set(),
+      pypi: /* @__PURE__ */ new Set()
+    },
+    hook: {
+      highAction: "deny"
+    },
+    ioc: {
+      entries: []
+    },
+    trustedRepoConfigs: [],
+    sources: {
+      userConfigPath: null,
+      repoConfigPath: null,
+      repoConfigTrusted: false
+    },
+    warnings: []
+  };
+}
+function isAllowPolicyEmpty(allow) {
+  if (!allow) return true;
+  return allow.targets.size === 0 && allow.orgs.size === 0 && allow.scopes.size === 0;
+}
+function defaultUserConfigPath(home = homedir2(), platform = process.platform, env = process.env) {
+  if (platform === "win32") {
+    const base2 = env.APPDATA?.trim() || join2(home, "AppData", "Roaming");
+    return join2(base2, "lurecheck", "config.json");
+  }
+  const base = env.XDG_CONFIG_HOME?.trim() || join2(home, ".config");
+  return join2(base, "lurecheck", "config.json");
+}
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+function canonicalTargetKey(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseTarget(trimmed);
+  if (!parsed) return null;
+  return parsed.kind === "github" ? refKey(parsed.ref) : `${parsed.kind}:${parsed.name}`;
+}
+function normalizeScope(raw) {
+  const trimmed = raw.trim().toLowerCase().replace(/\/\*$/, "").replace(/\/$/, "");
+  return NPM_SCOPE_RE.test(trimmed) ? trimmed : null;
+}
+function normalizeOrg(raw) {
+  const trimmed = raw.trim().replace(/^@/, "");
+  return OWNER_RE2.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+function normalizeRuleId(raw) {
+  return raw.trim().toUpperCase();
+}
+function readStringArray(value, field, sourceLabel) {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    throw new ConfigError(`${sourceLabel}: "${field}" must be an array of strings.`);
+  }
+  return value.map((v) => v.trim()).filter(Boolean);
+}
+function parseThresholdValue(value, field, min, max, sourceLabel) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new ConfigError(`${sourceLabel}: "${field}" must be a finite number.`);
+  }
+  if (value < min || value > max) {
+    throw new ConfigError(`${sourceLabel}: "${field}" must be between ${min} and ${max} (got ${value}).`);
+  }
+  return value;
+}
+function parseConfigObject(raw, sourceLabel) {
+  if (!isPlainObject(raw)) {
+    throw new ConfigError(`${sourceLabel}: expected a JSON object at the top level.`);
+  }
+  const layer = {};
+  if (raw.allow !== void 0) {
+    if (!isPlainObject(raw.allow)) {
+      throw new ConfigError(`${sourceLabel}: "allow" must be an object.`);
+    }
+    if (raw.allow.targets !== void 0) {
+      const items = readStringArray(raw.allow.targets, "allow.targets", sourceLabel);
+      const normalized = [];
+      for (const item of items) {
+        const key = canonicalTargetKey(item);
+        if (!key) {
+          throw new ConfigError(`${sourceLabel}: invalid target "${item}" in "allow.targets".`);
+        }
+        normalized.push(key);
+      }
+      layer.allowTargets = normalized;
+    }
+    if (raw.allow.orgs !== void 0) {
+      const items = readStringArray(raw.allow.orgs, "allow.orgs", sourceLabel);
+      const normalized = [];
+      for (const item of items) {
+        const org = normalizeOrg(item);
+        if (!org) {
+          throw new ConfigError(`${sourceLabel}: invalid GitHub org "${item}" in "allow.orgs".`);
+        }
+        normalized.push(org);
+      }
+      layer.allowOrgs = normalized;
+    }
+    if (raw.allow.scopes !== void 0) {
+      const items = readStringArray(raw.allow.scopes, "allow.scopes", sourceLabel);
+      const normalized = [];
+      for (const item of items) {
+        const scope = normalizeScope(item);
+        if (!scope) {
+          throw new ConfigError(
+            `${sourceLabel}: invalid npm scope "${item}" in "allow.scopes" (expected e.g. "@my-org/*").`
+          );
+        }
+        normalized.push(scope);
+      }
+      layer.allowScopes = normalized;
+    }
+  }
+  if (raw.rules !== void 0) {
+    if (!isPlainObject(raw.rules)) {
+      throw new ConfigError(`${sourceLabel}: "rules" must be an object.`);
+    }
+    if (raw.rules.disabled !== void 0) {
+      const items = readStringArray(raw.rules.disabled, "rules.disabled", sourceLabel);
+      const normalized = [];
+      for (const item of items) {
+        const id = normalizeRuleId(item);
+        if (NON_DISABLEABLE_RULES.has(id)) {
+          throw new ConfigError(
+            `${sourceLabel}: cannot disable "${item}" in "rules.disabled" \u2014 known-malicious IOC checks cannot be disabled.`
+          );
+        }
+        normalized.push(id);
+      }
+      layer.disabledRules = normalized;
+    }
+  }
+  if (raw.thresholds !== void 0) {
+    if (!isPlainObject(raw.thresholds)) {
+      throw new ConfigError(`${sourceLabel}: "thresholds" must be an object.`);
+    }
+    if (raw.thresholds.review !== void 0) {
+      layer.thresholdReview = parseThresholdValue(raw.thresholds.review, "thresholds.review", 1, 99, sourceLabel);
+    }
+    if (raw.thresholds.high !== void 0) {
+      layer.thresholdHigh = parseThresholdValue(raw.thresholds.high, "thresholds.high", 2, 100, sourceLabel);
+    }
+    if (layer.thresholdReview !== void 0 && layer.thresholdHigh !== void 0 && layer.thresholdReview >= layer.thresholdHigh) {
+      throw new ConfigError(
+        `${sourceLabel}: "thresholds.review" (${layer.thresholdReview}) must be less than "thresholds.high" (${layer.thresholdHigh}).`
+      );
+    }
+  }
+  if (raw.skipCommon !== void 0) {
+    if (!isPlainObject(raw.skipCommon)) {
+      throw new ConfigError(`${sourceLabel}: "skipCommon" must be an object.`);
+    }
+    if (raw.skipCommon.npm !== void 0) {
+      layer.skipCommonNpm = readStringArray(raw.skipCommon.npm, "skipCommon.npm", sourceLabel).map(
+        (s) => s.toLowerCase()
+      );
+    }
+    if (raw.skipCommon.pypi !== void 0) {
+      layer.skipCommonPypi = readStringArray(raw.skipCommon.pypi, "skipCommon.pypi", sourceLabel).map(
+        (s) => normalizePypiName(s)
+      );
+    }
+  }
+  if (raw.hook !== void 0) {
+    if (!isPlainObject(raw.hook)) {
+      throw new ConfigError(`${sourceLabel}: "hook" must be an object.`);
+    }
+    if (raw.hook.highAction !== void 0) {
+      if (raw.hook.highAction !== "deny" && raw.hook.highAction !== "ask") {
+        throw new ConfigError(
+          `${sourceLabel}: "hook.highAction" must be "deny" or "ask" (got ${JSON.stringify(raw.hook.highAction)}).`
+        );
+      }
+      layer.hookHighAction = raw.hook.highAction;
+    }
+  }
+  if (raw.ioc !== void 0) {
+    if (!isPlainObject(raw.ioc)) {
+      throw new ConfigError(`${sourceLabel}: "ioc" must be an object.`);
+    }
+    if (raw.ioc.entries !== void 0) {
+      layer.iocEntries = readStringArray(raw.ioc.entries, "ioc.entries", sourceLabel);
+    }
+  }
+  if (raw.trustedRepoConfigs !== void 0) {
+    layer.trustedRepoConfigs = readStringArray(raw.trustedRepoConfigs, "trustedRepoConfigs", sourceLabel);
+  }
+  return layer;
+}
+function readJsonFile(filePath) {
+  let text;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch (err) {
+    const code = err?.code;
+    throw new ConfigError(`Could not read config file "${filePath}"${code ? ` (${code})` : ""}.`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new ConfigError(`Malformed JSON in config file "${filePath}": ${msg}`);
+  }
+}
+function safeRealpath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+function isWithinBoundary(candidateRealPath, rootRealPath) {
+  if (candidateRealPath === rootRealPath) return true;
+  const prefix = rootRealPath.endsWith(sep) ? rootRealPath : `${rootRealPath}${sep}`;
+  return candidateRealPath.startsWith(prefix);
+}
+function findGitRoot(startDir) {
+  let dir = resolve(startDir);
+  while (true) {
+    if (existsSync(join2(dir, ".git"))) {
+      return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+function discoverRepoConfig(cwd, warnings) {
+  const startDir = resolve(cwd);
+  if (!existsSync(startDir)) return null;
+  const gitRoot = findGitRoot(startDir);
+  const boundaryRoot = gitRoot ?? startDir;
+  const realBoundaryRoot = safeRealpath(boundaryRoot);
+  let dir = startDir;
+  while (true) {
+    const candidate = join2(dir, ".lurecheck.json");
+    if (existsSync(candidate)) {
+      let st;
+      try {
+        st = statSync(candidate);
+      } catch {
+        st = null;
+      }
+      if (st?.isFile()) {
+        const realCandidate = safeRealpath(candidate);
+        if (!isWithinBoundary(realCandidate, realBoundaryRoot)) {
+          warnings.push(
+            `[lurecheck] Ignoring repository config "${candidate}": symlink resolves outside repository root "${realBoundaryRoot}".`
+          );
+          return null;
+        }
+        return {
+          configPath: candidate,
+          realConfigPath: realCandidate,
+          repoRoot: boundaryRoot,
+          realRepoRoot: realBoundaryRoot
+        };
+      }
+    }
+    if (safeRealpath(dir) === realBoundaryRoot) break;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function resolveGitConfigPath(repoRoot) {
+  const dotGit = join2(repoRoot, ".git");
+  let st;
+  try {
+    st = statSync(dotGit);
+  } catch {
+    return null;
+  }
+  if (st.isDirectory()) {
+    const cfg = join2(dotGit, "config");
+    return existsSync(cfg) ? cfg : null;
+  }
+  if (st.isFile()) {
+    try {
+      const content = readFileSync(dotGit, "utf8");
+      const m = content.match(/^gitdir:\s*(.+)$/im);
+      if (!m?.[1]) return null;
+      const gitDir = resolve(repoRoot, m[1].trim());
+      const commondirPath = join2(gitDir, "commondir");
+      if (existsSync(commondirPath)) {
+        const commonRel = readFileSync(commondirPath, "utf8").trim();
+        if (commonRel) {
+          const commonCfg = join2(resolve(gitDir, commonRel), "config");
+          if (existsSync(commonCfg)) return commonCfg;
+        }
+      }
+      const cfg = join2(gitDir, "config");
+      return existsSync(cfg) ? cfg : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+function normalizeRemoteUrl(raw) {
+  return raw.trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
+}
+function readRepoRemotes(repoRoot) {
+  const urls = /* @__PURE__ */ new Set();
+  const githubRefs = /* @__PURE__ */ new Set();
+  const gitConfigPath = resolveGitConfigPath(repoRoot);
+  if (!gitConfigPath) return { urls, githubRefs };
+  let text;
+  try {
+    text = readFileSync(gitConfigPath, "utf8");
+  } catch {
+    return { urls, githubRefs };
+  }
+  let inRemote = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      inRemote = /^\[remote\s+"[^"]+"\]$/i.test(line);
+      continue;
+    }
+    if (!inRemote) continue;
+    const m = line.match(/^url\s*=\s*(.+)$/i);
+    if (!m?.[1]) continue;
+    const url = m[1].trim();
+    if (!url) continue;
+    urls.add(normalizeRemoteUrl(url));
+    const ref = githubRefFromString(url);
+    if (ref) githubRefs.add(refKey(ref));
+  }
+  return { urls, githubRefs };
+}
+function expandHomePath(p, homeDir) {
+  if (p === "~") return homeDir;
+  if (p.startsWith("~/") || p.startsWith("~\\")) return join2(homeDir, p.slice(2));
+  return p;
+}
+function isRepoTrusted(discovered, trustedEntries, homeDir) {
+  if (trustedEntries.length === 0) return false;
+  const remotes = readRepoRemotes(discovered.repoRoot);
+  for (const rawEntry of trustedEntries) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const ref = githubRefFromString(entry) ?? githubShortRefFromString(entry);
+    if (ref && remotes.githubRefs.has(refKey(ref))) return true;
+    if (remotes.urls.has(normalizeRemoteUrl(entry))) return true;
+    const expanded = expandHomePath(entry, homeDir);
+    if (isAbsolute(expanded) || entry.startsWith(".") || entry.startsWith("~")) {
+      const realEntry = safeRealpath(expanded);
+      if (realEntry === discovered.realRepoRoot || realEntry === discovered.realConfigPath) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function applyUserLayer(config, layer, sourceLabel) {
+  if (layer.allowTargets) {
+    for (const t of layer.allowTargets) config.allow.targets.add(t);
+  }
+  if (layer.allowOrgs) {
+    for (const o of layer.allowOrgs) config.allow.orgs.add(o);
+  }
+  if (layer.allowScopes) {
+    for (const s of layer.allowScopes) config.allow.scopes.add(s);
+  }
+  if (layer.disabledRules) {
+    for (const r of layer.disabledRules) config.rules.disabled.add(r);
+  }
+  const nextReview = layer.thresholdReview ?? config.thresholds.review;
+  const nextHigh = layer.thresholdHigh ?? config.thresholds.high;
+  if (nextReview >= nextHigh) {
+    throw new ConfigError(
+      `${sourceLabel}: effective "thresholds.review" (${nextReview}) must be less than "thresholds.high" (${nextHigh}).`
+    );
+  }
+  config.thresholds.review = nextReview;
+  config.thresholds.high = nextHigh;
+  if (layer.skipCommonNpm) {
+    for (const p of layer.skipCommonNpm) config.skipCommon.npm.add(p);
+  }
+  if (layer.skipCommonPypi) {
+    for (const p of layer.skipCommonPypi) config.skipCommon.pypi.add(p);
+  }
+  if (layer.hookHighAction) {
+    config.hook.highAction = layer.hookHighAction;
+  }
+  if (layer.iocEntries) {
+    config.ioc.entries.push(...layer.iocEntries);
+  }
+  if (layer.trustedRepoConfigs) {
+    config.trustedRepoConfigs.push(...layer.trustedRepoConfigs);
+  }
+}
+function applyRepoLayer(config, layer, repoConfigPath, trusted, strict) {
+  if (trusted) {
+    if (layer.allowTargets) {
+      for (const t of layer.allowTargets) config.allow.targets.add(t);
+    }
+    if (layer.allowOrgs) {
+      for (const o of layer.allowOrgs) config.allow.orgs.add(o);
+    }
+    if (layer.allowScopes) {
+      for (const s of layer.allowScopes) config.allow.scopes.add(s);
+    }
+    if (layer.disabledRules) {
+      for (const r of layer.disabledRules) config.rules.disabled.add(r);
+    }
+    const nextReview = layer.thresholdReview ?? config.thresholds.review;
+    const nextHigh = layer.thresholdHigh ?? config.thresholds.high;
+    if (nextReview >= nextHigh) {
+      throw new ConfigError(
+        `${repoConfigPath}: effective "thresholds.review" (${nextReview}) must be less than "thresholds.high" (${nextHigh}).`
+      );
+    }
+    config.thresholds.review = nextReview;
+    config.thresholds.high = nextHigh;
+    if (layer.skipCommonNpm) {
+      for (const p of layer.skipCommonNpm) config.skipCommon.npm.add(p);
+    }
+    if (layer.skipCommonPypi) {
+      for (const p of layer.skipCommonPypi) config.skipCommon.pypi.add(p);
+    }
+    if (layer.hookHighAction) {
+      config.hook.highAction = layer.hookHighAction;
+    }
+    if (layer.iocEntries) {
+      config.ioc.entries.push(...layer.iocEntries);
+    }
+    if (layer.trustedRepoConfigs && layer.trustedRepoConfigs.length > 0) {
+      config.warnings.push(
+        `[lurecheck] Ignoring "trustedRepoConfigs" in repository config "${repoConfigPath}" (only allowed in user config).`
+      );
+    }
+    return;
+  }
+  const ignoredFields = [];
+  if (layer.allowTargets && layer.allowTargets.length > 0) ignoredFields.push("allow.targets");
+  if (layer.allowOrgs && layer.allowOrgs.length > 0) ignoredFields.push("allow.orgs");
+  if (layer.allowScopes && layer.allowScopes.length > 0) ignoredFields.push("allow.scopes");
+  if (layer.disabledRules && layer.disabledRules.length > 0) ignoredFields.push("rules.disabled");
+  if (layer.skipCommonNpm && layer.skipCommonNpm.length > 0) ignoredFields.push("skipCommon.npm");
+  if (layer.skipCommonPypi && layer.skipCommonPypi.length > 0) ignoredFields.push("skipCommon.pypi");
+  if (layer.trustedRepoConfigs && layer.trustedRepoConfigs.length > 0) ignoredFields.push("trustedRepoConfigs");
+  let candidateReview = config.thresholds.review;
+  let candidateHigh = config.thresholds.high;
+  if (layer.thresholdReview !== void 0) {
+    if (layer.thresholdReview < config.thresholds.review) {
+      candidateReview = layer.thresholdReview;
+    } else if (layer.thresholdReview > config.thresholds.review) {
+      ignoredFields.push("thresholds.review");
+    }
+  }
+  if (layer.thresholdHigh !== void 0) {
+    if (layer.thresholdHigh < config.thresholds.high) {
+      candidateHigh = layer.thresholdHigh;
+    } else if (layer.thresholdHigh > config.thresholds.high) {
+      ignoredFields.push("thresholds.high");
+    }
+  }
+  if (candidateReview >= candidateHigh) {
+    const msg = `${repoConfigPath}: tightened thresholds would produce thresholds.review (${candidateReview}) >= thresholds.high (${candidateHigh}).`;
+    if (strict) throw new ConfigError(msg);
+    config.warnings.push(`[lurecheck] ${msg} Keeping existing thresholds.`);
+  } else {
+    config.thresholds.review = candidateReview;
+    config.thresholds.high = candidateHigh;
+  }
+  if (layer.hookHighAction === "deny") {
+    config.hook.highAction = "deny";
+  } else if (layer.hookHighAction === "ask") {
+    if (config.hook.highAction !== "ask") {
+      ignoredFields.push("hook.highAction");
+    }
+  }
+  if (layer.iocEntries && layer.iocEntries.length > 0) {
+    config.ioc.entries.push(...layer.iocEntries);
+  }
+  if (ignoredFields.length > 0) {
+    config.warnings.push(
+      `[lurecheck] Ignoring untrusted repository config fields in "${repoConfigPath}": ${ignoredFields.join(", ")}. Add this repository to "trustedRepoConfigs" in your user config to enable them.`
+    );
+  }
+}
+function loadConfig(opts = {}) {
+  const cwd = opts.cwd ?? process.cwd();
+  const home = opts.homeDir ?? homedir2();
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const strict = opts.strict ?? true;
+  const config = defaultConfig();
+  const explicitPath = opts.configPath?.trim() || env.LURECHECK_CONFIG?.trim() || null;
+  const userPath = explicitPath ? resolve(cwd, explicitPath) : defaultUserConfigPath(home, platform, env);
+  const userConfigRequired = explicitPath !== null;
+  if (userConfigRequired || existsSync(userPath)) {
+    try {
+      const raw = readJsonFile(userPath);
+      const layer = parseConfigObject(raw, userPath);
+      applyUserLayer(config, layer, userPath);
+      config.sources.userConfigPath = userPath;
+    } catch (err) {
+      if (strict) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      config.warnings.push(`[lurecheck] ${msg} Falling back to built-in defaults.`);
+    }
+  }
+  if (!opts.noRepoConfig) {
+    const discovered = discoverRepoConfig(cwd, config.warnings);
+    if (discovered) {
+      const trusted = isRepoTrusted(discovered, config.trustedRepoConfigs, home);
+      config.sources.repoConfigPath = discovered.configPath;
+      config.sources.repoConfigTrusted = trusted;
+      try {
+        const raw = readJsonFile(discovered.configPath);
+        const layer = parseConfigObject(raw, discovered.configPath);
+        applyRepoLayer(config, layer, discovered.configPath, trusted, strict);
+      } catch (err) {
+        if (strict) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        config.warnings.push(`[lurecheck] ${msg} Ignoring repository config.`);
+      }
+    }
+  }
+  if (opts.ignoreRules && opts.ignoreRules.length > 0) {
+    for (const rawRule of opts.ignoreRules) {
+      const id = normalizeRuleId(rawRule);
+      if (!id) continue;
+      if (NON_DISABLEABLE_RULES.has(id)) {
+        const msg = `Cannot ignore rule "${rawRule}": known-malicious IOC checks cannot be disabled.`;
+        if (strict) throw new ConfigError(msg);
+        config.warnings.push(`[lurecheck] ${msg}`);
+        continue;
+      }
+      config.rules.disabled.add(id);
+    }
+  }
+  return config;
+}
+function mergeAllowPolicy(base, extraTargets) {
+  return {
+    targets: /* @__PURE__ */ new Set([...base?.targets ?? [], ...extraTargets]),
+    orgs: new Set(base?.orgs ?? []),
+    scopes: new Set(base?.scopes ?? [])
+  };
+}
+function repoOwnerOf(repo) {
+  const slash = repo.indexOf("/");
+  return (slash === -1 ? repo : repo.slice(0, slash)).toLowerCase();
+}
+function npmScopeOf(pkg) {
+  if (!pkg.startsWith("@")) return null;
+  const slash = pkg.indexOf("/");
+  return slash === -1 ? null : pkg.slice(0, slash).toLowerCase();
+}
+function isUnprovenPackage(r, mismatchRuleId) {
+  return r.evidence.some((e) => e.ruleId === mismatchRuleId) || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+}
+function matchAllowPolicy(r, allow) {
+  if (!allow || isAllowPolicyEmpty(allow)) return null;
+  if (r.verdict === "known-malicious") return null;
+  if (r.npmPackage) {
+    const pkgKey = `npm:${r.npmPackage.toLowerCase()}`;
+    if (allow.targets.has(pkgKey)) {
+      return { kind: "target", value: pkgKey, display: pkgKey };
+    }
+    const scope = npmScopeOf(r.npmPackage);
+    if (scope && allow.scopes.has(scope)) {
+      return { kind: "scope", value: scope, display: `${scope}/*` };
+    }
+    if (r.repo !== null && !isUnprovenPackage(r, "NPM_REPOSITORY_MISMATCH")) {
+      const repoKey = r.repo.toLowerCase();
+      if (allow.targets.has(repoKey)) {
+        return { kind: "target", value: repoKey, display: repoKey };
+      }
+      const owner = repoOwnerOf(r.repo);
+      if (allow.orgs.has(owner)) {
+        return { kind: "org", value: owner, display: `org:${owner}` };
+      }
+    }
+    return null;
+  }
+  if (r.pypiPackage) {
+    const pkgKey = `pypi:${normalizePypiName(r.pypiPackage)}`;
+    if (allow.targets.has(pkgKey)) {
+      return { kind: "target", value: pkgKey, display: pkgKey };
+    }
+    if (r.repo !== null && !isUnprovenPackage(r, "PYPI_REPOSITORY_MISMATCH")) {
+      const repoKey = r.repo.toLowerCase();
+      if (allow.targets.has(repoKey)) {
+        return { kind: "target", value: repoKey, display: repoKey };
+      }
+      const owner = repoOwnerOf(r.repo);
+      if (allow.orgs.has(owner)) {
+        return { kind: "org", value: owner, display: `org:${owner}` };
+      }
+    }
+    return null;
+  }
+  if (r.repo) {
+    const repoKey = r.repo.toLowerCase();
+    if (allow.targets.has(repoKey)) {
+      return { kind: "target", value: repoKey, display: repoKey };
+    }
+    const owner = repoOwnerOf(r.repo);
+    if (allow.orgs.has(owner)) {
+      return { kind: "org", value: owner, display: `org:${owner}` };
+    }
+  }
+  const asked = parseTarget(r.target);
+  if (asked?.kind === "github") {
+    const askedKey = refKey(asked.ref);
+    if (allow.targets.has(askedKey)) {
+      return { kind: "target", value: askedKey, display: askedKey };
+    }
+    const askedOwner = asked.ref.owner.toLowerCase();
+    if (allow.orgs.has(askedOwner)) {
+      return { kind: "org", value: askedOwner, display: `org:${askedOwner}` };
+    }
+  }
+  return null;
+}
+function checkerOptionsFromConfig(config) {
+  return {
+    ...!isAllowPolicyEmpty(config.allow) ? { allow: config.allow } : {},
+    ...config.rules.disabled.size > 0 ? { disabledRules: config.rules.disabled } : {},
+    thresholds: { ...config.thresholds },
+    ...config.ioc.entries.length > 0 ? { extraIocEntries: [...config.ioc.entries] } : {}
+  };
 }
 
 // src/github/client.ts
@@ -3240,7 +4056,7 @@ function startTokenDiscovery(env = process.env) {
   if (token || skipGh) return { promise: Promise.resolve(token), child: null };
   let child = null;
   let settled = false;
-  const promise = new Promise((resolve) => {
+  const promise = new Promise((resolve2) => {
     try {
       child = execFile(
         "gh",
@@ -3249,16 +4065,16 @@ function startTokenDiscovery(env = process.env) {
         (err, stdout) => {
           settled = true;
           if (err) {
-            resolve(null);
+            resolve2(null);
             return;
           }
           const trimmed = String(stdout ?? "").trim();
-          resolve(trimmed || null);
+          resolve2(trimmed || null);
         }
       );
     } catch {
       settled = true;
-      resolve(null);
+      resolve2(null);
     }
   });
   return { promise, child: settled ? null : child };
@@ -3266,14 +4082,14 @@ function startTokenDiscovery(env = process.env) {
 function resourceFor(path) {
   return /^(https:\/\/api\.github\.com)?\/search\//.test(path) ? "search" : "core";
 }
-var sleep = (ms, signal) => new Promise((resolve, reject) => {
+var sleep = (ms, signal) => new Promise((resolve2, reject) => {
   if (signal?.aborted) {
     reject(signal.reason ?? new Error("Aborted"));
     return;
   }
   const timer = setTimeout(() => {
     signal?.removeEventListener("abort", onAbort);
-    resolve();
+    resolve2();
   }, ms);
   const onAbort = () => {
     clearTimeout(timer);
@@ -3567,125 +4383,8 @@ var GitHubClient = class _GitHubClient {
   }
 };
 
-// src/score.ts
-var HIGH_THRESHOLD = 60;
-var REVIEW_THRESHOLD = 30;
-function emptyScoreBreakdown() {
-  return {
-    riskTotal: 0,
-    trustOffset: 0,
-    appliedTrustOffset: 0,
-    critical: false,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
-  };
-}
-function hasUnverifiedPackageLink(evidence) {
-  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
-}
-function deriveScoreBreakdown(r) {
-  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
-  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
-  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
-  const critical = r.evidence.some((e) => e.severity === "critical");
-  return {
-    riskTotal,
-    trustOffset,
-    appliedTrustOffset,
-    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
-    critical,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
-  };
-}
-var ESSENTIAL = ["meta", "readme", "commits", "tree"];
-var REASON_PRIORITY = [
-  "rate-limit",
-  "forbidden",
-  "legal-unavailable",
-  "token-invalid",
-  "budget",
-  "timeout",
-  "server-error",
-  "network"
-];
-function primaryReason(data, missing) {
-  if (data.rateLimited) return "rate-limit";
-  const failures = data.failures ?? [];
-  if (failures.length > 0) {
-    const metaFailure = failures.find((f) => f.collector === "meta");
-    if (metaFailure) return metaFailure.reason;
-    for (const r of REASON_PRIORITY) {
-      if (failures.some((f) => f.reason === r)) return r;
-    }
-    return failures[0].reason;
-  }
-  return missing.length > 0 ? "fetch-errors" : void 0;
-}
-function coverageOf(data) {
-  const missing = [...new Set(data.missing)];
-  const reason = primaryReason(data, missing);
-  return {
-    complete: missing.length === 0,
-    missing,
-    ...reason ? { reason } : {},
-    ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
-    ...data.resetAt ? { resetAt: data.resetAt } : {},
-    ...data.stale ? { stale: true } : {},
-    ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
-    ...data.iocStale ? { iocStale: true } : {},
-    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
-    ...data.tokenInvalid ? { tokenInvalid: true } : {}
-  };
-}
-function decide(data, evidence) {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
-  const coverage = coverageOf(data);
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-  let verdict;
-  if (data.ioc) verdict = "known-malicious";
-  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
-  else if (!data.meta) verdict = "incomplete";
-  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
-  else verdict = "no-lure-signals";
-  return { verdict, score, scoreBreakdown, risk, trust, coverage };
-}
-function decideLocal(evidence) {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
-  const coverage = { complete: true, missing: [] };
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-  let verdict;
-  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else verdict = "no-lure-signals";
-  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
-}
-var EXIT_CODES = {
-  "no-lure-signals": 0,
-  error: 1,
-  "not-found": 1,
-  review: 2,
-  high: 3,
-  "known-malicious": 3,
-  incomplete: 4
-};
-var VERDICT_RANK = {
-  "known-malicious": 6,
-  high: 5,
-  review: 4,
-  incomplete: 3,
-  error: 2,
-  "not-found": 1,
-  "no-lure-signals": 0
-};
-
 // src/sources/ioc.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 var IOC_SOURCES = [
   {
     id: "island-agentbaiting-2026-07",
@@ -3722,7 +4421,7 @@ var IocStore = class _IocStore {
     );
     return checks.some(Boolean);
   }
-  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file and config entries. */
   static async load(http, opts = {}) {
     const store = new _IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
@@ -3754,13 +4453,22 @@ var IocStore = class _IocStore {
     const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
     if (local) {
       try {
-        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
+        store.addLines(readFileSync2(local, "utf8"), `local list (${local})`);
         store.loaded.push(LOCAL_SOURCE);
       } catch {
         store.failed.push(LOCAL_SOURCE);
       }
     }
+    if (opts.extraEntries && opts.extraEntries.length > 0) {
+      store.addEntries(opts.extraEntries, "config");
+    }
     return store;
+  }
+  /** Adds inline `owner/repo` or GitHub URL entries (e.g. from config `ioc.entries`). */
+  addEntries(entries, sourceId = "config") {
+    if (entries.length === 0) return;
+    this.addLines(entries.join("\n"), sourceId);
+    if (!this.loaded.includes(sourceId)) this.loaded.push(sourceId);
   }
   /**
    * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
@@ -4074,8 +4782,8 @@ function downloadsBase64IntoShell(markdown) {
   for (const m of markdown.matchAll(BASE64_SHELL_PIPE_RE)) {
     const pipeIdx = m.index;
     const segment = markdown.slice(prevEnd, pipeIdx);
-    const sep = Math.max(segment.lastIndexOf("\n"), segment.lastIndexOf("|"));
-    if (DOWNLOAD_CMD_RE.test(sep >= 0 ? segment.slice(sep + 1) : segment)) return true;
+    const sep2 = Math.max(segment.lastIndexOf("\n"), segment.lastIndexOf("|"));
+    if (DOWNLOAD_CMD_RE.test(sep2 >= 0 ? segment.slice(sep2 + 1) : segment)) return true;
     prevEnd = pipeIdx + m[0].length;
   }
   return false;
@@ -5821,8 +6529,14 @@ var RULES = [
   organicEngagement,
   npmProvenance
 ];
+function isRuleSuppressed(e, disabledRules) {
+  if (!disabledRules || disabledRules.size === 0) return false;
+  if (e.severity === "critical") return false;
+  return disabledRules.has(e.ruleId.toUpperCase());
+}
 function runRules(data, now = /* @__PURE__ */ new Date(), opts = {}) {
   const minPackageAgeHours = opts.minPackageAgeHours ?? DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  const disabledRules = opts.disabledRules;
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: void 0, readme: null, now })] : [];
   const canonicalRef = { owner: data.meta.owner, repo: data.meta.name };
   const sameAsCanonical = data.ref.owner.toLowerCase() === canonicalRef.owner.toLowerCase() && data.ref.repo.toLowerCase() === canonicalRef.repo.toLowerCase();
@@ -5839,28 +6553,27 @@ function runRules(data, now = /* @__PURE__ */ new Date(), opts = {}) {
   const out = [];
   for (const rule of RULES) {
     const e = rule(ctx);
-    if (e) out.push(e);
+    if (e && !isRuleSuppressed(e, disabledRules)) out.push(e);
   }
   return out;
 }
-function runLocalMarkdownRules(markdown, ref) {
+function runLocalMarkdownRules(markdown, ref, opts = {}) {
   const stats = readmeStats(markdown, ref);
   const coaching = runAnywayHits(markdown);
+  const disabledRules = opts.disabledRules;
   const out = [];
+  const push = (e) => {
+    if (e && !isRuleSuppressed(e, disabledRules)) out.push(e);
+  };
   const archiveLure = evaluateArchiveLure(stats, stats.lureArchiveLinks, coaching, false, "SKILL.md");
-  if (archiveLure) out.push(archiveLure);
-  const obfuscated = evaluateObfuscatedInstall(markdown, "SKILL.md");
-  if (obfuscated) out.push(obfuscated);
+  push(archiveLure);
+  push(evaluateObfuscatedInstall(markdown, "SKILL.md"));
   if (!archiveLure) {
-    const archiveLink = evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md");
-    if (archiveLink) out.push(archiveLink);
+    push(evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md"));
   }
-  const filehost = evaluateFilehostDownload(stats, "SKILL.md");
-  if (filehost) out.push(filehost);
-  const badges = evaluateFakeBadges(markdown, "SKILL.md");
-  if (badges) out.push(badges);
-  const bypass = evaluateBypassWarnings(coaching, "SKILL.md");
-  if (bypass) out.push(bypass);
+  push(evaluateFilehostDownload(stats, "SKILL.md"));
+  push(evaluateFakeBadges(markdown, "SKILL.md"));
+  push(evaluateBypassWarnings(coaching, "SKILL.md"));
   return out;
 }
 
@@ -6232,7 +6945,7 @@ function checkerOptionsFromEnv(env = process.env) {
 var IOC_REFRESH_MS = 24 * 60 * 60 * 1e3;
 var IOC_RETRY_MS = 60 * 1e3;
 async function resolveRegistryTarget(opts) {
-  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence } = opts;
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence, thresholds } = opts;
   const packageMeta = { [packageField]: name };
   let staleFetchedAt = null;
   let info;
@@ -6287,7 +7000,7 @@ async function resolveRegistryTarget(opts) {
     const { errorLocalized: errLoc, extra } = withoutRepo(info);
     const ageEv = ageEvidence(info);
     const evidence = ageEv ? [ageEv] : [];
-    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] });
+    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] }, thresholds);
     const score = Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
     return {
       ok: false,
@@ -6316,19 +7029,19 @@ async function resolveRegistryTarget(opts) {
 function raceWithSignal(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) return Promise.resolve(null);
-  return new Promise((resolve) => {
+  return new Promise((resolve2) => {
     const onAbort = () => {
-      resolve(null);
+      resolve2(null);
     };
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
-        resolve(value);
+        resolve2(value);
       },
       () => {
         signal.removeEventListener("abort", onAbort);
-        resolve(null);
+        resolve2(null);
       }
     );
   });
@@ -6342,6 +7055,7 @@ var Checker = class {
   iocDiskCheckPromise = null;
   fixedIoc;
   iocDisabled;
+  extraIoc;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
   iocAbort = new AbortController();
   opts;
@@ -6350,13 +7064,23 @@ var Checker = class {
     this.gh = new GitHubClient(opts);
     this.fixedIoc = opts.ioc !== void 0;
     this.iocDisabled = opts.ioc === null;
+    this.extraIoc = !this.iocDisabled && opts.extraIocEntries && opts.extraIocEntries.length > 0 ? IocStore.fromList([...opts.extraIocEntries], "config") : null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
+  }
+  get disabledRules() {
+    return this.opts.disabledRules;
+  }
+  get thresholds() {
+    return resolveThresholds(this.opts.thresholds);
   }
   startIocLoad() {
     this.iocLoadedAt = Date.now();
     this.iocNeedsRetry = false;
     this.iocRetrySources = [];
-    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal }).then((store) => {
+    const p = IocStore.load(this.gh.http, {
+      signal: this.iocAbort.signal,
+      extraEntries: this.opts.extraIocEntries
+    }).then((store) => {
       this.iocNeedsRetry = store.needsRetry;
       if (this.iocNeedsRetry) {
         this.iocLoadedAt = Date.now();
@@ -6416,12 +7140,15 @@ var Checker = class {
     const checkNow = this.now();
     const checkedAt = checkNow.toISOString();
     const minPackageAgeHours = this.minPackageAgeHours();
+    const thresholds = this.thresholds;
+    const disabledRules = this.opts.disabledRules;
+    const suppressedRules = disabledRules && disabledRules.size > 0 ? [...disabledRules].sort() : void 0;
     const base = {
       target: raw,
       evidence: [],
       trust: [],
       score: 0,
-      scoreBreakdown: emptyScoreBreakdown(),
+      scoreBreakdown: emptyScoreBreakdown(thresholds),
       apiCalls: 0,
       checkedAt
     };
@@ -6467,7 +7194,8 @@ var Checker = class {
             hasProvenance: info.hasProvenance
           }
         }),
-        ageEvidence: (info) => newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours)
+        ageEvidence: (info) => disabledRules?.has("NEWLY_PUBLISHED_PACKAGE") ? null : newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours),
+        thresholds
       });
       if (!resolved.ok) return resolved.result;
       npmInfo = resolved.info;
@@ -6492,7 +7220,8 @@ var Checker = class {
             latestVersion: info.latest
           }
         }),
-        ageEvidence: (info) => newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours)
+        ageEvidence: (info) => disabledRules?.has("NEWLY_PUBLISHED_PACKAGE") ? null : newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours),
+        thresholds
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -6516,10 +7245,13 @@ var Checker = class {
       const oldest = Number.isFinite(existing) ? Math.min(existing, registryStaleFetchedAt) : registryStaleFetchedAt;
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
-    const evidence = runRules(data, checkNow, { minPackageAgeHours });
-    const d = decide(data, evidence);
+    if (!data.ioc && !this.iocDisabled && this.extraIoc) {
+      data.ioc = this.extraIoc.lookup(ref) ?? (data.meta ? this.extraIoc.lookup({ owner: data.meta.owner, repo: data.meta.name }) : null);
+    }
+    const evidence = runRules(data, checkNow, { minPackageAgeHours, disabledRules });
+    const d = decide(data, evidence, { thresholds });
     const primaryFailureReason = d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : void 0;
-    return {
+    const result = {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...npmInfo ? { npmPackage: npmInfo.name } : {},
@@ -6536,8 +7268,18 @@ var Checker = class {
       ...d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {},
       ...d.coverage.stale ? { stale: true } : {},
       ...d.coverage.tokenInvalid ? { tokenInvalid: true } : {},
-      ...d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}
+      ...d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {},
+      ...suppressedRules ? { suppressedRules } : {}
     };
+    if ((result.verdict === "high" || result.verdict === "review") && this.opts.allow) {
+      const allowMatch = matchAllowPolicy(result, this.opts.allow);
+      if (allowMatch) {
+        result.verdict = "no-lure-signals";
+        result.score = 0;
+        result.allowlistedBy = allowMatch.display;
+      }
+    }
+    return result;
   }
 };
 
@@ -6575,6 +7317,7 @@ export {
   cliInvalidScopeError,
   cliMinPackageAgeError,
   cliLangError,
+  cliMissingFlagValueError,
   githubWebUrlRef,
   githubRefFromString,
   isTopLevelTargetShortcut,
@@ -6586,12 +7329,18 @@ export {
   extractTargetsFromArgvDetailed,
   extractTargets,
   runLocalMarkdownRules,
-  discoverToken,
   emptyScoreBreakdown,
   deriveScoreBreakdown,
   decideLocal,
   EXIT_CODES,
   VERDICT_RANK,
+  ConfigError,
+  isAllowPolicyEmpty,
+  loadConfig,
+  mergeAllowPolicy,
+  matchAllowPolicy,
+  checkerOptionsFromConfig,
+  discoverToken,
   IOC_SOURCES,
   IocStore,
   parseMinPackageAgeHours,

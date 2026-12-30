@@ -3,13 +3,26 @@ import type { CheckResult, Coverage, Evidence, FailureReason, RepoData, ScoreBre
 export const HIGH_THRESHOLD = 60;
 export const REVIEW_THRESHOLD = 30;
 
-export function emptyScoreBreakdown(): ScoreBreakdown {
+export interface ScoreThresholds {
+  review: number;
+  high: number;
+}
+
+export function resolveThresholds(thresholds?: Partial<ScoreThresholds>): ScoreThresholds {
+  return {
+    review: thresholds?.review ?? REVIEW_THRESHOLD,
+    high: thresholds?.high ?? HIGH_THRESHOLD,
+  };
+}
+
+export function emptyScoreBreakdown(thresholds?: Partial<ScoreThresholds>): ScoreBreakdown {
+  const resolved = resolveThresholds(thresholds);
   return {
     riskTotal: 0,
     trustOffset: 0,
     appliedTrustOffset: 0,
     critical: false,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
+    thresholds: resolved,
   };
 }
 
@@ -18,7 +31,11 @@ function hasUnverifiedPackageLink(evidence: Evidence[]): boolean {
   return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
 }
 
-export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">): ScoreBreakdown {
+export function deriveScoreBreakdown(
+  r: Pick<CheckResult, "evidence" | "trust">,
+  thresholds?: Partial<ScoreThresholds>,
+): ScoreBreakdown {
+  const resolved = resolveThresholds(thresholds);
   const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
   const trustIgnored = hasUnverifiedPackageLink(r.evidence);
   const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
@@ -30,7 +47,7 @@ export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">)
     appliedTrustOffset,
     ...(trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" as const } : {}),
     critical,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD },
+    thresholds: resolved,
   };
 }
 
@@ -82,6 +99,7 @@ export function coverageOf(data: RepoData): Coverage {
 export function decide(
   data: RepoData,
   evidence: Evidence[],
+  opts: { thresholds?: Partial<ScoreThresholds> } = {},
 ): {
   verdict: Verdict;
   score: number;
@@ -90,11 +108,12 @@ export function decide(
   trust: Evidence[];
   coverage: Coverage;
 } {
+  const thresholds = resolveThresholds(opts.thresholds);
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
 
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust }, thresholds);
   const score = scoreBreakdown.critical
     ? 100
     : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
@@ -104,15 +123,18 @@ export function decide(
   // Expired cache can still prove a risk, but it cannot clear a repository: it may have changed since.
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  else if (scoreBreakdown.critical || score >= thresholds.high) verdict = "high";
+  else if (score >= thresholds.review) verdict = "review";
   else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
   return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 
-export function decideLocal(evidence: Evidence[]): {
+export function decideLocal(
+  evidence: Evidence[],
+  opts: { thresholds?: Partial<ScoreThresholds> } = {},
+): {
   verdict: Verdict;
   score: number;
   scoreBreakdown: ScoreBreakdown;
@@ -121,18 +143,19 @@ export function decideLocal(evidence: Evidence[]): {
   coverage: Coverage;
   apiCalls: 0;
 } {
+  const thresholds = resolveThresholds(opts.thresholds);
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage: Coverage = { complete: true, missing: [] };
 
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust }, thresholds);
   const score = scoreBreakdown.critical
     ? 100
     : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
 
   let verdict: Verdict;
-  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  if (scoreBreakdown.critical || score >= thresholds.high) verdict = "high";
+  else if (score >= thresholds.review) verdict = "review";
   else verdict = "no-lure-signals";
 
   return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };

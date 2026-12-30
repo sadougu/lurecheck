@@ -724,9 +724,16 @@ function parseDiscoveredSource(source: DiscoveredSource): ExtractedItem[] {
 
 const LOCAL_SKILL_TARGET = "local:SKILL.md";
 
-function checkLocalSkillMarkdown(markdown: string, checkedAt: string, ref?: RepoRef | null): CheckResult {
-  const evidence = runLocalMarkdownRules(markdown, ref);
-  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence);
+function checkLocalSkillMarkdown(
+  markdown: string,
+  checkedAt: string,
+  ref?: RepoRef | null,
+  checker?: Checker,
+): CheckResult {
+  const disabledRules = checker?.disabledRules;
+  const thresholds = checker?.thresholds;
+  const evidence = runLocalMarkdownRules(markdown, ref, { disabledRules });
+  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence, { thresholds });
   return {
     target: LOCAL_SKILL_TARGET,
     repo: null,
@@ -738,6 +745,7 @@ function checkLocalSkillMarkdown(markdown: string, checkedAt: string, ref?: Repo
     coverage,
     apiCalls,
     checkedAt,
+    ...(disabledRules && disabledRules.size > 0 ? { suppressedRules: [...disabledRules].sort() } : {}),
   };
 }
 
@@ -840,7 +848,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       totalEntries++;
       if (item.targets.length === 0) {
         if (item.localMarkdown !== undefined) {
-          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
+          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null, checker);
           recordEntry(entries, {
             source: source.path,
             agent: source.agent,
@@ -884,7 +892,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       }
       if (item.localMarkdown !== undefined) {
         const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
-        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
+        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef, checker);
         if (localRes.evidence.length > 0) {
           recordEntry(entries, {
             source: source.path,

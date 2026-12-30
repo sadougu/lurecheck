@@ -120,6 +120,10 @@ export interface CheckResult {
   latestVersion?: string | null;
   /** Whether the latest npm release includes npm provenance attestations. */
   hasProvenance?: boolean;
+  /** Policy allowlist entry that cleared a heuristic verdict (never set for known-malicious). */
+  allowlistedBy?: string;
+  /** Non-critical rule IDs suppressed by active configuration or `--ignore-rule`. */
+  suppressedRules?: string[];
 }
 
 // ---- local config & skill scan --------------------------------------------

@@ -2,11 +2,12 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-BTWOALUM.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
   VERDICT_RANK,
+  checkerOptionsFromConfig,
   checkerOptionsFromEnv,
   cliInvalidAgentError,
   emptyScoreBreakdown,
@@ -17,10 +18,14 @@ import {
   githubWebUrlRef,
   hookExpectedJsonObjectError,
   hookHelpText,
+  isAllowPolicyEmpty,
+  loadConfig,
+  matchAllowPolicy,
+  mergeAllowPolicy,
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-6PZNSWA2.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor", "copilot"];
@@ -46,7 +51,7 @@ function rawCommandOf(input) {
   if (Array.isArray(c)) return c.filter((x) => typeof x === "string");
   return typeof c === "string" ? c : null;
 }
-function hookTargets(input) {
+function hookTargets(input, opts = {}) {
   const tool = input.tool_name ?? input.toolName ?? "";
   const { url } = toolArguments(input);
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof url === "string") {
@@ -72,7 +77,12 @@ function hookTargets(input) {
       uncheckedTargets: []
     };
   }
-  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS) : extractTargetsDetailed(cmd, HOOK_EXTRACT_OPTIONS);
+  const extractOpts = {
+    ...HOOK_EXTRACT_OPTIONS,
+    ...opts.extraCommonNpm && opts.extraCommonNpm.size > 0 ? { extraCommonNpm: opts.extraCommonNpm } : {},
+    ...opts.extraCommonPypi && opts.extraCommonPypi.size > 0 ? { extraCommonPypi: opts.extraCommonPypi } : {}
+  };
+  const extracted = Array.isArray(cmd) ? extractTargetsFromArgvDetailed(cmd, extractOpts) : extractTargetsDetailed(cmd, extractOpts);
   return { ...extracted, mode: "gate" };
 }
 function inspectTarget(r) {
@@ -149,21 +159,15 @@ function parseAllowlist(raw) {
   }
   return allow;
 }
+function toAllowPolicy(allow) {
+  if (!allow) return void 0;
+  if ("targets" in allow && "orgs" in allow && "scopes" in allow) {
+    return allow;
+  }
+  return { targets: new Set(allow), orgs: /* @__PURE__ */ new Set(), scopes: /* @__PURE__ */ new Set() };
+}
 function isAllowlisted(r, allow) {
-  if (allow.size === 0) return false;
-  if (r.npmPackage) {
-    if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
-    const unproven = r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
-    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
-  }
-  if (r.pypiPackage) {
-    if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
-    const unproven = r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
-    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
-  }
-  if (r.repo && allow.has(r.repo.toLowerCase())) return true;
-  const asked = parseTarget(r.target);
-  return asked?.kind === "github" && allow.has(refKey(asked.ref));
+  return matchAllowPolicy(r, allow) !== null;
 }
 function overrideHint(allowTargets, lang) {
   return lang === "zh" ? `[lurecheck] \u5DF2\u62E6\u622A\u9AD8\u98CE\u9669\u76EE\u6807\u3002\u5982\u9700\u4EC5\u653E\u884C\u6B64\u76EE\u6807\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_ALLOW=${allowTargets}\uFF1B\u5982\u9700\u6539\u4E3A\u786E\u8BA4\u63D0\u793A\u800C\u975E\u76F4\u63A5\u62E6\u622A\uFF0C\u8BF7\u8BBE\u7F6E LURECHECK_HIGH_ACTION=ask\u3002` : `[lurecheck] Blocked a high-risk target. To bypass this target, set LURECHECK_ALLOW=${allowTargets}. To prompt instead of blocking, set LURECHECK_HIGH_ACTION=ask.`;
@@ -274,8 +278,8 @@ function decideHookWithStderr(results, opts) {
   const unchecked = opts.uncheckedTargets ?? [];
   const depthExceeded = opts.depthExceeded ?? false;
   const isTruncated = unchecked.length > 0 || depthExceeded;
-  const allow = opts.allow;
-  const effective = opts.mode === "gate" && allow && allow.size > 0 ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow))) : results;
+  const allowPolicy = toAllowPolicy(opts.allow);
+  const effective = opts.mode === "gate" && !isAllowPolicyEmpty(allowPolicy) ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allowPolicy))) : results;
   if (effective.length === 0 && !isTruncated) {
     return { stdout: opts.agent === "cursor" ? CURSOR_ALLOW_JSON : null, stderr: null };
   }
@@ -411,10 +415,19 @@ async function runHookOnInput(input, opts = {}) {
   const agent = opts.agent ?? detectAgent(input);
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
-  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
+  const config = opts.config ?? loadConfig({ ...opts.configOptions, strict: false });
+  const joinStderr = (decisionStderr) => {
+    const parts = [...config.warnings, ...decisionStderr ? [decisionStderr] : []];
+    return parts.length > 0 ? parts.join("\n") : null;
+  };
+  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input, {
+    extraCommonNpm: config.skipCommon.npm,
+    extraCommonPypi: config.skipCommon.pypi
+  });
   if (targets.length === 0 && uncheckedTargets.length === 0 && !depthExceeded) {
     const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr([], { agent, mode, lang, plugin });
-    return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: [] };
+    const combinedStderr2 = joinStderr(stderr2);
+    return { stdout: stdout2, ...combinedStderr2 ? { stderr: combinedStderr2 } : {}, results: [] };
   }
   if (targets.length === 0) {
     const { stdout: stdout2, stderr: stderr2 } = decideHookWithStderr([], {
@@ -425,9 +438,13 @@ async function runHookOnInput(input, opts = {}) {
       uncheckedTargets,
       depthExceeded
     });
-    return { stdout: stdout2, ...stderr2 ? { stderr: stderr2 } : {}, results: [] };
+    const combinedStderr2 = joinStderr(stderr2);
+    return { stdout: stdout2, ...combinedStderr2 ? { stderr: combinedStderr2 } : {}, results: [] };
   }
-  const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
+  const checker = opts.checker ?? new Checker({
+    ...checkerOptionsFromConfig(config),
+    ...checkerOptionsFromEnv()
+  });
   const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, DEFAULT_HOOK_TIMEOUT_MS);
   const ac = new AbortController();
   const settled = new Array(targets.length);
@@ -464,8 +481,10 @@ async function runHookOnInput(input, opts = {}) {
   } else {
     results = outcome;
   }
-  const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const envHighAction = process.env.LURECHECK_HIGH_ACTION?.trim();
+  const highAction = envHighAction === "ask" ? "ask" : envHighAction === "deny" ? "deny" : config.hook.highAction;
+  const envAllow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const allow = mergeAllowPolicy(config.allow, envAllow);
   const { stdout, stderr } = decideHookWithStderr(results, {
     agent,
     mode,
@@ -477,19 +496,52 @@ async function runHookOnInput(input, opts = {}) {
     timeoutMs,
     depthExceeded
   });
-  return { stdout, ...stderr ? { stderr } : {}, results };
+  const combinedStderr = joinStderr(stderr);
+  return { stdout, ...combinedStderr ? { stderr: combinedStderr } : {}, results };
 }
 function isValidAgent(value) {
   return VALID_AGENTS.includes(value);
 }
 function parseHookArgs(argv) {
-  const parsed = { plugin: false, help: false };
+  const parsed = { plugin: false, noRepoConfig: false, ignoreRules: [], flagWarnings: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--help" || a === "-h") {
       parsed.help = true;
     } else if (a === "--plugin") {
       parsed.plugin = true;
+    } else if (a === "--no-repo-config") {
+      parsed.noRepoConfig = true;
+    } else if (a === "--config") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        parsed.flagWarnings.push("lurecheck hook: --config requires a file path; using default configuration.");
+      } else {
+        i++;
+        parsed.configPath = next;
+      }
+    } else if (a.startsWith("--config=")) {
+      const val = a.slice("--config=".length).trim();
+      if (!val) {
+        parsed.flagWarnings.push("lurecheck hook: --config requires a file path; using default configuration.");
+      } else {
+        parsed.configPath = val;
+      }
+    } else if (a === "--ignore-rule") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        parsed.flagWarnings.push("lurecheck hook: --ignore-rule requires a rule ID.");
+      } else {
+        i++;
+        parsed.ignoreRules.push(next);
+      }
+    } else if (a.startsWith("--ignore-rule=")) {
+      const val = a.slice("--ignore-rule=".length).trim();
+      if (!val) {
+        parsed.flagWarnings.push("lurecheck hook: --ignore-rule requires a rule ID.");
+      } else {
+        parsed.ignoreRules.push(val);
+      }
     } else if (a === "--agent") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -534,6 +586,10 @@ async function runHook(argv = process.argv.slice(3)) {
     process.stderr.write(`${msg}
 `);
   }
+  for (const w of args.flagWarnings) {
+    process.stderr.write(`${w}
+`);
+  }
   const agent = args.agent;
   const plugin = args.plugin || isPluginEnv();
   let effectiveAgent = agent;
@@ -550,7 +606,16 @@ async function runHook(argv = process.argv.slice(3)) {
     }
     const input = parsed;
     effectiveAgent ??= detectAgent(input);
-    const { stdout, stderr } = await runHookOnInput(input, { agent: effectiveAgent, plugin });
+    const { stdout, stderr } = await runHookOnInput(input, {
+      agent: effectiveAgent,
+      plugin,
+      configOptions: {
+        configPath: args.configPath,
+        noRepoConfig: args.noRepoConfig,
+        ignoreRules: args.ignoreRules,
+        strict: false
+      }
+    });
     if (stderr) process.stderr.write(`${stderr}
 `);
     const out = stdout ?? (effectiveAgent === "cursor" ? CURSOR_ALLOW_JSON : null);

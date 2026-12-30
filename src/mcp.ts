@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Checker, checkerOptionsFromEnv } from "./check.js";
 import { VERSION } from "./cli.js";
+import { checkerOptionsFromConfig, loadConfig } from "./config.js";
 
 import { formatCollectorName, localizeCheckError, localizeUnreadableError } from "./i18n.js";
 
@@ -121,6 +122,8 @@ const checkResultShape = {
   repositoryUrl: z.string().optional(),
   latestVersion: z.string().nullable().optional(),
   hasProvenance: z.boolean().optional(),
+  allowlistedBy: z.string().optional(),
+  suppressedRules: z.array(z.string()).optional(),
 };
 
 const checkResultSchema = z.object(checkResultShape);
@@ -216,6 +219,10 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
       ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null }
       : {}),
     ...(r.hasProvenance !== undefined ? { hasProvenance: r.hasProvenance } : {}),
+    ...(r.allowlistedBy !== undefined ? { allowlistedBy: sanitizeInlineText(r.allowlistedBy, 120) } : {}),
+    ...(r.suppressedRules !== undefined
+      ? { suppressedRules: r.suppressedRules.map((s) => sanitizeInlineText(s, 80)) }
+      : {}),
   };
 }
 
@@ -284,7 +291,18 @@ export function compareCandidates(a: CheckResult, b: CheckResult): number {
   return VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score || trustWeight(a) - trustWeight(b);
 }
 
-export function createServer(checker = new Checker(checkerOptionsFromEnv())): McpServer {
+function createDefaultMcpChecker(): Checker {
+  const config = loadConfig({ strict: false });
+  for (const warning of config.warnings) {
+    process.stderr.write(`${warning}\n`);
+  }
+  return new Checker({
+    ...checkerOptionsFromConfig(config),
+    ...checkerOptionsFromEnv(),
+  });
+}
+
+export function createServer(checker = createDefaultMcpChecker()): McpServer {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
 
   server.registerTool(

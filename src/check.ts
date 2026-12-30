@@ -1,4 +1,5 @@
 import { collectRepo } from "./collect.js";
+import { matchAllowPolicy, type ResolvedAllowPolicy } from "./config.js";
 import { GitHubClient, type GitHubClientOptions } from "./github/client.js";
 import { classifyError, type Http } from "./github/http.js";
 import {
@@ -11,7 +12,7 @@ import {
 } from "./i18n.js";
 
 import { DEFAULT_MIN_PACKAGE_AGE_HOURS, newlyPublishedPackageEvidence, runRules } from "./rules.js";
-import { decide, deriveScoreBreakdown, emptyScoreBreakdown } from "./score.js";
+import { decide, deriveScoreBreakdown, emptyScoreBreakdown, resolveThresholds, type ScoreThresholds } from "./score.js";
 import { IOC_SOURCES, IocStore } from "./sources/ioc.js";
 import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { parseTargetDiagnostic } from "./target.js";
@@ -23,6 +24,14 @@ export interface CheckerOptions extends GitHubClientOptions {
   skipRegistry?: boolean;
   /** Minimum npm/PyPI package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
   minPackageAgeHours?: number;
+  /** Allowlist policy (`allow.targets`, `allow.orgs`, `allow.scopes`) applied to heuristic verdicts. */
+  allow?: ResolvedAllowPolicy;
+  /** Non-critical rule IDs to suppress (uppercase). */
+  disabledRules?: ReadonlySet<string>;
+  /** Custom score thresholds for `review` and `high` verdicts. */
+  thresholds?: Partial<ScoreThresholds>;
+  /** Additional local IOC entries (`owner/repo` or GitHub URLs) from config. */
+  extraIocEntries?: readonly string[];
   now?: () => Date;
 }
 
@@ -88,8 +97,10 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
   signal?: AbortSignal;
   withoutRepo: (info: T) => WithoutRepoDetails;
   ageEvidence: (info: T) => Evidence | null;
+  thresholds: ScoreThresholds;
 }): Promise<RegistryLookupOutcome<T>> {
-  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence } = opts;
+  const { lookup, ecosystem, collector, packageField, http, name, base, signal, withoutRepo, ageEvidence, thresholds } =
+    opts;
   const packageMeta = { [packageField]: name } as Pick<CheckResult, RegistryPackageField>;
   let staleFetchedAt: number | null = null;
   let info: T | null;
@@ -144,7 +155,7 @@ async function resolveRegistryTarget<T extends RegistryLookupInfo>(opts: {
     const { errorLocalized: errLoc, extra } = withoutRepo(info);
     const ageEv = ageEvidence(info);
     const evidence = ageEv ? [ageEv] : [];
-    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] });
+    const scoreBreakdown = deriveScoreBreakdown({ evidence, trust: [] }, thresholds);
     const score = Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
     return {
       ok: false,
@@ -202,6 +213,7 @@ export class Checker {
   private iocDiskCheckPromise: Promise<IocStore | null> | null = null;
   private readonly fixedIoc: boolean;
   private readonly iocDisabled: boolean;
+  private readonly extraIoc: IocStore | null;
   /** Shared loads outlive any single caller; only `dispose` cancels them. */
   private readonly iocAbort = new AbortController();
   private readonly opts: CheckerOptions;
@@ -211,14 +223,29 @@ export class Checker {
     this.gh = new GitHubClient(opts);
     this.fixedIoc = opts.ioc !== undefined;
     this.iocDisabled = opts.ioc === null;
+    this.extraIoc =
+      !this.iocDisabled && opts.extraIocEntries && opts.extraIocEntries.length > 0
+        ? IocStore.fromList([...opts.extraIocEntries], "config")
+        : null;
     this.iocPromise = this.fixedIoc ? Promise.resolve(opts.ioc ?? null) : null;
+  }
+
+  get disabledRules(): ReadonlySet<string> | undefined {
+    return this.opts.disabledRules;
+  }
+
+  get thresholds(): ScoreThresholds {
+    return resolveThresholds(this.opts.thresholds);
   }
 
   private startIocLoad(): Promise<IocStore | null> {
     this.iocLoadedAt = Date.now();
     this.iocNeedsRetry = false;
     this.iocRetrySources = [];
-    const p = IocStore.load(this.gh.http, { signal: this.iocAbort.signal })
+    const p = IocStore.load(this.gh.http, {
+      signal: this.iocAbort.signal,
+      extraEntries: this.opts.extraIocEntries,
+    })
       .then((store) => {
         this.iocNeedsRetry = store.needsRetry;
         if (this.iocNeedsRetry) {
@@ -287,12 +314,15 @@ export class Checker {
     const checkNow = this.now();
     const checkedAt = checkNow.toISOString();
     const minPackageAgeHours = this.minPackageAgeHours();
+    const thresholds = this.thresholds;
+    const disabledRules = this.opts.disabledRules;
+    const suppressedRules = disabledRules && disabledRules.size > 0 ? [...disabledRules].sort() : undefined;
     const base = {
       target: raw,
       evidence: [],
       trust: [],
       score: 0,
-      scoreBreakdown: emptyScoreBreakdown(),
+      scoreBreakdown: emptyScoreBreakdown(thresholds),
       apiCalls: 0,
       checkedAt,
     };
@@ -340,7 +370,11 @@ export class Checker {
             hasProvenance: info.hasProvenance,
           },
         }),
-        ageEvidence: (info) => newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours),
+        ageEvidence: (info) =>
+          disabledRules?.has("NEWLY_PUBLISHED_PACKAGE")
+            ? null
+            : newlyPublishedPackageEvidence({ npm: info }, checkNow, minPackageAgeHours),
+        thresholds,
       });
       if (!resolved.ok) return resolved.result;
       npmInfo = resolved.info;
@@ -365,7 +399,11 @@ export class Checker {
             latestVersion: info.latest,
           },
         }),
-        ageEvidence: (info) => newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours),
+        ageEvidence: (info) =>
+          disabledRules?.has("NEWLY_PUBLISHED_PACKAGE")
+            ? null
+            : newlyPublishedPackageEvidence({ pypi: info }, checkNow, minPackageAgeHours),
+        thresholds,
       });
       if (!resolved.ok) return resolved.result;
       pypiInfo = resolved.info;
@@ -391,11 +429,17 @@ export class Checker {
       data.staleFetchedAt = new Date(oldest).toISOString();
     }
 
-    const evidence = runRules(data, checkNow, { minPackageAgeHours });
-    const d = decide(data, evidence);
+    if (!data.ioc && !this.iocDisabled && this.extraIoc) {
+      data.ioc =
+        this.extraIoc.lookup(ref) ??
+        (data.meta ? this.extraIoc.lookup({ owner: data.meta.owner, repo: data.meta.name }) : null);
+    }
+
+    const evidence = runRules(data, checkNow, { minPackageAgeHours, disabledRules });
+    const d = decide(data, evidence, { thresholds });
     const primaryFailureReason =
       d.coverage.reason && d.coverage.reason !== "fetch-errors" ? d.coverage.reason : undefined;
-    return {
+    const result: CheckResult = {
       target: raw,
       repo: data.meta?.fullName ?? `${ref.owner}/${ref.repo}`,
       ...(npmInfo ? { npmPackage: npmInfo.name } : {}),
@@ -413,6 +457,16 @@ export class Checker {
       ...(d.coverage.stale ? { stale: true } : {}),
       ...(d.coverage.tokenInvalid ? { tokenInvalid: true } : {}),
       ...(d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}),
+      ...(suppressedRules ? { suppressedRules } : {}),
     };
+    if ((result.verdict === "high" || result.verdict === "review") && this.opts.allow) {
+      const allowMatch = matchAllowPolicy(result, this.opts.allow);
+      if (allowMatch) {
+        result.verdict = "no-lure-signals";
+        result.score = 0;
+        result.allowlistedBy = allowMatch.display;
+      }
+    }
+    return result;
   }
 }

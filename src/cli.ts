@@ -1,10 +1,12 @@
 import { Checker, checkerOptionsFromEnv, parseMinPackageAgeHours } from "./check.js";
+import { ConfigError, checkerOptionsFromConfig, loadConfig, type ResolvedConfig } from "./config.js";
 import { defaultCacheDir, Http } from "./github/http.js";
 import {
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
   cliMinPackageAgeError,
+  cliMissingFlagValueError,
   cliMissingParseCommandError,
   cliMissingTargetError,
   cliUnknownCommandError,
@@ -35,6 +37,11 @@ interface Flags {
   noIoc: boolean;
   minPackageAgeHours: number | null;
   minPackageAgeHoursError: MinPackageAgeError | null;
+  configPath: string | null;
+  configPathMissing: boolean;
+  noRepoConfig: boolean;
+  ignoreRules: string[];
+  ignoreRuleMissing: boolean;
   scope: string | null;
   help: boolean;
   unknown: string[];
@@ -80,6 +87,11 @@ function parseFlags(args: string[]): Flags {
     noIoc: false,
     minPackageAgeHours: null,
     minPackageAgeHoursError: null,
+    configPath: null,
+    configPathMissing: false,
+    noRepoConfig: false,
+    ignoreRules: [],
+    ignoreRuleMissing: false,
     scope: null,
     help: false,
     unknown: [],
@@ -96,6 +108,40 @@ function parseFlags(args: string[]): Flags {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (a === "--no-repo-config") {
+      f.noRepoConfig = true;
+    } else if (a === "--config") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.configPathMissing = true;
+      } else {
+        i++;
+        f.configPath = next;
+        f.configPathMissing = false;
+      }
+    } else if (a.startsWith("--config=")) {
+      const val = a.slice("--config=".length).trim();
+      if (!val) {
+        f.configPathMissing = true;
+      } else {
+        f.configPath = val;
+        f.configPathMissing = false;
+      }
+    } else if (a === "--ignore-rule") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.ignoreRuleMissing = true;
+      } else {
+        i++;
+        f.ignoreRules.push(next);
+      }
+    } else if (a.startsWith("--ignore-rule=")) {
+      const val = a.slice("--ignore-rule=".length).trim();
+      if (!val) {
+        f.ignoreRuleMissing = true;
+      } else {
+        f.ignoreRules.push(val);
+      }
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -153,6 +199,14 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
     );
     return { ok: false, exitCode: 1 };
   }
+  if (flags.configPathMissing) {
+    console.error(cliMissingFlagValueError(command, "--config", lang));
+    return { ok: false, exitCode: 1 };
+  }
+  if (flags.ignoreRuleMissing) {
+    console.error(cliMissingFlagValueError(command, "--ignore-rule", lang));
+    return { ok: false, exitCode: 1 };
+  }
   const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
@@ -169,7 +223,26 @@ async function cmdCheck(flags: Flags): Promise<number> {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
+  let config: ResolvedConfig;
+  try {
+    config = loadConfig({
+      configPath: flags.configPath,
+      noRepoConfig: flags.noRepoConfig,
+      ignoreRules: flags.ignoreRules,
+      strict: true,
+    });
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(`lurecheck check: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+  for (const warning of config.warnings) {
+    process.stderr.write(`${warning}\n`);
+  }
   const checker = new Checker({
+    ...checkerOptionsFromConfig(config),
     ...checkerOptionsFromEnv(),
     ...(flags.noIoc ? { ioc: null } : {}),
     ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
@@ -206,7 +279,27 @@ async function cmdScan(flags: Flags): Promise<number> {
     scope = flags.scope as ScanScope;
   }
 
+  let config: ResolvedConfig;
+  try {
+    config = loadConfig({
+      configPath: flags.configPath,
+      noRepoConfig: flags.noRepoConfig,
+      ignoreRules: flags.ignoreRules,
+      strict: true,
+    });
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(`lurecheck scan: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+  for (const warning of config.warnings) {
+    process.stderr.write(`${warning}\n`);
+  }
+
   const checker = new Checker({
+    ...checkerOptionsFromConfig(config),
     ...checkerOptionsFromEnv(),
     ...(flags.noIoc ? { ioc: null } : {}),
     ...(flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}),
@@ -296,6 +389,9 @@ async function cmdUpdateIoc(flags: Flags): Promise<number> {
     ...flags.unknown,
     ...(flags.json ? ["--json"] : []),
     ...(flags.noIoc ? ["--no-ioc"] : []),
+    ...(flags.noRepoConfig ? ["--no-repo-config"] : []),
+    ...(flags.configPath !== null || flags.configPathMissing ? ["--config"] : []),
+    ...(flags.ignoreRules.length > 0 || flags.ignoreRuleMissing ? ["--ignore-rule"] : []),
     ...(flags.scope !== null ? ["--scope"] : []),
   ];
   if (unknown.length > 0) {

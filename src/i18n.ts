@@ -289,16 +289,16 @@ export function cliHelpText(version: string, lang: Lang): string {
     return `lurecheck ${version} —— 检查 GitHub 仓库、skill 或 MCP server 是否名副其实
 
 用法
-  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
-  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+  lurecheck check <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>] [--config <路径>] [--no-repo-config] [--ignore-rule <规则>]
+  lurecheck <目标...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>] [--config <路径>] [--no-repo-config] [--ignore-rule <规则>]
       显式目标快捷方式：owner/repo、GitHub URL、github:owner/repo、gh:owner/repo、
       npmjs.com / pypi.org URL、npm:<包名>、pypi:<包名> 或 @scope/package
       （不带前缀的 npm 包名请使用 \`lurecheck check <包名>\`）
-  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>]
+  lurecheck scan [路径...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <小时>] [--config <路径>] [--no-repo-config] [--ignore-rule <规则>]
       审计本地 MCP 配置文件与 skill 目录（不传路径时自动发现）
   lurecheck parse [--hook|--all] "<shell 命令>"
       预览 hook 会检查的仓库/包（默认 --hook；传 --all 查看全部目标）
-  lurecheck hook [--agent claude|codex|cursor|copilot]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--config <路径>] [--no-repo-config] [--ignore-rule <规则>]
       Agent 钩子：从标准输入读取 hook JSON
   lurecheck mcp                         启动 MCP 服务（stdio）
   lurecheck update-ioc [--lang en|zh]   刷新公开的已知恶意仓库列表
@@ -311,16 +311,16 @@ GitHub Token：设置 GITHUB_TOKEN、GH_TOKEN 或运行 \`gh auth login\`（每�
   return `lurecheck ${version} — is this repo, skill or MCP server what it claims to be?
 
 Usage
-  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
-  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck check <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
+  lurecheck <target...> [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       shortcut for explicit targets: owner/repo, GitHub URLs, github:owner/repo, gh:owner/repo,
       npmjs.com / pypi.org URLs, npm:<package>, pypi:<package>, or @scope/package
       (use \`lurecheck check <package>\` for bare npm package names)
-  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>]
+  lurecheck scan [path...] [--scope user|project|all] [--json] [--lang en|zh] [--no-ioc] [--min-package-age-hours <hours>] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       audit local MCP configs and skill directories (auto-discovers when no paths are given)
   lurecheck parse [--hook|--all] "<shell command>"
       preview what the hook would inspect (default --hook; pass --all for all targets)
-  lurecheck hook [--agent claude|codex|cursor|copilot]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
       agent hook: reads the hook JSON on stdin
   lurecheck mcp                         run the MCP server (stdio)
   lurecheck update-ioc [--lang en|zh]   refresh the public malicious-repo lists
@@ -334,37 +334,45 @@ GitHub token: GITHUB_TOKEN, GH_TOKEN or \`gh auth login\` (60 → 5,000 requests
 export function hookHelpText(lang: Lang): string {
   if (lang === "zh") {
     return `用法
-  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin] [--config <路径>] [--no-repo-config] [--ignore-rule <规则>]
 
 说明
   从标准输入读取 Agent 的 PreToolUse / beforeShellExecution / preToolUse hook JSON，检查命令或 URL 中的目标来源。
   检查出错、超时或数据不全时保持 fail-open（不阻塞命令）。
 
 选项
-  --agent <name>   指定 Agent 协议：claude、codex、cursor 或 copilot（默认自动识别）
-  --plugin         以 Claude Code 插件模式输出排查建议
-  -h, --help       显示此帮助信息
+  --agent <name>          指定 Agent 协议：claude、codex、cursor 或 copilot（默认自动识别）
+  --plugin                以 Claude Code 插件模式输出排查建议
+  --config <path>         指定用户配置文件路径（覆盖 LURECHECK_CONFIG 与默认路径）
+  --no-repo-config        忽略仓库内的 .lurecheck.json 配置
+  --ignore-rule <ruleId>  忽略指定的非关键启发式规则（可重复传入）
+  -h, --help              显示此帮助信息
 
 环境变量
   GITHUB_TOKEN / GH_TOKEN     提高 GitHub API 额度（60 → 5,000 次/小时）
+  LURECHECK_CONFIG            用户配置文件路径
   LURECHECK_HOOK_TIMEOUT_MS   钩子超时毫秒数（默认 15000）
   LURECHECK_HIGH_ACTION       高风险处理方式：deny（默认）或 ask
   LURECHECK_ALLOW             逗号分隔的放行目标列表（仅对启发式高风险生效）`;
   }
   return `Usage
-  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]
+  lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]
 
 Description
   Reads agent PreToolUse / beforeShellExecution / preToolUse hook JSON from stdin and checks target provenance.
   Stays fail-open on runtime errors, timeouts, or incomplete checks.
 
 Options
-  --agent <name>   Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
-  --plugin         Format inspection hints for Claude Code plugin mode
-  -h, --help       Show this help message
+  --agent <name>          Agent protocol: claude, codex, cursor, or copilot (auto-detected by default)
+  --plugin                Format inspection hints for Claude Code plugin mode
+  --config <path>         Path to user config file (overrides LURECHECK_CONFIG and default path)
+  --no-repo-config        Disable repository .lurecheck.json discovery
+  --ignore-rule <ruleId>  Suppress a non-critical heuristic rule (repeatable)
+  -h, --help              Show this help message
 
 Environment
   GITHUB_TOKEN / GH_TOKEN     Raise GitHub API quota (60 → 5,000 requests/hour)
+  LURECHECK_CONFIG            Path to user config file
   LURECHECK_HOOK_TIMEOUT_MS   Hook timeout in milliseconds (default: 15000)
   LURECHECK_HIGH_ACTION       Action on heuristic high risk: deny (default) or ask
   LURECHECK_ALLOW             Comma-separated allowlist for heuristic high-risk targets`;
@@ -441,4 +449,10 @@ export function cliLangError(command: string, value: string | null, lang: Lang):
   return lang === "zh"
     ? `lurecheck ${command}: 不支持的语言 "${value}"（支持：${SUPPORTED_LANGS.join("、")}）。`
     : `lurecheck ${command}: unsupported language "${value}" (supported: ${SUPPORTED_LANGS.join(", ")}).`;
+}
+
+export function cliMissingFlagValueError(command: string, flag: string, lang: Lang): string {
+  return lang === "zh"
+    ? `lurecheck ${command}: ${flag} 需要指定参数值。`
+    : `lurecheck ${command}: ${flag} requires a value.`;
 }

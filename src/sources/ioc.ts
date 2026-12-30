@@ -58,10 +58,15 @@ export class IocStore {
     return checks.some(Boolean);
   }
 
-  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file and config entries. */
   static async load(
     http: Http,
-    opts: { localFile?: string | null; sources?: IocSource[]; signal?: AbortSignal } = {},
+    opts: {
+      localFile?: string | null;
+      extraEntries?: readonly string[];
+      sources?: IocSource[];
+      signal?: AbortSignal;
+    } = {},
   ): Promise<IocStore> {
     const store = new IocStore();
     const sources = opts.sources ?? IOC_SOURCES;
@@ -99,7 +104,17 @@ export class IocStore {
         store.failed.push(LOCAL_SOURCE);
       }
     }
+    if (opts.extraEntries && opts.extraEntries.length > 0) {
+      store.addEntries(opts.extraEntries, "config");
+    }
     return store;
+  }
+
+  /** Adds inline `owner/repo` or GitHub URL entries (e.g. from config `ioc.entries`). */
+  addEntries(entries: readonly string[], sourceId = "config"): void {
+    if (entries.length === 0) return;
+    this.addLines(entries.join("\n"), sourceId);
+    if (!this.loaded.includes(sourceId)) this.loaded.push(sourceId);
   }
 
   /**

@@ -6,7 +6,7 @@ import {
   localizeUnreadableError,
   parseLang,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-6PZNSWA2.mjs";
 
 // src/report.ts
 function detectLang(argLang, env = process.env) {
@@ -35,8 +35,11 @@ var BELOW_THRESHOLD_LABEL = {
   }
 };
 function verdictLabel(r, lang) {
+  if (r.verdict === "no-lure-signals" && r.allowlistedBy) {
+    return lang === "zh" ? "\u672A\u53D1\u73B0\u8BF1\u9975\u4FE1\u53F7\uFF08\u767D\u540D\u5355\u653E\u884C\uFF09" : "NO LURE SIGNALS FOUND (allowlisted)";
+  }
   if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
-  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  const { riskTotal, thresholds } = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
 var COLORS = {
@@ -238,6 +241,14 @@ function formatResult(r, lang, color = false) {
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
   if (!hideScore) {
     lines.push(paint("dim", formatScoreBreakdownLine(breakdown, lang)));
+  }
+  if (r.allowlistedBy) {
+    const by = sanitizeInlineText(r.allowlistedBy, 120);
+    lines.push(paint("dim", lang === "zh" ? `\u7B56\u7565\uFF1A\u547D\u4E2D\u767D\u540D\u5355 ${by}` : `Policy: allowlisted by ${by}`));
+  }
+  if (r.suppressedRules && r.suppressedRules.length > 0) {
+    const rules = r.suppressedRules.map((id) => sanitizeInlineText(id, 80)).join(lang === "zh" ? "\u3001" : ", ");
+    lines.push(paint("dim", lang === "zh" ? `\u7B56\u7565\uFF1A\u5DF2\u5FFD\u7565\u89C4\u5219 ${rules}` : `Policy: suppressed rules ${rules}`));
   }
   const localizedError = localizeCheckError(r, lang);
   if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));
