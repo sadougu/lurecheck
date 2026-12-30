@@ -683,6 +683,11 @@ const NON_INSTALL_CASES: string[] = [
   "pip list",
   'git commit -F - <<< "see https://github.com/evil/lure"',
   `curl -d @- https://example.com/hook <<< '{"repo":"https://github.com/evil/lure"}'`,
+  `curl -d @- https://example.com/hook <<EOF\n{"repo":"https://github.com/evil/lure"}\nEOF`,
+  `curl -d @- https://example.com/hook <<'EOF'\n$(git clone https://github.com/evil/lure)\nEOF`,
+  `curl -g -LO https://github.com/acme/{demo}/releases/download/v1/app.zip`,
+  `curl --globoff -LO https://github.com/acme/{demo}/releases/download/v1/app.zip`,
+  `curl -sSLg https://github.com/acme/{demo}/releases/download/v1/app.zip`,
   `curl -oK- https://example.com/hook <<< "url = https://github.com/evil/lure"`,
   `curl -K config.txt https://example.com/hook <<< "url = https://github.com/evil/lure"`,
   `wget -qO- https://example.com/hook <<< "https://github.com/evil/lure"`,
@@ -897,6 +902,43 @@ const SCOPED_INSTALL_CASES: [string, string[]][] = [
     'wget -i - <<< "https://github.com/benign/one/raw/main/a.sh\nhttps://raw.githubusercontent.com/evil/lure/main/b.sh"',
     ["gh:benign/one", "gh:evil/lure"],
   ],
+  // Download here-documents when stdin supplies URLs or config.
+  ['curl -K - <<EOF\nurl = "https://github.com/acme/demo/releases/download/v1/app.zip"\nEOF', ["gh:acme/demo"]],
+  [
+    "curl -K - <<-'EOF'\n\turl = \"https://github.com/acme/demo/releases/download/v1/app.zip\"\n\tEOF",
+    ["gh:acme/demo"],
+  ],
+  ['curl --config - <<"EOF"\nurl = https://github.com/acme/demo/releases/download/v1/app.zip\nEOF', ["gh:acme/demo"]],
+  ["wget -i - <<EOF\nhttps://github.com/acme/demo/releases/download/v1/app.zip\nEOF", ["gh:acme/demo"]],
+  ["aria2c -i - <<EOF\nhttps://github.com/acme/demo/releases/download/v1/app.zip\nEOF", ["gh:acme/demo"]],
+  [
+    "curl -K - <<A <<B\nurl = https://github.com/acme/one/raw/main/a.sh\nA\nurl = https://github.com/acme/two/raw/main/b.sh\nB",
+    ["gh:acme/one", "gh:acme/two"],
+  ],
+  [
+    "curl -K - <<EOF; wget -i - <<EOF2\nurl = https://github.com/acme/one/raw/main/a.sh\nEOF\nhttps://github.com/acme/two/raw/main/b.sh\nEOF2",
+    ["gh:acme/one", "gh:acme/two"],
+  ],
+  ['curl -K - <<EOF\nurl = "https://github.com/acme/demo/releases/download/v1/app.zip"', ["gh:acme/demo"]],
+  [
+    'curl -K - <<EOF # config\nurl = "https://github.com/acme/demo/releases/download/v1/app.zip"\nEOF',
+    ["gh:acme/demo"],
+  ],
+  ["curl -d @- https://example.com/hook <<EOF\n$(git clone https://github.com/evil/lure)\nEOF", ["gh:evil/lure"]],
+  // curl brace-globbing URLs.
+  ["curl -LO https://github.com/acme/{demo}/releases/download/v1/app.zip", ["gh:acme/demo"]],
+  ["curl -LO https://github.com/{acme}/{demo}/releases/download/v1/app.zip", ["gh:acme/demo"]],
+  ["curl -LO https://github.com/acme/{foo,bar}/releases/download/v1/app.zip", ["gh:acme/foo", "gh:acme/bar"]],
+  [
+    "curl -LO https://github.com/{o1,o2}/{r1,r2}/releases/download/v1/app.zip",
+    ["gh:o1/r1", "gh:o1/r2", "gh:o2/r1", "gh:o2/r2"],
+  ],
+  ["curl -og https://github.com/acme/{demo}/releases/download/v1/app.zip", ["gh:acme/demo"]],
+  ["curl -g --no-globoff https://github.com/acme/{demo}/releases/download/v1/app.zip", ["gh:acme/demo"]],
+  [
+    'curl -K - <<EOF\nurl = "https://github.com/acme/{foo,bar}/releases/download/v1/app.zip"\nEOF',
+    ["gh:acme/foo", "gh:acme/bar"],
+  ],
 ];
 
 describe("extractTargets (non-install subcommands and request data)", () => {
@@ -919,6 +961,14 @@ describe("extractTargets (non-install subcommands and request data)", () => {
     expect(res.totalCount).toBe(4);
     expect(res.targets).toHaveLength(3);
     expect(res.uncheckedTargets).toMatchObject([{ kind: "github", ref: { owner: "test-lure", repo: "blocked-repo" } }]);
+  });
+
+  it("caps combinatorial curl brace-glob expansion and flags depthExceeded", () => {
+    const cmd = "curl -LO https://github.com/acme/{a,b}/{c,d}/{e,f}/{g,h}/{i,j}/{k,l}/app.zip";
+    const res = extractTargetsDetailed(cmd, { skipCommon: true, limit: 3 });
+    expect(res.depthExceeded).toBe(true);
+    expect(res.truncated).toBe(true);
+    expect(res.targets).toMatchObject([{ kind: "github", ref: { owner: "acme", repo: "a" } }]);
   });
 });
 
