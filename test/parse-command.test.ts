@@ -1142,6 +1142,67 @@ describe("extractTargets (env -S and --split-string)", () => {
   });
 });
 
+const NPX_CALL_SCRIPT_CASES: [string, string[]][] = [
+  ['npx -c "npx example-pkg"', ["npm:example-pkg"]],
+  ['npx -c="npx example-pkg"', ["npm:example-pkg"]],
+  ['npx --call="npx example-pkg"', ["npm:example-pkg"]],
+  ['npx --call "npx example-pkg"', ["npm:example-pkg"]],
+  ['npx -yc "npx example-pkg"', ["npm:example-pkg"]],
+  ['npx -yc="npx example-pkg"', ["npm:example-pkg"]],
+  ['npx -syc "uvx example-pkg"', ["pypi:example-pkg"]],
+  ['npm exec --call="uvx example-pkg"', ["pypi:example-pkg"]],
+  ['npm exec -c "uvx example-pkg"', ["pypi:example-pkg"]],
+  ['npm x -c "uvx example-pkg"', ["pypi:example-pkg"]],
+  ['npm -c "uvx example-pkg" exec', ["pypi:example-pkg"]],
+  ['npm --call="uvx example-pkg" exec', ["pypi:example-pkg"]],
+  ['npm --call "uvx example-pkg" exec', ["pypi:example-pkg"]],
+  ['npm -yc "uvx example-pkg" exec', ["pypi:example-pkg"]],
+  ['npm -c "uvx example-pkg" x', ["pypi:example-pkg"]],
+  ['npx -p first-pkg -c "uvx second-pkg"', ["npm:first-pkg", "pypi:second-pkg"]],
+  ['npx --package=first-pkg --call="npx second-pkg"', ["npm:first-pkg", "npm:second-pkg"]],
+  ['npm --package=first-pkg -c "uvx second-pkg" exec', ["npm:first-pkg", "pypi:second-pkg"]],
+  ['npx -- -c "npx example-pkg"', []],
+  ['npm exec -- -c "uvx example-pkg"', []],
+  // `pnpm dlx -c` is boolean `--shell-mode`, not a call script flag.
+  ["pnpm dlx -c example-pkg", ["npm:example-pkg"]],
+  ['pnpm dlx -c "npx example-pkg"', []],
+];
+
+describe("extractTargets (npx and npm exec -c / --call scripts)", () => {
+  it.each(NPX_CALL_SCRIPT_CASES)("shell command: %s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
+  });
+
+  it("extracts call scripts from argv arrays", () => {
+    const res = extractTargetsFromArgvDetailed(["npm", "-c", "uvx example-pkg", "exec"], { skipCommon: true });
+    expect(
+      res.targets.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`)),
+    ).toEqual(["pypi:example-pkg"]);
+  });
+
+  it("enforces recursion depth bounds on nested npx -c call scripts", () => {
+    const threeLayers = `npx -c 'npx -c "npx -c \\"npx example-pkg\\""'`;
+    expect(extractTargetsDetailed(threeLayers)).toMatchObject({
+      targets: [{ kind: "npm", name: "example-pkg" }],
+      truncated: false,
+      depthExceeded: false,
+    });
+
+    const fourLayers = `npx -c 'npx -c "npx -c \\"npx -c example-pkg\\""'`;
+    expect(extractTargetsDetailed(fourLayers)).toMatchObject({
+      targets: [],
+      truncated: true,
+      depthExceeded: true,
+    });
+
+    expect(extractTargetsDetailed("eval eval eval npx -c")).toMatchObject({
+      targets: [],
+      truncated: false,
+      depthExceeded: false,
+    });
+  });
+});
+
 describe("extractTargets (padded commands)", () => {
   it("reads long runs of substitutions, case patterns and here-documents in linear time", () => {
     const lure = "git clone https://github.com/example/demo-lure";

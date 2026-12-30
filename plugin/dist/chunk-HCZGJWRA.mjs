@@ -1609,6 +1609,8 @@ var RUNNER_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([
   "--color"
 ]);
 var RUNNER_SHORT_BOOLEAN_RE = /^-[yqsgDSPOEBfladn]+$/;
+var RUNNER_SHORT_CALL_RE = /^-[yqsgDSPOEBfladn]+c$/;
+var RUNNER_SHORT_CALL_EQ_RE = /^-[yqsgDSPOEBfladn]+c=/;
 function isKnownBooleanFlag(arg, booleanFlags) {
   if (!booleanFlags) return false;
   if (booleanFlags.has(arg) || arg.startsWith("--no-")) return true;
@@ -1634,6 +1636,7 @@ var RUNNER_TOOL_DESCRIPTORS = {
 };
 var PM_INSTALL_SUBS = words("install i add a isntall global");
 var RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_VALUE_FLAGS, "--package"]);
+var NPM_RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-c", "--call"]);
 var RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS = /* @__PURE__ */ new Set([...RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS, "-p"]);
 var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   ...RUNNER_VALUE_FLAGS,
@@ -1644,9 +1647,10 @@ var NPM_CREATE_VALUE_FLAGS = /* @__PURE__ */ new Set([
 var PACKAGE_MANAGER_DESCRIPTORS = {
   npm: {
     runnerSubcommands: words("exec x"),
-    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package` consumes the next token before `exec`/`x`.
-    runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
+    // Bare `-p` is npm's boolean `--parseable` flag, so only `--package`, `-c`, and `--call` consume the next token before `exec`/`x`.
+    runnerPreValueFlags: NPM_RUNNER_PRE_SUBCOMMAND_VALUE_FLAGS,
     allowPreShortPackageFlag: false,
+    allowCallFlag: true,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create init innit"),
     createValueFlags: NPM_CREATE_VALUE_FLAGS
@@ -1655,6 +1659,7 @@ var PACKAGE_MANAGER_DESCRIPTORS = {
     runnerSubcommands: words("dlx"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
@@ -1663,6 +1668,7 @@ var PACKAGE_MANAGER_DESCRIPTORS = {
     runnerSubcommands: words("dlx"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
@@ -1671,6 +1677,7 @@ var PACKAGE_MANAGER_DESCRIPTORS = {
     runnerSubcommands: words("x"),
     runnerPreValueFlags: RUNNER_PRE_SUBCOMMAND_SHORT_VALUE_FLAGS,
     allowPreShortPackageFlag: true,
+    allowCallFlag: false,
     installSubcommands: PM_INSTALL_SUBS,
     createSubcommands: words("create"),
     createValueFlags: RUNNER_VALUE_FLAGS
@@ -2512,8 +2519,27 @@ function extractPipx(subcmd, args, out, opts) {
   }
   if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
 }
-function preSubcommandPackages(args, valueFlags, allowShortValue) {
+function consumeCallFlag(args, i, callScripts) {
+  const a = args[i];
+  if (a === "-c" || a === "--call" || RUNNER_SHORT_CALL_RE.test(a)) {
+    if (args[i + 1]) callScripts.push(args[i + 1]);
+    return args[i + 1] !== void 0 ? i + 1 : i;
+  }
+  if (a.startsWith("--call=")) {
+    const val = a.slice(7);
+    if (val) callScripts.push(val);
+    return i;
+  }
+  if (a.startsWith("-c=") || RUNNER_SHORT_CALL_EQ_RE.test(a)) {
+    const val = a.slice(a.indexOf("=") + 1);
+    if (val) callScripts.push(val);
+    return i;
+  }
+  return null;
+}
+function preSubcommandPackages(args, valueFlags, allowShortValue, allowCallFlag) {
   const explicit = [];
+  const callScripts = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") break;
@@ -2527,15 +2553,23 @@ function preSubcommandPackages(args, valueFlags, allowShortValue) {
       if (val) explicit.push(val);
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
+    } else if (allowCallFlag) {
+      const next = consumeCallFlag(args, i, callScripts);
+      if (next !== null) {
+        i = next;
+      } else if (a === "<<<" || valueFlags.has(a)) {
+        i++;
+      }
     } else if (a === "<<<" || valueFlags.has(a)) {
       i++;
     }
   }
-  return explicit;
+  return { explicit, callScripts };
 }
-function runnerPackage(args) {
+function runnerPackage(args, allowCallFlag = false) {
   const explicit = [];
   const candidates = [];
+  const callScripts = [];
   let prevUnknownFlag = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -2551,21 +2585,27 @@ function runnerPackage(args) {
     } else if (a.startsWith("-p") && a.length > 2) {
       explicit.push(a.slice(2));
       prevUnknownFlag = false;
-    } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
-      i++;
-      prevUnknownFlag = false;
     } else if (a === "--") {
       if (args[i + 1]) candidates.push({ pkg: args[i + 1], index: i + 1 });
       break;
-    } else if (a.startsWith("-")) {
-      prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
     } else {
-      candidates.push({ pkg: a, index: i });
-      if (!prevUnknownFlag) break;
-      prevUnknownFlag = false;
+      const next = allowCallFlag ? consumeCallFlag(args, i, callScripts) : null;
+      if (next !== null) {
+        i = next;
+        prevUnknownFlag = false;
+      } else if (a === "<<<" || RUNNER_VALUE_FLAGS.has(a)) {
+        i++;
+        prevUnknownFlag = false;
+      } else if (a.startsWith("-")) {
+        prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, RUNNER_BOOLEAN_FLAGS);
+      } else {
+        candidates.push({ pkg: a, index: i });
+        if (!prevUnknownFlag) break;
+        prevUnknownFlag = false;
+      }
     }
   }
-  return { candidates, explicit };
+  return { candidates, explicit, callScripts };
 }
 function splitEnvString(input) {
   const tokens = [];
@@ -3074,9 +3114,16 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
   const runnerSub = pm ? findFirstPositional(args, pm.runnerPreValueFlags, pm.runnerSubcommands, RUNNER_BOOLEAN_FLAGS) : null;
   const runner = verb === "npx" || verb === "bunx" || verb === "pnpx" ? args : runnerSub ? args.slice(runnerSub.index + 1) : null;
   if (runner) {
-    const preExplicit = pm && runnerSub ? preSubcommandPackages(args.slice(0, runnerSub.index), pm.runnerPreValueFlags, pm.allowPreShortPackageFlag) : [];
-    const { candidates, explicit } = runnerPackage(runner);
-    const allExplicit = [...preExplicit, ...explicit];
+    const allowCallFlag = verb === "npx" || (pm?.allowCallFlag ?? false);
+    const pre = pm && runnerSub ? preSubcommandPackages(
+      args.slice(0, runnerSub.index),
+      pm.runnerPreValueFlags,
+      pm.allowPreShortPackageFlag,
+      pm.allowCallFlag
+    ) : { explicit: [], callScripts: [] };
+    const { candidates, explicit, callScripts } = runnerPackage(runner, allowCallFlag);
+    const allExplicit = [...pre.explicit, ...explicit];
+    const allCallScripts = [...pre.callScripts, ...callScripts];
     for (const e of allExplicit) packageTarget(e, out, opts);
     const tools = /* @__PURE__ */ new Set();
     for (const { pkg, index } of candidates) {
@@ -3086,6 +3133,10 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
         extractRunnerToolTarget(name, runner.slice(index + 1), out);
       }
       if (!allExplicit.length) packageTarget(pkg, out, opts);
+    }
+    for (const script of allCallScripts) {
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
     }
     return;
   }
