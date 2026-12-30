@@ -355,9 +355,11 @@ npm test          # offline, uses recorded API responses
 npm run lint
 npm run typecheck
 npm run build     # bundles dist/ and copies it to plugin/dist/
+node dist/cli.mjs --version
+node plugin/dist/cli.mjs --version
 ```
 
-Commit the rebuilt `plugin/dist/` together with your change; [AGENTS.md](AGENTS.md) has the full checklist. To try the plugin from a checkout, run `claude --plugin-dir ./plugin`.
+Do not commit `plugin/dist/` in pull requests—CI automatically rebuilds and commits it on `main` after merge. [AGENTS.md](AGENTS.md) has the full checklist. To try the plugin from a checkout, run `claude --plugin-dir ./plugin`.
 
 ## License
 

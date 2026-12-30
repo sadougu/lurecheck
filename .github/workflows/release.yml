@@ -56,7 +56,7 @@ jobs:
           STATUS="$(git status --porcelain plugin/dist)"
           if [ -n "$STATUS" ] || ! git diff --exit-code -- plugin/dist; then
             echo "Error: plugin/dist is out of date with the build output." >&2
-            echo "Run 'npm run build' and commit the updated plugin/dist files." >&2
+            echo "Wait for the sync-plugin-dist workflow on main to commit updated plugin/dist files (or run 'npm run build' and commit them) before tagging a release." >&2
             git status --short plugin/dist >&2
             exit 1
           fi

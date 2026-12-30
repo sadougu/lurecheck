@@ -355,9 +355,11 @@ npm test          # 오프라인 실행(기록된 API 응답 사용)
 npm run lint
 npm run typecheck
 npm run build     # dist/를 번들링해 plugin/dist/로 복사
+node dist/cli.mjs --version
+node plugin/dist/cli.mjs --version
 ```
 
-다시 빌드한 `plugin/dist/`도 변경 사항과 함께 커밋하세요. 전체 체크리스트는 [AGENTS.md](../../AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
+풀 리퀘스트에는 `plugin/dist/`를 커밋하지 마세요. 머지 후 CI가 `main`에서 자동으로 다시 빌드해 커밋합니다. 전체 체크리스트는 [AGENTS.md](../../AGENTS.md)에 있습니다. 체크아웃한 소스로 플러그인을 써 보려면 `claude --plugin-dir ./plugin`을 실행하세요.
 
 ## 라이선스
 

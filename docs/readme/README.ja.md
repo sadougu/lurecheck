@@ -355,9 +355,11 @@ npm test          # オフラインで実行（記録済みの API レスポン�
 npm run lint
 npm run typecheck
 npm run build     # dist/ をバンドルし、plugin/dist/ にコピー
+node dist/cli.mjs --version
+node plugin/dist/cli.mjs --version
 ```
 
-再ビルドした `plugin/dist/` も変更と一緒にコミットしてください。詳しいチェックリストは [AGENTS.md](../../AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
+プルリクエストには `plugin/dist/` をコミットしないでください。マージ後に CI が `main` 上で自動的に再ビルドしてコミットします。詳しいチェックリストは [AGENTS.md](../../AGENTS.md) にあります。チェックアウトからプラグインを試すには `claude --plugin-dir ./plugin` を実行します。
 
 ## ライセンス
 

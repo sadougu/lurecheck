@@ -357,9 +357,11 @@ npm test          # 离线运行，使用录制好的 API 响应
 npm run lint
 npm run typecheck
 npm run build     # 打包 dist/，并复制到 plugin/dist/
+node dist/cli.mjs --version
+node plugin/dist/cli.mjs --version
 ```
 
-请把重新构建的 `plugin/dist/` 和你的改动一起提交，完整清单见 [AGENTS.md](../../AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
+不要在 pull request 中提交 `plugin/dist/`——合并后 CI 会自动在 `main` 上重新构建并提交。完整清单见 [AGENTS.md](../../AGENTS.md)。想从源码试用插件，运行 `claude --plugin-dir ./plugin`。
 
 ## 许可证
 

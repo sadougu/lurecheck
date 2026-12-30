@@ -10,7 +10,7 @@ To preserve compatibility with Node.js 20.0–20.10, avoid `import.meta.dirname`
 
 `plugin/dist` is intentionally committed to git because Claude Code marketplace installs execute `${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs` directly without running `npm install`.
 
-Whenever source files change, run `npm run build` and commit the regenerated `plugin/dist` artifacts. Both CI and release workflows verify that `npm run build` introduces no uncommitted drift in `plugin/dist` and smoke-test both `dist/cli.mjs` and `plugin/dist/cli.mjs`.
+Do not commit changes under `plugin/dist` in pull requests. CI fails pull requests that modify `plugin/dist` to prevent merge conflicts across concurrent PRs, and `.github/workflows/sync-plugin-dist.yml` automatically rebuilds, smoke-tests, and commits updated `plugin/dist` artifacts on every push to `main`. The release workflow verifies that committed `plugin/dist` matches `npm run build` before publishing a `v*` tag.
 
 ## Local CI Verification
 
@@ -21,13 +21,11 @@ npm run lint
 npm run typecheck
 npm test
 npm run build
-git status --porcelain plugin/dist
-git diff --exit-code -- plugin/dist
 node dist/cli.mjs --version
 node plugin/dist/cli.mjs --version
 ```
 
-`git status --porcelain plugin/dist` must produce no output and `git diff --exit-code -- plugin/dist` must exit `0`.
+After verifying the local build, discard any local changes under `plugin/dist` before committing (for example, `git checkout -- plugin/dist && git clean -fd plugin/dist`); CI updates `plugin/dist` on `main` automatically after merge.
 
 ## README Translations
 
