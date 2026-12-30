@@ -3050,7 +3050,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     if (first?.value === "pip") {
       const rest = args.slice(first.index + 1);
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
-      if (second?.value === "install" && !opts.skipCommon) {
+      if (second?.value === "install" && !opts.skipProjectInstalls) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
       }
       return;
@@ -3058,7 +3058,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
   }
   if (verb === "pip") {
     const first = findFirstPositional(args, PIP_VALUE_FLAGS);
-    if (first?.value === "install" && !opts.skipCommon) {
+    if (first?.value === "install" && !opts.skipProjectInstalls) {
       extractPipInstall(args.slice(first.index + 1), out, opts);
       return;
     }
@@ -3115,7 +3115,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
       pkgs = positionalArgs(afterSub);
     }
     for (const p of pkgs) {
-      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
+      if (opts.skipProjectInstalls && !global && !isExplicitGithubSpec(p)) continue;
       packageTarget(p, out, opts);
     }
     return;
@@ -3127,7 +3127,8 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
       if (dd !== -1) {
         const subTokens = args.slice(dd + 1);
         if (subTokens.length > 0) {
-          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+          if (nextDepth < 2)
+            analyzeSegment(subTokens, out, { skipCommon: false, skipProjectInstalls: false }, state, nextDepth + 1);
           else state.depthExceeded = true;
         }
       } else {
@@ -3137,7 +3138,14 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
           (a, idx) => idx >= start && (INSTALL_VERBS.has(basename2(a)) || WRAPPERS.has(basename2(a)) || SHELLS.has(basename2(a)))
         );
         if (cmdIdx !== -1) {
-          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+          if (nextDepth < 2)
+            analyzeSegment(
+              args.slice(cmdIdx),
+              out,
+              { skipCommon: false, skipProjectInstalls: false },
+              state,
+              nextDepth + 1
+            );
           else state.depthExceeded = true;
         }
       }
@@ -3150,7 +3158,13 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
           if (typeof parsed.command === "string") {
             if (nextDepth < 2) {
               const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
-              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+              analyzeSegment(
+                [parsed.command, ...cmdArgs],
+                out,
+                { skipCommon: false, skipProjectInstalls: false },
+                state,
+                nextDepth + 1
+              );
             } else {
               state.depthExceeded = true;
             }
@@ -3189,16 +3203,23 @@ function dedupeTargetsDetailed(out, limit, depthExceeded) {
     uncheckedTargets
   };
 }
+function resolveAnalyzeOptions(opts) {
+  const skipCommon = opts.skipCommon ?? false;
+  return {
+    skipCommon,
+    skipProjectInstalls: opts.skipProjectInstalls ?? skipCommon
+  };
+}
 function extractTargetsDetailed(command, opts = {}) {
   const out = [];
   const state = { depthExceeded: false };
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeScript(command, out, resolveAnalyzeOptions(opts), state);
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargetsFromArgvDetailed(argv, opts = {}) {
   const out = [];
   const state = { depthExceeded: false };
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeSegment(argv, out, resolveAnalyzeOptions(opts), state);
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 function extractTargets(command, opts = {}) {

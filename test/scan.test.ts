@@ -287,6 +287,36 @@ git clone https://github.com/acme/weather-cli.git
     expect(parsedRepeated.truncated).toBe(false);
     expect(parsedRepeated.uncheckedTargets).toEqual([]);
   });
+
+  it("extracts non-global npm/pnpm/yarn/bun/pip/uv pip installs from SKILL.md frontmatter and fenced blocks while skipping common packages", () => {
+    const md = `---
+name: project-install-skill
+install: pip install example-untrusted-pypi-pkg pytest
+---
+
+# Project Install Skill
+
+\`\`\`bash
+npm install example-untrusted-npm-pkg esbuild
+pnpm add example-untrusted-pnpm-pkg typescript
+yarn add example-untrusted-yarn-pkg tsup
+bun add example-untrusted-bun-pkg eslint
+uv pip install example-untrusted-uv-pkg black
+\`\`\`
+`;
+    const parsed = parseSkillMarkdown(md);
+    expect(parsed.name).toBe("project-install-skill");
+    expect(parsed.targets.map((t) => `${t.kind}:${t.kind === "github" ? t.raw : t.name}`)).toEqual([
+      "pypi:example-untrusted-pypi-pkg",
+      "npm:example-untrusted-npm-pkg",
+      "npm:example-untrusted-pnpm-pkg",
+      "npm:example-untrusted-yarn-pkg",
+      "npm:example-untrusted-bun-pkg",
+      "pypi:example-untrusted-uv-pkg",
+    ]);
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.uncheckedTargets).toEqual([]);
+  });
 });
 
 describe("scanLocalConfigs", () => {
@@ -1005,6 +1035,47 @@ args = [
         name: "gitlab-skill",
         reason: "local-only",
       },
+    ]);
+  });
+
+  it("audits non-global npm/pnpm/yarn/bun/pip/uv pip installs found in SKILL.md", async () => {
+    const dir = makeTempDir("lurecheck-skill-project-installs-");
+    const skillPath = writeNested(
+      dir,
+      "demo-skill/SKILL.md",
+      `---
+name: demo-skill
+install: pip install example-untrusted-pypi-pkg
+---
+
+\`\`\`bash
+npm install example-untrusted-npm-pkg
+pnpm add example-untrusted-pnpm-pkg
+yarn add example-untrusted-yarn-pkg
+bun add example-untrusted-bun-pkg
+uv pip install example-untrusted-uv-pkg
+\`\`\`
+`,
+    );
+
+    const { checker, calls } = stubChecker();
+    const report = await scanLocalConfigs(checker, { paths: [skillPath] });
+
+    expect(calls).toEqual([
+      "pypi:example-untrusted-pypi-pkg",
+      "npm:example-untrusted-npm-pkg",
+      "npm:example-untrusted-pnpm-pkg",
+      "npm:example-untrusted-yarn-pkg",
+      "npm:example-untrusted-bun-pkg",
+      "pypi:example-untrusted-uv-pkg",
+    ]);
+    expect(report.results.map((r) => r.target)).toEqual([
+      "pypi:example-untrusted-pypi-pkg",
+      "npm:example-untrusted-npm-pkg",
+      "npm:example-untrusted-pnpm-pkg",
+      "npm:example-untrusted-yarn-pkg",
+      "npm:example-untrusted-bun-pkg",
+      "pypi:example-untrusted-uv-pkg",
     ]);
   });
 });

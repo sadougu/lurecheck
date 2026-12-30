@@ -2,7 +2,7 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-NKKD7KY7.mjs";
 import {
   Checker,
   EXIT_CODES,
@@ -45,7 +45,7 @@ import {
   refKey,
   runLocalMarkdownRules,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-B3R5Z33G.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -637,7 +637,7 @@ function extractTargetsFromFrontmatter(frontmatter) {
     }
     if (!FRONTMATTER_PROVENANCE_KEYS.has(key)) continue;
     if (key === "install") {
-      const detailed = extractTargetsDetailed(val, { skipCommon: true, limit: 10 });
+      const detailed = extractTargetsDetailed(val, { skipCommon: true, skipProjectInstalls: false, limit: 10 });
       targets.push(...detailed.targets);
       unchecked.push(...detailed.uncheckedTargets);
       continue;
@@ -719,7 +719,7 @@ function parseSkillMarkdown(content) {
       continue;
     }
     const normalized = block.split(/\r?\n/).map((l) => l.replace(/^\s*\$\s+/, "")).join("\n");
-    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, limit: 10 });
+    const detailed = extractTargetsDetailed(normalized, { skipCommon: true, skipProjectInstalls: false, limit: 10 });
     targets.push(...detailed.targets);
     unchecked.push(...detailed.uncheckedTargets);
   }
@@ -1281,11 +1281,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JVBPGSBL.mjs");
+      const { runHook } = await import("./hook-42SY7J3T.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-24LPKPHQ.mjs");
+      const { runMcpServer } = await import("./mcp-VBDDBGEX.mjs");
       await runMcpServer();
       return -1;
     }

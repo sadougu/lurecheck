@@ -1810,13 +1810,12 @@ interface AnalyzeState {
   depthExceeded: boolean;
 }
 
-function analyzeScript(
-  script: string,
-  out: Target[],
-  opts: { skipCommon: boolean },
-  state: AnalyzeState,
-  depth = 0,
-): void {
+interface AnalyzeOptions {
+  skipCommon: boolean;
+  skipProjectInstalls: boolean;
+}
+
+function analyzeScript(script: string, out: Target[], opts: AnalyzeOptions, state: AnalyzeState, depth = 0): void {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, state, depth);
@@ -1827,13 +1826,7 @@ function analyzeScript(
   });
 }
 
-function analyzeSegment(
-  tokens: string[],
-  out: Target[],
-  opts: { skipCommon: boolean },
-  state: AnalyzeState,
-  depth = 0,
-): void {
+function analyzeSegment(tokens: string[], out: Target[], opts: AnalyzeOptions, state: AnalyzeState, depth = 0): void {
   const { tokens: t, depth: nextDepth } = stripWrappers(tokens, state, depth);
   if (!t.length) return;
   const verb = basename(t[0]!);
@@ -2016,7 +2009,7 @@ function analyzeSegment(
     if (first?.value === "pip") {
       const rest = args.slice(first.index + 1);
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
-      if (second?.value === "install" && !opts.skipCommon) {
+      if (second?.value === "install" && !opts.skipProjectInstalls) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
       }
       return;
@@ -2027,7 +2020,7 @@ function analyzeSegment(
   // frequent to look up on every hook call. Hook mode checks PyPI packages that are run or installed as tools.
   if (verb === "pip") {
     const first = findFirstPositional(args, PIP_VALUE_FLAGS);
-    if (first?.value === "install" && !opts.skipCommon) {
+    if (first?.value === "install" && !opts.skipProjectInstalls) {
       extractPipInstall(args.slice(first.index + 1), out, opts);
       return;
     }
@@ -2107,7 +2100,7 @@ function analyzeSegment(
     // Project dependencies are a package-scanner's job; in hook mode only check global installs,
     // plus direct GitHub references (`npm install github:owner/repo` or `owner/repo`).
     for (const p of pkgs) {
-      if (opts.skipCommon && !global && !isExplicitGithubSpec(p)) continue;
+      if (opts.skipProjectInstalls && !global && !isExplicitGithubSpec(p)) continue;
       packageTarget(p, out, opts);
     }
     return;
@@ -2120,7 +2113,8 @@ function analyzeSegment(
       if (dd !== -1) {
         const subTokens = args.slice(dd + 1);
         if (subTokens.length > 0) {
-          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+          if (nextDepth < 2)
+            analyzeSegment(subTokens, out, { skipCommon: false, skipProjectInstalls: false }, state, nextDepth + 1);
           else state.depthExceeded = true;
         }
       } else {
@@ -2132,7 +2126,14 @@ function analyzeSegment(
             idx >= start && (INSTALL_VERBS.has(basename(a)) || WRAPPERS.has(basename(a)) || SHELLS.has(basename(a))),
         );
         if (cmdIdx !== -1) {
-          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+          if (nextDepth < 2)
+            analyzeSegment(
+              args.slice(cmdIdx),
+              out,
+              { skipCommon: false, skipProjectInstalls: false },
+              state,
+              nextDepth + 1,
+            );
           else state.depthExceeded = true;
         }
       }
@@ -2147,7 +2148,13 @@ function analyzeSegment(
               const cmdArgs = Array.isArray(parsed.args)
                 ? parsed.args.filter((x): x is string => typeof x === "string")
                 : [];
-              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+              analyzeSegment(
+                [parsed.command, ...cmdArgs],
+                out,
+                { skipCommon: false, skipProjectInstalls: false },
+                state,
+                nextDepth + 1,
+              );
             } else {
               state.depthExceeded = true;
             }
@@ -2174,8 +2181,10 @@ function analyzeSegment(
 }
 
 export interface ExtractOptions {
-  /** Skip very common npm packages (used by the hook to keep latency down). */
+  /** Skip very common npm/PyPI packages (used by the hook to keep latency down). */
   skipCommon?: boolean;
+  /** Skip non-global project installs (`pip install`, `uv pip install`, non-global `npm`/`pnpm`/`yarn`/`bun`). Defaults to `skipCommon ?? false`. */
+  skipProjectInstalls?: boolean;
   limit?: number;
 }
 
@@ -2211,11 +2220,19 @@ function dedupeTargetsDetailed(out: Target[], limit: number, depthExceeded: bool
   };
 }
 
+function resolveAnalyzeOptions(opts: ExtractOptions): AnalyzeOptions {
+  const skipCommon = opts.skipCommon ?? false;
+  return {
+    skipCommon,
+    skipProjectInstalls: opts.skipProjectInstalls ?? skipCommon,
+  };
+}
+
 /** Finds every GitHub repository or npm package a shell command would fetch or install, plus truncation metadata. */
 export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   const state: AnalyzeState = { depthExceeded: false };
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeScript(command, out, resolveAnalyzeOptions(opts), state);
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
@@ -2223,7 +2240,7 @@ export function extractTargetsDetailed(command: string, opts: ExtractOptions = {
 export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   const state: AnalyzeState = { depthExceeded: false };
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeSegment(argv, out, resolveAnalyzeOptions(opts), state);
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 

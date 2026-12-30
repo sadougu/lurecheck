@@ -4,6 +4,7 @@ import {
   extractTargetsDetailed,
   extractTargetsFromArgv,
   extractTargetsFromArgvDetailed,
+  HOOK_EXTRACT_OPTIONS,
   tokenize,
 } from "../src/parse-command.js";
 
@@ -461,6 +462,42 @@ describe("extractTargets (hook mode)", () => {
   it("reports project installs when not in hook mode", () => {
     expect(fmt("npm install lodash", false)).toEqual(["npm:lodash"]);
     expect(fmt("npm create vite", false)).toEqual(["npm:create-vite"]);
+  });
+
+  it("decouples skipProjectInstalls from skipCommon while preserving HOOK_EXTRACT_OPTIONS", () => {
+    const fmtOpts = (cmd: string, opts: Parameters<typeof extractTargets>[1]) =>
+      extractTargets(cmd, opts).map((t) =>
+        t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`,
+      );
+
+    const projectInstalls: [string, string[]][] = [
+      ["pip install example-untrusted-pypi-pkg pytest", ["pypi:example-untrusted-pypi-pkg"]],
+      ["uv pip install example-untrusted-uv-pkg black", ["pypi:example-untrusted-uv-pkg"]],
+      ["python3 -m pip install example-untrusted-py-pkg mypy", ["pypi:example-untrusted-py-pkg"]],
+      ["npm install example-untrusted-npm-pkg esbuild", ["npm:example-untrusted-npm-pkg"]],
+      ["pnpm add example-untrusted-pnpm-pkg typescript", ["npm:example-untrusted-pnpm-pkg"]],
+      ["yarn add example-untrusted-yarn-pkg tsup", ["npm:example-untrusted-yarn-pkg"]],
+      ["bun add example-untrusted-bun-pkg eslint", ["npm:example-untrusted-bun-pkg"]],
+    ];
+
+    for (const [cmd, expected] of projectInstalls) {
+      // With skipCommon: true and skipProjectInstalls: false, untrusted project installs are extracted
+      // while well-known common packages remain filtered.
+      expect(fmtOpts(cmd, { skipCommon: true, skipProjectInstalls: false }), cmd).toEqual(expected);
+      // HOOK_EXTRACT_OPTIONS still skips non-global project installs in hook mode.
+      expect(fmtOpts(cmd, HOOK_EXTRACT_OPTIONS), cmd).toEqual([]);
+    }
+
+    // Explicit skipProjectInstalls: true with skipCommon: false skips project installs while keeping global installs.
+    expect(fmtOpts("npm install example-untrusted-npm-pkg", { skipCommon: false, skipProjectInstalls: true })).toEqual(
+      [],
+    );
+    expect(fmtOpts("npm install -g typescript", { skipCommon: false, skipProjectInstalls: true })).toEqual([
+      "npm:typescript",
+    ]);
+    expect(fmtOpts("pip install example-untrusted-pypi-pkg", { skipCommon: false, skipProjectInstalls: true })).toEqual(
+      [],
+    );
   });
 
   it("deduplicates and caps the number of targets", () => {
