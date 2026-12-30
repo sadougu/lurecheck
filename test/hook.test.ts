@@ -400,15 +400,32 @@ describe("decideHook", () => {
     }
 
     // The package's link to the allowed repository could not be checked.
-    const unverified = result("high", {
-      target: "evil-pkg",
-      npmPackage: "evil-pkg",
-      repo: "x/y",
-      coverage: { complete: false, missing: ["readme"] },
+    for (const missing of [["readme"], ["tree"], ["npmLinkFiles"]]) {
+      const unverified = result("high", {
+        target: "evil-pkg",
+        npmPackage: "evil-pkg",
+        repo: "x/y",
+        coverage: { complete: false, missing },
+      });
+      expect(
+        parse(decideHook([unverified], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput
+          .permissionDecision,
+        `missing=${missing.join(",")}`,
+      ).toBe("deny");
+    }
+
+    // Word-only npm match without provenance, explicit README reference, or vouching package.json fails closed.
+    const wordOnlyUnverified = result("high", {
+      target: "widget",
+      npmPackage: "widget",
+      repo: "acme/widget",
+      packageRepositoryUnverified: true,
     });
     expect(
-      parse(decideHook([unverified], { ...base, allow: parseAllowlist("x/y") })).hookSpecificOutput.permissionDecision,
+      parse(decideHook([wordOnlyUnverified], { ...base, allow: parseAllowlist("acme/widget") })).hookSpecificOutput
+        .permissionDecision,
     ).toBe("deny");
+    expect(decideHook([wordOnlyUnverified], { ...base, allow: parseAllowlist("npm:widget") })).toBeNull();
 
     // A repository that was renamed is still allowed under the name used in the command.
     const renamed = result("high", { target: "https://github.com/old/name", repo: "current/name" });
@@ -430,6 +447,7 @@ describe("decideHook", () => {
     const mismatch = { ...pypi.evidence[0]!, ruleId: "PYPI_REPOSITORY_MISMATCH" };
     expect(decision({ ...pypi, evidence: [...pypi.evidence, mismatch] }, "x/y")).not.toBeNull();
     expect(decision({ ...pypi, coverage: { complete: false, missing: ["tree"] } }, "x/y")).not.toBeNull();
+    expect(decision({ ...pypi, coverage: { complete: false, missing: ["pypiLinkFiles"] } }, "x/y")).not.toBeNull();
   });
 
   it("still asks about unchecked targets when every checked one is allowlisted", () => {

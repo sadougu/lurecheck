@@ -413,6 +413,7 @@ export class Checker {
       ...(d.coverage.stale ? { stale: true } : {}),
       ...(d.coverage.tokenInvalid ? { tokenInvalid: true } : {}),
       ...(d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}),
+      ...(d.packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}),
     };
   }
 }

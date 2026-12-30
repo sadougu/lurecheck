@@ -1,3 +1,4 @@
+import { isNpmLinkUnproven } from "./rules.js";
 import type { CheckResult, Coverage, Evidence, FailureReason, RepoData, ScoreBreakdown, Verdict } from "./types.js";
 
 export const HIGH_THRESHOLD = 60;
@@ -14,13 +15,18 @@ export function emptyScoreBreakdown(): ScoreBreakdown {
 }
 
 /** The package claims a repository that does not know it, so that repository's good name says nothing about the package. */
-function hasUnverifiedPackageLink(evidence: Evidence[]): boolean {
-  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+function hasUnverifiedPackageLink(r: Pick<CheckResult, "evidence" | "packageRepositoryUnverified">): boolean {
+  return (
+    r.packageRepositoryUnverified === true ||
+    r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH")
+  );
 }
 
-export function deriveScoreBreakdown(r: Pick<CheckResult, "evidence" | "trust">): ScoreBreakdown {
+export function deriveScoreBreakdown(
+  r: Pick<CheckResult, "evidence" | "trust" | "packageRepositoryUnverified">,
+): ScoreBreakdown {
   const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
+  const trustIgnored = hasUnverifiedPackageLink(r);
   const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
   const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
   const critical = r.evidence.some((e) => e.severity === "critical");
@@ -89,12 +95,18 @@ export function decide(
   risk: Evidence[];
   trust: Evidence[];
   coverage: Coverage;
+  packageRepositoryUnverified?: boolean;
 } {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
   const coverage = coverageOf(data);
+  const packageRepositoryUnverified = isNpmLinkUnproven(data);
 
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const scoreBreakdown = deriveScoreBreakdown({
+    evidence: risk,
+    trust,
+    ...(packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}),
+  });
   const score = scoreBreakdown.critical
     ? 100
     : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
@@ -109,7 +121,15 @@ export function decide(
   else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
   else verdict = "no-lure-signals";
 
-  return { verdict, score, scoreBreakdown, risk, trust, coverage };
+  return {
+    verdict,
+    score,
+    scoreBreakdown,
+    risk,
+    trust,
+    coverage,
+    ...(packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}),
+  };
 }
 
 export function decideLocal(evidence: Evidence[]): {

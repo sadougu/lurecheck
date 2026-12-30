@@ -2,7 +2,7 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-MRRGCX6W.mjs";
+} from "./chunk-KYZIFW2U.mjs";
 import {
   detectLang,
   failureHint,
@@ -10,7 +10,7 @@ import {
   formatScanReport,
   resultSubject,
   verdictLabel
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-EENLM7BI.mjs";
 import {
   Checker,
   VERDICT_RANK,
@@ -25,7 +25,7 @@ import {
   localizeUnreadableError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-V5RHTZ6P.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36744,7 +36744,8 @@ var checkResultShape = {
   repositoryHost: external_exports.string().optional(),
   repositoryUrl: external_exports.string().optional(),
   latestVersion: external_exports.string().nullable().optional(),
-  hasProvenance: external_exports.boolean().optional()
+  hasProvenance: external_exports.boolean().optional(),
+  packageRepositoryUnverified: external_exports.boolean().optional()
 };
 var checkResultSchema = external_exports.object(checkResultShape);
 var checkInstallCommandOutputShape = {
@@ -36825,7 +36826,8 @@ function serializeResult(r, lang = "en") {
     ...r.repositoryHost !== void 0 ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {},
     ...r.repositoryUrl !== void 0 ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {},
     ...r.latestVersion !== void 0 ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null } : {},
-    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {}
+    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {},
+    ...r.packageRepositoryUnverified !== void 0 ? { packageRepositoryUnverified: r.packageRepositoryUnverified } : {}
   };
 }
 function serializeScanReport(report, lang) {

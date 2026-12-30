@@ -230,15 +230,17 @@ function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
     if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
     // Any package can claim any repository, so an allowed repository covers only a package shown to belong to it.
     const unproven =
+      r.packageRepositoryUnverified === true ||
       r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") ||
-      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+      ["readme", "tree", "npmLinkFiles"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
   if (r.pypiPackage) {
     if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
     const unproven =
+      r.packageRepositoryUnverified === true ||
       r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") ||
-      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+      ["readme", "tree", "pypiLinkFiles"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
   if (r.repo && allow.has(r.repo.toLowerCase())) return true;

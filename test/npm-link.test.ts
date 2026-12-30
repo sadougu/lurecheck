@@ -14,6 +14,10 @@ interface Claim {
   failing?: string[];
   /** Paths that are deleted after the file list was read. */
   gone?: string[];
+  /** Optional ISO timestamp when the npm package was created/published (for NEWLY_PUBLISHED_PACKAGE tests). */
+  createdAt?: string;
+  /** Optional fixed clock for age calculations. */
+  now?: () => Date;
 }
 
 const manifest = (name: string, more: Record<string, unknown> = {}) => JSON.stringify({ name, ...more });
@@ -25,6 +29,23 @@ async function check(claim: Claim) {
   const reads: string[] = [];
   const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
   const transport: Transport = async (url): Promise<HttpResponse> => {
+    if (url === `https://registry.npmjs.org/${claim.pkg}`) {
+      return json({
+        name: claim.pkg,
+        "dist-tags": { latest: "1.0.0" },
+        versions: {
+          "1.0.0": {
+            version: "1.0.0",
+            repository: {
+              url: `git+https://github.com/${claim.repo}.git`,
+              directory: "packages/anything-the-package-says",
+            },
+            dist: {},
+          },
+        },
+        ...(claim.createdAt ? { time: { created: claim.createdAt, "1.0.0": claim.createdAt } } : {}),
+      });
+    }
     if (url === `https://registry.npmjs.org/${claim.pkg}/latest`) {
       return json({
         version: "1.0.0",
@@ -72,7 +93,14 @@ async function check(claim: Claim) {
     if (url.startsWith(`${base}/`)) return json([]);
     return { status: 404, headers: {}, body: "{}" };
   };
-  const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+  const checker = new Checker({
+    transport,
+    cacheDir: null,
+    token: null,
+    ioc: null,
+    skipRegistry: true,
+    ...(claim.now ? { now: claim.now } : {}),
+  });
   const result = await checker.check(`npm:${claim.pkg}`);
   return { result, reads, mismatch: result.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") };
 }
@@ -488,6 +516,85 @@ describe("unscoped npm packages whose name the repository uses as a word", () =>
   it("does not use a package.json that is only published elsewhere", async () => {
     const elsewhere = { publishConfig: { registry: "https://npm.pkg.github.com" } };
     expect((await foo({ "package.json": manifest("@acme/widget", elsewhere) })).mismatch).toBe(false);
+  });
+
+  it("flags NPM_REPOSITORY_MISMATCH and withholds trust when an unscoped npm package only matches a bare README word in a non-JS repo", async () => {
+    const now = new Date("2026-12-29T12:00:00Z");
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+    const { result, mismatch } = await check({
+      pkg: "example-tool",
+      repo: "verified-org/go-project",
+      readme: "# Go Project\n\nWorks alongside example-tool for local testing.\n",
+      files: {
+        "go.mod": "module github.com/verified-org/go-project\n",
+        "examples/demo/package.json": manifest("demo-example"),
+      },
+      createdAt: oneHourAgo,
+      now: () => now,
+    });
+    expect(mismatch).toBe(true);
+    expect(result.evidence.map((e) => e.ruleId)).toContain("NEWLY_PUBLISHED_PACKAGE");
+    expect(result.packageRepositoryUnverified).toBe(true);
+    expect(result.trust.length).toBeGreaterThan(0);
+    expect(result.scoreBreakdown).toMatchObject({
+      riskTotal: 70,
+      appliedTrustOffset: 0,
+      trustIgnoredReason: "unverified-package-repository",
+    });
+    expect(result.score).toBe(70);
+    expect(result.verdict).toBe("high");
+  });
+
+  it("withholds repository trust credits on unproven word/repo-name matches when package.json fails to fetch or does not vouch", async () => {
+    const now = new Date("2026-12-29T12:00:00Z");
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+
+    // 1. package.json returns HTTP 502 (npmLinkFiles missing)
+    const failedFetch = await foo(
+      { "package.json": manifest("@acme/widget") },
+      { failing: ["package.json"], createdAt: oneHourAgo, now: () => now },
+    );
+    expect(failedFetch.mismatch).toBe(false);
+    expect(failedFetch.result.packageRepositoryUnverified).toBe(true);
+    expect(failedFetch.result.coverage.missing).toContain("npmLinkFiles");
+    expect(failedFetch.result.scoreBreakdown).toMatchObject({
+      riskTotal: 30,
+      appliedTrustOffset: 0,
+      trustIgnoredReason: "unverified-package-repository",
+    });
+    expect(failedFetch.result.score).toBe(30);
+    expect(failedFetch.result.verdict).toBe("review");
+
+    // 2. Multi-package repo where fetched package.json files do not vouch for the unscoped package
+    const unvouched = await check({
+      pkg: "widget",
+      repo: "acme/platform",
+      readme: "# Acme Platform\n\nIncludes a widget abstraction.\n",
+      files: {
+        "package.json": manifest("acme-workspace", { private: true }),
+        "packages/core/package.json": manifest("@acme/core"),
+        "packages/other/package.json": manifest("@acme/other"),
+      },
+      createdAt: oneHourAgo,
+      now: () => now,
+    });
+    expect(unvouched.mismatch).toBe(false);
+    expect(unvouched.result.packageRepositoryUnverified).toBe(true);
+    expect(unvouched.result.scoreBreakdown).toMatchObject({
+      riskTotal: 30,
+      appliedTrustOffset: 0,
+      trustIgnoredReason: "unverified-package-repository",
+    });
+    expect(unvouched.result.score).toBe(30);
+    expect(unvouched.result.verdict).toBe("review");
+
+    // 3. Genuine package whose package.json vouches for it still inherits repository trust credits
+    const vouched = await foo({ "package.json": manifest("widget") }, { createdAt: oneHourAgo, now: () => now });
+    expect(vouched.mismatch).toBe(false);
+    expect(vouched.result.packageRepositoryUnverified).toBeUndefined();
+    expect(vouched.result.scoreBreakdown?.appliedTrustOffset).toBeLessThan(0);
+    expect(vouched.result.score).toBe(0);
+    expect(vouched.result.verdict).toBe("no-lure-signals");
   });
 });
 
