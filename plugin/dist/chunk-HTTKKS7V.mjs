@@ -727,39 +727,44 @@ function parseSkillMarkdown(content) {
   const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
+function extractSkillGitConfigTargets(skillDir) {
+  const gitCfg = join(skillDir, ".git", "config");
+  if (!existsSync(gitCfg)) return [];
+  try {
+    return extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8"));
+  } catch {
+    return [];
+  }
+}
+function readSkillMarkdown(filePath) {
+  const markdown = readFileSync(filePath, "utf8");
+  const parsed = parseSkillMarkdown(markdown);
+  return {
+    markdown,
+    name: parsed.name,
+    targets: parsed.targets,
+    uncheckedTargets: parsed.uncheckedTargets
+  };
+}
 function parseSkillSource(source) {
+  const skillDir = source.kind === "skill-file" ? dirname(source.path) : source.path;
   const targets = [];
   const unchecked = [];
-  let skillName;
+  let skillName = basename(skillDir);
   let localMarkdown;
   if (source.kind === "skill-file") {
-    const md = readFileSync(source.path, "utf8");
-    localMarkdown = md;
-    const parsed = parseSkillMarkdown(md);
-    skillName = parsed.name ?? basename(dirname(source.path));
+    const parsed = readSkillMarkdown(source.path);
+    localMarkdown = parsed.markdown;
+    if (parsed.name !== void 0) skillName = parsed.name;
     targets.push(...parsed.targets);
     unchecked.push(...parsed.uncheckedTargets);
-    const gitCfg = join(dirname(source.path), ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-      }
-    }
+    targets.push(...extractSkillGitConfigTargets(skillDir));
   } else {
-    skillName = basename(source.path);
-    const gitCfg = join(source.path, ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-      }
-    }
-    const skillMd = join(source.path, "SKILL.md");
+    targets.push(...extractSkillGitConfigTargets(skillDir));
+    const skillMd = join(skillDir, "SKILL.md");
     if (existsSync(skillMd)) {
-      const md = readFileSync(skillMd, "utf8");
-      localMarkdown = md;
-      const parsed = parseSkillMarkdown(md);
+      const parsed = readSkillMarkdown(skillMd);
+      localMarkdown = parsed.markdown;
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
       unchecked.push(...parsed.uncheckedTargets);
@@ -1285,7 +1290,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-24LPKPHQ.mjs");
+      const { runMcpServer } = await import("./mcp-VD4DJV3B.mjs");
       await runMcpServer();
       return -1;
     }

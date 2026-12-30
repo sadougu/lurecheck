@@ -642,44 +642,54 @@ export function parseSkillMarkdown(content: string): {
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 
+function extractSkillGitConfigTargets(skillDir: string): Target[] {
+  const gitCfg = join(skillDir, ".git", "config");
+  if (!existsSync(gitCfg)) return [];
+  try {
+    return extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8"));
+  } catch {
+    /* ignore unreadable .git/config */
+    return [];
+  }
+}
+
+function readSkillMarkdown(filePath: string): {
+  markdown: string;
+  name?: string;
+  targets: Target[];
+  uncheckedTargets: Target[];
+} {
+  const markdown = readFileSync(filePath, "utf8");
+  const parsed = parseSkillMarkdown(markdown);
+  return {
+    markdown,
+    name: parsed.name,
+    targets: parsed.targets,
+    uncheckedTargets: parsed.uncheckedTargets,
+  };
+}
+
 function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
+  const skillDir = source.kind === "skill-file" ? dirname(source.path) : source.path;
   const targets: Target[] = [];
   const unchecked: Target[] = [];
-  let skillName: string;
+  let skillName = basename(skillDir);
   let localMarkdown: string | undefined;
 
   if (source.kind === "skill-file") {
-    const md = readFileSync(source.path, "utf8");
-    localMarkdown = md;
-    const parsed = parseSkillMarkdown(md);
-    skillName = parsed.name ?? basename(dirname(source.path));
+    const parsed = readSkillMarkdown(source.path);
+    localMarkdown = parsed.markdown;
+    if (parsed.name !== undefined) skillName = parsed.name;
     targets.push(...parsed.targets);
     unchecked.push(...parsed.uncheckedTargets);
-
     // Also check sibling .git/config if SKILL.md sits inside a git repo.
-    const gitCfg = join(dirname(source.path), ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-        /* ignore unreadable .git/config */
-      }
-    }
+    targets.push(...extractSkillGitConfigTargets(skillDir));
   } else {
-    skillName = basename(source.path);
-    const gitCfg = join(source.path, ".git", "config");
-    if (existsSync(gitCfg)) {
-      try {
-        targets.push(...extractTargetsFromGitConfig(readFileSync(gitCfg, "utf8")));
-      } catch {
-        /* ignore unreadable .git/config */
-      }
-    }
-    const skillMd = join(source.path, "SKILL.md");
+    targets.push(...extractSkillGitConfigTargets(skillDir));
+    const skillMd = join(skillDir, "SKILL.md");
     if (existsSync(skillMd)) {
-      const md = readFileSync(skillMd, "utf8");
-      localMarkdown = md;
-      const parsed = parseSkillMarkdown(md);
+      const parsed = readSkillMarkdown(skillMd);
+      localMarkdown = parsed.markdown;
       if (parsed.name) skillName = parsed.name;
       targets.push(...parsed.targets);
       unchecked.push(...parsed.uncheckedTargets);
