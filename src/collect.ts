@@ -28,7 +28,7 @@ export const MAX_README_BYTES = 512 * 1024;
 /** Minimum remaining GitHub Search API quota required to overlap same-name search with commits. */
 const SPECULATIVE_SEARCH_MIN_REMAINING = 5;
 
-export type SpeculativeSearchResult = { ok: true; value: Json | null } | { ok: false; error: unknown };
+type SpeculativeSearchResult = { ok: true; value: Json | null } | { ok: false; error: unknown };
 
 function sameNameSearchPath(repoName: string): string {
   const q = encodeURIComponent(`${repoName} in:name fork:false`);
@@ -43,13 +43,13 @@ function startSpeculativeSearch(gh: GitHubClient, repoName: string): Promise<Spe
 }
 
 /** Star count at or above which impersonation probes are skipped. */
-export const IMPERSONATION_MAX_STARS = 50_000;
+const IMPERSONATION_MAX_STARS = 50_000;
 
 /**
  * Same-name search only runs below 2,000 stars and copied-history requires an original with >= 10x stars
  * (>= 500k for a 50k+ repo), so skipping forks and >= 50k repos avoids 1–2 futile probes; revisit if either threshold changes.
  */
-export function skipsImpersonation(meta: RepoMeta): boolean {
+function skipsImpersonation(meta: RepoMeta): boolean {
   return meta.fork || meta.stars >= IMPERSONATION_MAX_STARS;
 }
 
@@ -74,7 +74,7 @@ export function parseMeta(j: Json): RepoMeta {
   };
 }
 
-export function parseOwner(j: Json): OwnerInfo {
+function parseOwner(j: Json): OwnerInfo {
   return {
     login: j.login,
     type: j.type ?? "User",
@@ -87,7 +87,7 @@ export function parseOwner(j: Json): OwnerInfo {
 }
 
 /** Flattens the weekly `stargazers/history` payload into an ascending daily series. */
-export function parseStarHistory(weeks: Json[]): DailyStars[] {
+function parseStarHistory(weeks: Json[]): DailyStars[] {
   const out: DailyStars[] = [];
   for (const w of weeks) {
     const start = Number(w.week);
@@ -99,7 +99,7 @@ export function parseStarHistory(weeks: Json[]): DailyStars[] {
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export function parseCommits(list: Json[]): CommitInfo[] {
+function parseCommits(list: Json[]): CommitInfo[] {
   return list.map((c) => ({
     sha: c.sha,
     authorLogin: c.author?.login ?? null,
@@ -108,7 +108,7 @@ export function parseCommits(list: Json[]): CommitInfo[] {
   }));
 }
 
-export function parseReleases(list: Json[]): ReleaseInfo[] {
+function parseReleases(list: Json[]): ReleaseInfo[] {
   return list.map((r) => ({
     tagName: typeof r.tag_name === "string" ? r.tag_name : "",
     draft: Boolean(r.draft),
@@ -120,7 +120,7 @@ export function parseReleases(list: Json[]): ReleaseInfo[] {
   }));
 }
 
-export function parseTree(j: Json): TreeInfo {
+function parseTree(j: Json): TreeInfo {
   return {
     truncated: Boolean(j.truncated),
     files: (j.tree ?? [])
@@ -229,7 +229,7 @@ export async function findImpersonation(
   return null;
 }
 
-export interface CollectDeps {
+interface CollectDeps {
   gh: GitHubClient;
   ioc: IocStore | null | Promise<IocStore | null>;
   /** True when IOC checking was explicitly disabled (--no-ioc / LURECHECK_NO_IOC=1 / ioc: null). */

@@ -1608,7 +1608,7 @@ export const RULES: Rule[] = [
   npmProvenance,
 ];
 
-export interface RunRulesOptions {
+interface RunRulesOptions {
   /** Minimum npm/PyPI package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
   minPackageAgeHours?: number;
 }

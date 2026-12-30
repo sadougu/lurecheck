@@ -18,8 +18,6 @@ import type {
 } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
-export { parseLang };
-
 export function detectLang(argLang?: string | null, env: NodeJS.ProcessEnv = process.env): Lang {
   const explicit = parseLang(argLang);
   if (explicit) return explicit;

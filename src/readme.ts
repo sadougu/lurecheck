@@ -1,7 +1,7 @@
 import type { RepoRef } from "./types.js";
 import { safeDecodeURIComponent, sanitizeInlineText } from "./util.js";
 
-export type LinkKind = "archive" | "binary" | "releases-page" | "pages" | "filehost" | "image" | "other";
+type LinkKind = "archive" | "binary" | "releases-page" | "pages" | "filehost" | "image" | "other";
 
 export interface ReadmeLink {
   url: string;
@@ -417,7 +417,7 @@ function runsEncodedPowershell(markdown: string): boolean {
 }
 
 /** Obfuscated shell/PowerShell install one-liners (e.g. ClickFix / macOS AMOS lures). */
-export const OBFUSCATED_INSTALL_PATTERNS: { id: string; test: (markdown: string) => boolean }[] = [
+const OBFUSCATED_INSTALL_PATTERNS: { id: string; test: (markdown: string) => boolean }[] = [
   {
     id: "base64-pipe-shell",
     test: (md) =>

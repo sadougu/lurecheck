@@ -101,7 +101,7 @@ function extractNonGithubRepo(raw: string): { url: string; host: string } | null
   return null;
 }
 
-export function parseRepoField(raw: string | { url?: string } | undefined): ParsedRepoField | null {
+function parseRepoField(raw: string | { url?: string } | undefined): ParsedRepoField | null {
   const repoUrl = (typeof raw === "string" ? raw : raw?.url)?.trim();
   if (!repoUrl) return null;
   const github = githubRefFromString(repoUrl) ?? githubShortRefFromString(repoUrl.replace(/\/$/, ""));
@@ -150,7 +150,7 @@ interface NpmPackument {
 const MAX_NPM_PACKUMENT_TIMESTAMP_BYTES = 2 * 1024 * 1024;
 const MAX_PYPI_HISTORY_BYTES = 256 * 1024;
 
-export interface LookupNpmOptions {
+interface LookupNpmOptions {
   /** Also read when the package and its latest version were published, which takes one more request. */
   includeTimestamps?: boolean;
 }

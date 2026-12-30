@@ -14,7 +14,7 @@ import type { RepoRef, Target } from "./types.js";
  * Packages so widely used that checking them on every `npx` would only add latency.
  * Exact names only: typosquats of these are still checked.
  */
-export const COMMON_NPM = new Set([
+const COMMON_NPM = new Set([
   "typescript",
   "tsc",
   "tsx",
@@ -83,7 +83,7 @@ export const COMMON_NPM = new Set([
  * Ubiquitous Python tools and libraries skipped in hook mode (`skipCommon: true`) to avoid adding latency.
  * Exact PEP 503 normalized names only: typosquats of these are still checked.
  */
-export const COMMON_PYPI = new Set([
+const COMMON_PYPI = new Set([
   "pytest",
   "ruff",
   "black",
@@ -2173,7 +2173,7 @@ function analyzeSegment(
   }
 }
 
-export interface ExtractOptions {
+interface ExtractOptions {
   /** Skip very common npm packages (used by the hook to keep latency down). */
   skipCommon?: boolean;
   limit?: number;
@@ -2182,7 +2182,7 @@ export interface ExtractOptions {
 /** Shared extraction options used by hook mode and default `lurecheck parse`. */
 export const HOOK_EXTRACT_OPTIONS = { skipCommon: true, limit: 3 } as const satisfies ExtractOptions;
 
-export interface ExtractResult {
+interface ExtractResult {
   targets: Target[];
   truncated: boolean;
   depthExceeded: boolean;

@@ -9,7 +9,7 @@ import {
   RateLimitError,
 } from "./http.js";
 
-export const API = "https://api.github.com";
+const API = "https://api.github.com";
 const API_TTL_MS = 15 * 60 * 1000;
 const TOKEN_ENV_KEYS = ["LURECHECK_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
 const GH_TOKEN_TIMEOUT_MS = 1500;
@@ -73,11 +73,6 @@ function startTokenDiscovery(env: NodeJS.ProcessEnv = process.env): {
     }
   });
   return { promise, child: settled ? null : child };
-}
-
-/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  return startTokenDiscovery(env).promise;
 }
 
 export interface GitHubClientOptions extends HttpOptions {

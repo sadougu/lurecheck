@@ -17,7 +17,7 @@ import { lookupNpm, lookupPypi } from "./sources/registries.js";
 import { parseTargetDiagnostic } from "./target.js";
 import type { CheckResult, Evidence, Localized, RepoData, RepoRef, Target } from "./types.js";
 
-export interface CheckerOptions extends GitHubClientOptions {
+interface CheckerOptions extends GitHubClientOptions {
   /** Pre-built IOC store; `null` disables IOC matching; undefined loads the public lists. */
   ioc?: IocStore | null;
   skipRegistry?: boolean;

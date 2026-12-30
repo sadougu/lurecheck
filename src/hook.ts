@@ -9,9 +9,9 @@ import { formatTargetLabel, githubWebUrlRef, parseTarget, refKey } from "./targe
 import type { CheckResult, Lang, Target } from "./types.js";
 import { sanitizeInlineText } from "./util.js";
 
-export type Agent = "claude" | "codex" | "cursor" | "copilot";
+type Agent = "claude" | "codex" | "cursor" | "copilot";
 
-export const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor", "copilot"];
+const VALID_AGENTS: readonly Agent[] = ["claude", "codex", "cursor", "copilot"];
 
 const CURSOR_ALLOW_JSON = JSON.stringify({ permission: "allow" });
 const DEFAULT_HOOK_TIMEOUT_MS = 15000;
@@ -28,14 +28,14 @@ export interface HookInput {
   [k: string]: unknown;
 }
 
-export interface HookOutput {
+interface HookOutput {
   /** What to print on stdout (nothing when null). */
   stdout: string | null;
   /** Optional warning to print on stderr (nothing when null). */
   stderr: string | null;
 }
 
-export interface HookDecision {
+interface HookDecision {
   /** What to print on stdout (nothing when null). */
   stdout: string | null;
   /** Optional warning to print on stderr (e.g. Codex incomplete notice). */
@@ -66,7 +66,7 @@ function rawCommandOf(input: HookInput): string | string[] | null {
   return typeof c === "string" ? c : null;
 }
 
-export interface HookTargetsResult {
+interface HookTargetsResult {
   targets: Target[];
   mode: "gate" | "context";
   truncated: boolean;
@@ -429,7 +429,7 @@ export function incompleteNotice(
   return `[lurecheck] Could not fully check ${results.length} targets (${VERDICT_LABEL.incomplete.en}): ${items.join("; ")}. ${hints.join(" ")}`;
 }
 
-export interface DecideHookOptions {
+interface DecideHookOptions {
   agent: Agent;
   mode: "gate" | "context";
   lang: Lang;

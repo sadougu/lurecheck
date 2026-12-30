@@ -67,7 +67,7 @@ function normalizeHost(hostname: string): string {
   return hostname.toLowerCase().replace(/\.+$/, "");
 }
 
-export function cleanRepoName(name: string): string {
+function cleanRepoName(name: string): string {
   return name.replace(/\.git$/i, "").replace(/[.,;:)\]'"]+$/, "");
 }
 
@@ -220,7 +220,7 @@ const PYPI_PREFIX_NAME =
 
 export type TargetParseFailureReason = "empty" | "reserved-github-path" | "invalid-syntax";
 
-export type TargetParseResult =
+type TargetParseResult =
   { ok: true; target: Target } | { ok: false; reason: TargetParseFailureReason; raw: string; reservedOwner?: string };
 
 /** PEP 503 package name normalization: collapse runs of `-`, `_`, `.` to `-` and lowercase. */
