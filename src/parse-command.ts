@@ -1172,6 +1172,31 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
   out.push({ kind: "npm", name, raw: spec });
 }
 
+/** Turns a Deno `npm:[<scope>/]<name>[@<version>][/<subpath>]` specifier (without `npm:`) into an npm target. */
+function denoNpmTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
+  if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
+  let pkgWithVersion: string;
+  if (spec.startsWith("@")) {
+    const firstSlash = spec.indexOf("/");
+    if (firstSlash === -1) return;
+    const subpathSlash = spec.indexOf("/", firstSlash + 1);
+    pkgWithVersion = subpathSlash === -1 ? spec : spec.slice(0, subpathSlash);
+  } else {
+    const subpathSlash = spec.indexOf("/");
+    pkgWithVersion = subpathSlash === -1 ? spec : spec.slice(0, subpathSlash);
+  }
+  const at = pkgWithVersion.indexOf("@", spec.startsWith("@") ? 1 : 0);
+  const name = (at === -1 ? pkgWithVersion : pkgWithVersion.slice(0, at)).toLowerCase();
+  if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
+  if (
+    opts.skipCommon &&
+    (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))
+  ) {
+    return;
+  }
+  out.push({ kind: "npm", name, raw: spec });
+}
+
 /**
  * Normalizes a `create` / `init` scaffolding argument (`foo` -> `create-foo`, `@scope` -> `@scope/create`,
  * `@scope/foo` -> `@scope/create-foo`) while passing GitHub specs directly.
@@ -1371,7 +1396,12 @@ function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: bo
   }
 }
 
-function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+function extractPipx(
+  subcmd: "run" | "install" | "inject",
+  args: string[],
+  out: Target[],
+  opts: { skipCommon: boolean },
+): void {
   let hasSpec = false;
   let editable = false;
   const names: string[] = [];
@@ -1388,7 +1418,7 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
     } else if (subcmd === "install" && a.startsWith("--preinstall=")) {
       const val = a.slice("--preinstall=".length);
       if (val) pypiTarget(val, out, opts);
-    } else if (subcmd === "install" && (a === "-e" || a === "--editable")) {
+    } else if ((subcmd === "install" || subcmd === "inject") && (a === "-e" || a === "--editable")) {
       editable = true;
     } else if (a === "<<<" || PIPX_VALUE_FLAGS.has(a)) {
       i++;
@@ -1397,7 +1427,8 @@ function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], o
       if (subcmd === "run") break; // The rest belongs to the tool.
     }
   }
-  if (!hasSpec && !editable) for (const name of names) pypiTarget(name, out, opts);
+  const targets = subcmd === "inject" ? names.slice(1) : names;
+  if (!hasSpec && !editable) for (const name of targets) pypiTarget(name, out, opts);
 }
 
 /** Explicit `--package` / `-p` flags placed before a package-manager runner subcommand (`exec`, `x`, `dlx`). */
@@ -1990,7 +2021,7 @@ function analyzeSegment(
 
   if (verb === "deno" && (sub[0] === "run" || sub[0] === "install" || sub[0] === "add")) {
     for (const a of args) {
-      if (/^npm:/i.test(a)) packageTarget(a.slice(4), out, opts);
+      if (/^npm:/i.test(a)) denoNpmTarget(a.slice(4), out, opts);
     }
   }
 
@@ -2035,7 +2066,7 @@ function analyzeSegment(
 
   if (verb === "pipx") {
     const first = findFirstPositional(args, PIPX_VALUE_FLAGS);
-    if (first?.value === "run" || first?.value === "install") {
+    if (first?.value === "run" || first?.value === "install" || first?.value === "inject") {
       extractPipx(first.value, args.slice(first.index + 1), out, opts);
       return;
     }
@@ -2089,13 +2120,17 @@ function analyzeSegment(
   if (installSub) {
     const ddIdx = args.indexOf("--");
     const flagArgs = ddIdx === -1 ? args : args.slice(0, ddIdx);
-    const locIdx = flagArgs.findIndex((a) => a === "--location" || a === "-L");
+    const hasGlobalLocation = flagArgs.some(
+      (a, i) =>
+        a === "--location=global" ||
+        a === "-L=global" ||
+        ((a === "--location" || a === "-L") && flagArgs[i + 1] === "global"),
+    );
     const global =
       installSub.value === "global" ||
       flagArgs.some((a) => /^-[A-Za-z]*g[A-Za-z]*$/.test(a)) ||
       flagArgs.includes("--global") ||
-      flagArgs.includes("--location=global") ||
-      (locIdx !== -1 && flagArgs[locIdx + 1] === "global");
+      hasGlobalLocation;
     const afterSub = args.slice(installSub.index + 1);
     let pkgs: string[];
     if (installSub.value === "global") {
