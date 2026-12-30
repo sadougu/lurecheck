@@ -133,7 +133,18 @@ function parseFlags(args: string[]): Flags {
 
 type CommandGuardResult = { ok: true; lang: Lang } | { ok: false; exitCode: number };
 
-function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScope: boolean): CommandGuardResult {
+interface CommandFlagPolicy {
+  allowScope: boolean;
+  allowJson: boolean;
+  allowNoIoc: boolean;
+  allowMinPackageAgeHours: boolean;
+}
+
+function validateCommandFlags(
+  command: "check" | "scan" | "update-ioc",
+  flags: Flags,
+  policy: CommandFlagPolicy,
+): CommandGuardResult {
   const lang = flags.lang ?? detectLang(null);
   if (flags.help) {
     console.log(cliHelpText(VERSION, lang));
@@ -143,7 +154,7 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
     console.error(cliLangError(command, flags.langError.kind === "missing" ? null : flags.langError.value, lang));
     return { ok: false, exitCode: 1 };
   }
-  if (flags.minPackageAgeHoursError) {
+  if (policy.allowMinPackageAgeHours && flags.minPackageAgeHoursError) {
     console.error(
       cliMinPackageAgeError(
         command,
@@ -153,7 +164,15 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
     );
     return { ok: false, exitCode: 1 };
   }
-  const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
+  const unknown = [
+    ...flags.unknown,
+    ...(!policy.allowJson && flags.json ? ["--json"] : []),
+    ...(!policy.allowNoIoc && flags.noIoc ? ["--no-ioc"] : []),
+    ...(!policy.allowScope && flags.scope !== null ? ["--scope"] : []),
+    ...(!policy.allowMinPackageAgeHours && (flags.minPackageAgeHours !== null || flags.minPackageAgeHoursError !== null)
+      ? ["--min-package-age-hours"]
+      : []),
+  ];
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
     return { ok: false, exitCode: 1 };
@@ -162,7 +181,12 @@ function validateCommandFlags(command: "check" | "scan", flags: Flags, allowScop
 }
 
 async function cmdCheck(flags: Flags): Promise<number> {
-  const guard = validateCommandFlags("check", flags, false);
+  const guard = validateCommandFlags("check", flags, {
+    allowScope: false,
+    allowJson: true,
+    allowNoIoc: true,
+    allowMinPackageAgeHours: true,
+  });
   if (!guard.ok) return guard.exitCode;
   const { lang } = guard;
   if (flags.positional.length === 0) {
@@ -194,7 +218,12 @@ async function cmdCheck(flags: Flags): Promise<number> {
 const VALID_SCOPES = new Set<ScanScope>(["user", "project", "all"]);
 
 async function cmdScan(flags: Flags): Promise<number> {
-  const guard = validateCommandFlags("scan", flags, true);
+  const guard = validateCommandFlags("scan", flags, {
+    allowScope: true,
+    allowJson: true,
+    allowNoIoc: true,
+    allowMinPackageAgeHours: true,
+  });
   if (!guard.ok) return guard.exitCode;
   const { lang } = guard;
   let scope: ScanScope = "all";
@@ -283,25 +312,14 @@ function cmdParse(args: string[]): number {
 }
 
 async function cmdUpdateIoc(flags: Flags): Promise<number> {
-  const lang = flags.lang ?? detectLang(null);
-  if (flags.help) {
-    console.log(cliHelpText(VERSION, lang));
-    return 0;
-  }
-  if (flags.langError) {
-    console.error(cliLangError("update-ioc", flags.langError.kind === "missing" ? null : flags.langError.value, lang));
-    return 1;
-  }
-  const unknown = [
-    ...flags.unknown,
-    ...(flags.json ? ["--json"] : []),
-    ...(flags.noIoc ? ["--no-ioc"] : []),
-    ...(flags.scope !== null ? ["--scope"] : []),
-  ];
-  if (unknown.length > 0) {
-    console.error(cliUnknownOptionsError("update-ioc", unknown, lang));
-    return 1;
-  }
+  const guard = validateCommandFlags("update-ioc", flags, {
+    allowScope: false,
+    allowJson: false,
+    allowNoIoc: false,
+    allowMinPackageAgeHours: false,
+  });
+  if (!guard.ok) return guard.exitCode;
+  const { lang } = guard;
   // ttl 0 forces revalidation against the source.
   const http = new Http({ cacheDir: defaultCacheDir() });
   let failed = 0;
