@@ -297,26 +297,15 @@ function sanitizeTarget(t: Target): Target {
   return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
 
-function dedupeTargetList(targets: Target[]): Target[] {
+function dedupeTargetList(targets: Target[], excluded?: Iterable<Target>): Target[] {
   const seen = new Set<string>();
+  if (excluded) {
+    for (const t of excluded) {
+      seen.add(targetKey(sanitizeTarget(t)));
+    }
+  }
   const out: Target[] = [];
   for (const t of targets) {
-    const clean = sanitizeTarget(t);
-    const key = targetKey(clean);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
-}
-
-function dedupeUncheckedTargets(unchecked: Target[], checked: Iterable<Target>): Target[] {
-  const seen = new Set<string>();
-  for (const t of checked) {
-    seen.add(targetKey(sanitizeTarget(t)));
-  }
-  const out: Target[] = [];
-  for (const t of unchecked) {
     const clean = sanitizeTarget(t);
     const key = targetKey(clean);
     if (seen.has(key)) continue;
@@ -396,7 +385,7 @@ function extractTargetsFromServerSpec(spec: SafeServerSpec): {
     }
   }
   const unique = dedupeTargetList(found);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   if (unique.length > 0) {
     return { targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
   }
@@ -546,7 +535,7 @@ function extractTargetsFromFrontmatter(frontmatter: string): {
   }
 
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 
@@ -638,7 +627,7 @@ export function parseSkillMarkdown(content: string): {
   }
 
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 
@@ -688,7 +677,7 @@ function parseSkillSource(source: DiscoveredSource): ExtractedItem[] {
 
   skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   if (unique.length === 0) {
     if (localMarkdown !== undefined) {
       return [{ source, kind: "skill", name: skillName, targets: [], localMarkdown }];
@@ -802,9 +791,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     }
   }
 
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map((t) =>
-    formatTargetLabel(t),
-  );
+  const uncheckedTargets = dedupeTargetList(rawUnchecked, uniqueTargets.values()).map((t) => formatTargetLabel(t));
   const truncated = uncheckedTargets.length > 0;
 
   const targetEntries = [...uniqueTargets.entries()];

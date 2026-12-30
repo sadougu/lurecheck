@@ -458,25 +458,15 @@ function sanitizeTarget(t) {
   const raw = formatTargetLabel(t);
   return t.kind === "github" ? { kind: "github", ref: t.ref, raw } : { kind: t.kind, name: t.name, raw };
 }
-function dedupeTargetList(targets) {
+function dedupeTargetList(targets, excluded) {
   const seen = /* @__PURE__ */ new Set();
+  if (excluded) {
+    for (const t of excluded) {
+      seen.add(targetKey(sanitizeTarget(t)));
+    }
+  }
   const out = [];
   for (const t of targets) {
-    const clean = sanitizeTarget(t);
-    const key = targetKey(clean);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-  }
-  return out;
-}
-function dedupeUncheckedTargets(unchecked, checked) {
-  const seen = /* @__PURE__ */ new Set();
-  for (const t of checked) {
-    seen.add(targetKey(sanitizeTarget(t)));
-  }
-  const out = [];
-  for (const t of unchecked) {
     const clean = sanitizeTarget(t);
     const key = targetKey(clean);
     if (seen.has(key)) continue;
@@ -533,7 +523,7 @@ function extractTargetsFromServerSpec(spec) {
     }
   }
   const unique = dedupeTargetList(found);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   if (unique.length > 0) {
     return { targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
   }
@@ -658,7 +648,7 @@ function extractTargetsFromFrontmatter(frontmatter) {
     }
   }
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 var ALLOWED_FENCE_LANGS = /* @__PURE__ */ new Set(["sh", "bash", "shell", "zsh", "console", "pwsh", "powershell", "cmd", "text"]);
@@ -724,7 +714,7 @@ function parseSkillMarkdown(content) {
     unchecked.push(...detailed.uncheckedTargets);
   }
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   return { name, targets: unique, truncated: uncheckedUnique.length > 0, uncheckedTargets: uncheckedUnique };
 }
 function parseSkillSource(source) {
@@ -767,7 +757,7 @@ function parseSkillSource(source) {
   }
   skillName = sanitizeInlineText(skillName);
   const unique = dedupeTargetList(targets);
-  const uncheckedUnique = dedupeUncheckedTargets(unchecked, unique);
+  const uncheckedUnique = dedupeTargetList(unchecked, unique);
   if (unique.length === 0) {
     if (localMarkdown !== void 0) {
       return [{ source, kind: "skill", name: skillName, targets: [], localMarkdown }];
@@ -860,9 +850,7 @@ async function scanLocalConfigs(checker, opts = {}) {
       }
     }
   }
-  const uncheckedTargets = dedupeUncheckedTargets(rawUnchecked, uniqueTargets.values()).map(
-    (t) => formatTargetLabel(t)
-  );
+  const uncheckedTargets = dedupeTargetList(rawUnchecked, uniqueTargets.values()).map((t) => formatTargetLabel(t));
   const truncated = uncheckedTargets.length > 0;
   const targetEntries = [...uniqueTargets.entries()];
   const concurrency = opts.concurrency ?? 4;
@@ -1285,7 +1273,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-24LPKPHQ.mjs");
+      const { runMcpServer } = await import("./mcp-QUQPSFPK.mjs");
       await runMcpServer();
       return -1;
     }
