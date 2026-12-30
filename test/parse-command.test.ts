@@ -229,6 +229,86 @@ describe("extractTargets (command substitutions inside double quotes and redirec
   it.each(CASE_SUBST_CASES)("tracks POSIX case patterns in command substitutions: %s", (cmd, expected) => {
     expect(fmt(cmd)).toEqual(expected);
   });
+
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: literal POSIX shell ${...} parameter expansion syntax under test
+  const PARAM_EXPANSION_CASES: [string, string[]][] = [
+    // Closing and opening parens inside ${...} must not terminate $(...) early or corrupt parenDepth.
+    ['echo "$(echo ${a:-)}; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-(})" && echo "$(npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-(})" && echo "`npx example-pkg`"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a#)}; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo ${#a}; npx example-pkg)"', ["npm:example-pkg"]],
+    // Quoted and escaped braces/quotes/parens inside ${...} in both unquoted and double-quoted modes.
+    ['echo "$(echo ${a:-\\"}; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-\'"\'}; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-"}"}"; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-")"}"; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-)}"; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-(}"; npx example-pkg)"', ["npm:example-pkg"]],
+    ['echo "${a:-"\'"}"; npx example-pkg', ["npm:example-pkg"]],
+    // Nested command substitutions and nested parameter expansions inside ${...}.
+    ['echo "$(echo ${a:-$(npx example-pkg)})"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-$(npx example-pkg)}")"', ["npm:example-pkg"]],
+    ['echo "${a:-$(npx example-pkg)}"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-`npx example-pkg`})"', ["npm:example-pkg"]],
+    ['echo "$(echo "${a:-`npx example-pkg`}")"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-${b:-$(npx example-pkg)}})"', ["npm:example-pkg"]],
+    ['echo "$(echo ${a:-$(echo "${b:-)}")}; npx example-pkg)"', ["npm:example-pkg"]],
+    // Single quotes suppress substitution in unquoted ${...}, but are literal inside double-quoted "${...}".
+    ["echo \"$(echo ${a:-'$(npx example-pkg)'})\"", []],
+    ['echo "$(echo "${a:-\'$(npx example-pkg)\'}")"', ["npm:example-pkg"]],
+    // Quoted data heredoc inside a nested substitution within ${...} remains inert.
+    ["echo \"$(echo ${a:-$(cat <<'EOF'\nnpx example-pkg\nEOF\n)})\"", []],
+    // Unquoted heredoc containing ${a:-(} inside $(...) followed by another $(...).
+    ['echo "$(cat <<EOF\n$(echo ${a:-(})\n$(npx example-pkg)\nEOF\n)"', ["npm:example-pkg"]],
+  ];
+
+  it.each(PARAM_EXPANSION_CASES)("parses POSIX parameter expansions in substitutions: %s", (cmd, expected) => {
+    const detailed = extractTargetsDetailed(cmd, { skipCommon: true });
+    expect(
+      detailed.targets.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`)),
+    ).toEqual(expected);
+    expect(detailed.depthExceeded).toBe(false);
+  });
+
+  it("fails closed without poisoning later substitutions when a substitution or parameter expansion is unclosed", () => {
+    // Unclosed $(...) or backtick must not skip later $(...) or backtick substitutions.
+    for (const cmd of [
+      'echo "$(oops" && echo "$(npx example-pkg)"',
+      'echo "`oops" && echo "$(npx example-pkg)"',
+      'echo "$(oops" && echo "`npx example-pkg`"',
+      'echo "$(echo "${a:-"}"; npx example-pkg)"',
+      'echo "${oops $(npx example-pkg)"',
+      'echo "$(cat <<EOF\n$(oops\n$(npx example-pkg)\nEOF\n)"',
+      'echo "$(cat <<EOF\n`oops\n$(npx example-pkg)\nEOF\n)"',
+    ]) {
+      const detailed = extractTargetsDetailed(cmd, { skipCommon: true });
+      expect(
+        detailed.targets.map((t) => (t.kind === "github" ? `gh:${t.ref.owner}/${t.ref.repo}` : `${t.kind}:${t.name}`)),
+        cmd,
+      ).toEqual(["npm:example-pkg"]);
+      expect(detailed.depthExceeded, cmd).toBe(true);
+      expect(detailed.truncated, cmd).toBe(true);
+    }
+
+    // Even with no visible target, an unclosed substitution flags depthExceeded so hooks fail closed.
+    const unclosedOnly = extractTargetsDetailed('echo "$(oops"', { skipCommon: true });
+    expect(unclosedOnly.targets).toEqual([]);
+    expect(unclosedOnly.depthExceeded).toBe(true);
+    expect(unclosedOnly.truncated).toBe(true);
+  });
+
+  it("bounds recursion depth and stays linear on crafted parameter expansions", () => {
+    const deepParam = `echo "$(${"${a:-".repeat(200)}npx example-pkg${"}".repeat(200)})"`;
+    const detailed = extractTargetsDetailed(deepParam, { skipCommon: true });
+    expect(detailed.depthExceeded).toBe(true);
+
+    const started = performance.now();
+    tokenize(`"${"${".repeat(50_000)}`);
+    expect(fmt(`echo "$(${"${a:-)} ".repeat(40_000)}; npx example-pkg)"`)).toEqual(["npm:example-pkg"]);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: end of shell parameter expansion test cases
 });
 
 const CASES: [string, string[]][] = [
