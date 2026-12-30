@@ -5960,6 +5960,18 @@ async function nullIfBlocked(probe) {
     throw err;
   }
 }
+async function probeCopiedHistory(gh, candidate, foreignSha, targetOwner, onError) {
+  const probe = gh.get(`/repos/${candidate.full_name}/commits/${foreignSha}`, "application/vnd.github.sha");
+  const commit = onError === "null-if-blocked" ? await nullIfBlocked(probe) : await probe.catch(() => null);
+  if (!commit) return null;
+  return {
+    original: candidate.full_name,
+    originalStars: candidate.stargazers_count,
+    method: "copied-history",
+    copiedSha: foreignSha,
+    ownerDistance: levenshtein(String(candidate.owner?.login ?? ""), targetOwner)
+  };
+}
 async function findImpersonation(gh, meta, commits, speculativeSearch) {
   if (skipsImpersonation(meta)) return null;
   const self = meta.fullName.toLowerCase();
@@ -5970,18 +5982,8 @@ async function findImpersonation(gh, meta, commits, speculativeSearch) {
   if (foreign?.authorLogin) {
     const orig = await nullIfBlocked(gh.json(`/repos/${foreign.authorLogin}/${meta.name}`));
     if (orig && String(orig.full_name).toLowerCase() !== self && (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)) {
-      const commit = await nullIfBlocked(
-        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha")
-      );
-      if (commit) {
-        return {
-          original: orig.full_name,
-          originalStars: orig.stargazers_count,
-          method: "copied-history",
-          copiedSha: foreign.sha,
-          ownerDistance: levenshtein(String(orig.owner?.login ?? ""), meta.owner)
-        };
-      }
+      const copied = await probeCopiedHistory(gh, orig, foreign.sha, meta.owner, "null-if-blocked");
+      if (copied) return copied;
     }
   }
   if (meta.stars < 2e3 && meta.name.length >= 4) {
@@ -5998,19 +6000,8 @@ async function findImpersonation(gh, meta, commits, speculativeSearch) {
     );
     if (hit) {
       if (foreign) {
-        try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
-          if (commit) {
-            return {
-              original: hit.full_name,
-              originalStars: hit.stargazers_count,
-              method: "copied-history",
-              copiedSha: foreign.sha,
-              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner)
-            };
-          }
-        } catch {
-        }
+        const copied = await probeCopiedHistory(gh, hit, foreign.sha, meta.owner, "swallow-all");
+        if (copied) return copied;
       }
       return {
         original: hit.full_name,
