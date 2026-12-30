@@ -29,6 +29,19 @@ node plugin/dist/cli.mjs --version
 
 `git status --porcelain plugin/dist` must produce no output and `git diff --exit-code -- plugin/dist` must exit `0`.
 
+To verify the packed npm tarball locally (matching `.github/workflows/release.yml`):
+
+```bash
+TARBALL="$(npm pack | tail -n 1)"
+tar -tzf "$TARBALL"
+TMPDIR="$(mktemp -d)"
+npm install --prefix "$TMPDIR" "./$TARBALL"
+"$TMPDIR/node_modules/.bin/lurecheck" --version
+rm -rf "$TMPDIR" "$TARBALL"
+```
+
+Confirm `tar -tzf "$TARBALL"` includes `package/dist/cli.mjs`, `package/README.md`, `package/LICENSE`, and `package/package.json`, excludes `package/dist/eval.mjs` and any non-`README.md` README files, and that the installed binary prints the version in `package.json`. Always remove `"$TMPDIR"` and `"$TARBALL"` afterwards so untracked archives do not pollute `git status`.
+
 ## README Translations
 
 `README.md` is the source. Its translations live in `docs/readme/`; update them together with it. Do not put them next to `README.md`: npm packs every `README.*` file in the root, whatever `files` says, and may show one of them on the package page instead of the English one.
