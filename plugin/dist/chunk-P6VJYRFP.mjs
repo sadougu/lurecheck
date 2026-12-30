@@ -1749,7 +1749,9 @@ var GLOBAL_BOOLEAN_FLAGS = {
 var AGENT_CLIS = /* @__PURE__ */ new Set(["claude", "codex", "gemini"]);
 var AGENT_INSTALL_SUBCOMMANDS = words("mcp plugin plugins extension extensions skill skills marketplace");
 var AGENT_NON_FETCH_ACTIONS = words("remove rm uninstall list ls show info get status");
-var AGENT_VALUE_FLAGS = words("-s --scope -t --transport -e --env -H --header --ref");
+var AGENT_VALUE_FLAGS = words(
+  "-s --scope -t --transport -e --env -H --header --ref -m --model --settings --effort --config"
+);
 var CURL_DATA_FLAGS = words(
   "-d --data --data-raw --data-ascii --data-binary --data-urlencode --json --url-query -H --header --proxy-header -F --form --form-string -b --cookie -A --user-agent -e --referer -w --write-out"
 );
@@ -2753,13 +2755,20 @@ function findFirstPositional(args, valueFlags = RUNNER_VALUE_FLAGS, expected, bo
   if (!expected) return candidates[0] ?? null;
   return candidates.find((c) => expected.has(c.value)) ?? null;
 }
+function findLastCandidate(candidates, expected) {
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const candidate = candidates[i];
+    if (expected.has(candidate.value)) return candidate;
+  }
+  return null;
+}
 function mayFetch(verb, args) {
   if (AGENT_CLIS.has(verb)) {
     const dd = args.indexOf("--");
     const head = dd === -1 ? args : args.slice(0, dd);
-    const idx = head.findIndex((a) => AGENT_INSTALL_SUBCOMMANDS.has(a));
-    if (idx === -1) return false;
-    for (let i = idx + 1; i < head.length; i++) {
+    const sub = findLastCandidate(findPositionalCandidates(head, AGENT_VALUE_FLAGS), AGENT_INSTALL_SUBCOMMANDS);
+    if (!sub) return false;
+    for (let i = sub.index + 1; i < head.length; i++) {
       const a = head[i];
       if (AGENT_VALUE_FLAGS.has(a)) {
         i++;
@@ -3120,51 +3129,83 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     }
     return;
   }
-  if (verb === "claude" || verb === "codex" || verb === "gemini") {
-    const mcpSub = positionalArgs(args, AGENT_VALUE_FLAGS);
+  if (AGENT_CLIS.has(verb)) {
     const dd = args.indexOf("--");
-    if (mcpSub[0] === "mcp" && mcpSub[1] === "add") {
-      if (dd !== -1) {
-        const subTokens = args.slice(dd + 1);
-        if (subTokens.length > 0) {
-          if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-      } else {
-        const nameIdx = mcpSub[2] ? args.indexOf(mcpSub[2]) : -1;
-        const start = nameIdx !== -1 ? nameIdx + 1 : 2;
-        const cmdIdx = args.findIndex(
-          (a, idx) => idx >= start && (INSTALL_VERBS.has(basename2(a)) || WRAPPERS.has(basename2(a)) || SHELLS.has(basename2(a)))
-        );
-        if (cmdIdx !== -1) {
-          if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
-          else state.depthExceeded = true;
-        }
-      }
-    }
-    if (mcpSub[0] === "mcp" && mcpSub[1] === "add-json") {
-      for (const a of args) {
-        if (!a.trim().startsWith("{")) continue;
-        try {
-          const parsed = JSON.parse(a);
-          if (typeof parsed.command === "string") {
-            if (nextDepth < 2) {
-              const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
-              analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
-            } else {
-              state.depthExceeded = true;
+    const head = dd === -1 ? args : args.slice(0, dd);
+    const subCandidates = findPositionalCandidates(head, AGENT_VALUE_FLAGS);
+    const mcp = findLastCandidate(subCandidates, /* @__PURE__ */ new Set(["mcp"]));
+    if (mcp) {
+      const afterMcp = head.slice(mcp.index + 1);
+      const action = findFirstPositional(afterMcp, AGENT_VALUE_FLAGS, /* @__PURE__ */ new Set(["add", "add-json"]));
+      if (action) {
+        const actionAbsIdx = mcp.index + 1 + action.index;
+        if (action.value === "add") {
+          if (dd !== -1) {
+            const subTokens = args.slice(dd + 1);
+            if (subTokens.length > 0) {
+              if (nextDepth < 2) analyzeSegment(subTokens, out, { skipCommon: false }, state, nextDepth + 1);
+              else state.depthExceeded = true;
+            }
+          } else {
+            const afterAddStart = actionAbsIdx + 1;
+            const namePos = findFirstPositional(args.slice(afterAddStart), AGENT_VALUE_FLAGS);
+            const start = namePos ? afterAddStart + namePos.index + 1 : afterAddStart;
+            const cmdIdx = args.findIndex(
+              (a, idx) => idx >= start && (INSTALL_VERBS.has(basename2(a)) || WRAPPERS.has(basename2(a)) || SHELLS.has(basename2(a)))
+            );
+            if (cmdIdx !== -1) {
+              if (nextDepth < 2) analyzeSegment(args.slice(cmdIdx), out, { skipCommon: false }, state, nextDepth + 1);
+              else state.depthExceeded = true;
             }
           }
-        } catch {
+        } else if (action.value === "add-json") {
+          for (const a of args.slice(actionAbsIdx + 1)) {
+            if (!a.trim().startsWith("{")) continue;
+            try {
+              const parsed = JSON.parse(a);
+              if (typeof parsed.command === "string") {
+                if (nextDepth < 2) {
+                  const cmdArgs = Array.isArray(parsed.args) ? parsed.args.filter((x) => typeof x === "string") : [];
+                  analyzeSegment([parsed.command, ...cmdArgs], out, { skipCommon: false }, state, nextDepth + 1);
+                } else {
+                  state.depthExceeded = true;
+                }
+              }
+            } catch {
+            }
+          }
         }
       }
     }
-    if (mcpSub[0] === "plugin" && mcpSub[1] === "marketplace" && mcpSub[2] === "add" && mcpSub[3]) {
-      packageTarget(mcpSub[3], out, { skipCommon: false });
+    const plugin = findLastCandidate(subCandidates, /* @__PURE__ */ new Set(["plugin", "plugins"]));
+    if (plugin) {
+      const afterPlugin = head.slice(plugin.index + 1);
+      const marketplace = findFirstPositional(afterPlugin, AGENT_VALUE_FLAGS, /* @__PURE__ */ new Set(["marketplace"]));
+      if (marketplace) {
+        const afterMarketplace = afterPlugin.slice(marketplace.index + 1);
+        const add = findFirstPositional(afterMarketplace, AGENT_VALUE_FLAGS, /* @__PURE__ */ new Set(["add"]));
+        if (add) {
+          const targetStart = plugin.index + 1 + marketplace.index + 1 + add.index + 1;
+          for (const candidate of findPositionalCandidates(args.slice(targetStart), AGENT_VALUE_FLAGS)) {
+            packageTarget(candidate.value, out, { skipCommon: false });
+          }
+        }
+      }
     }
-    if (verb === "gemini" && (mcpSub[0] === "extensions" || mcpSub[0] === "extension") && mcpSub[1] === "install" && mcpSub[2] && !isLocalPath(mcpSub[2])) {
-      const ref = githubShortRefFromString(mcpSub[2]);
-      if (ref) out.push({ kind: "github", ref, raw: mcpSub[2] });
+    if (verb === "gemini") {
+      const ext = findLastCandidate(subCandidates, /* @__PURE__ */ new Set(["extensions", "extension"]));
+      if (ext) {
+        const afterExt = head.slice(ext.index + 1);
+        const install = findFirstPositional(afterExt, AGENT_VALUE_FLAGS, /* @__PURE__ */ new Set(["install"]));
+        if (install) {
+          const targetStart = ext.index + 1 + install.index + 1;
+          for (const candidate of findPositionalCandidates(args.slice(targetStart), AGENT_VALUE_FLAGS)) {
+            if (isLocalPath(candidate.value)) continue;
+            const ref = githubShortRefFromString(candidate.value);
+            if (ref) out.push({ kind: "github", ref, raw: candidate.value });
+          }
+        }
+      }
     }
   }
 }

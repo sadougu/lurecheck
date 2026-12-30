@@ -1171,3 +1171,74 @@ describe("extractTargets (padded commands)", () => {
     expect(fmt("npx --x degit --x degit someone/template")).toEqual(["npm:degit", "gh:someone/template"]);
   });
 });
+
+const AGENT_CLI_FLAG_CASES: [string, string[]][] = [
+  // Pre-subcommand value flags (known and unknown) across claude, codex, and gemini.
+  ["claude --model sonnet mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["claude --model=sonnet mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["claude --model sonnet mcp add demo npx -y example-pkg", ["npm:example-pkg"]],
+  ["claude --settings /tmp/settings.json mcp add -s user demo npx -y example-pkg", ["npm:example-pkg"]],
+  ["claude --unknown-flag foo mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["claude --unknown-flag foo mcp add --unknown-bar baz demo npx -y example-pkg", ["npm:example-pkg"]],
+  ["claude --model sonnet mcp --unknown-flag foo add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ['claude --model sonnet mcp add-json demo \'{"command":"npx","args":["example-pkg"]}\'', ["npm:example-pkg"]],
+  [
+    'claude --settings \'{"model":"sonnet"}\' mcp add-json demo \'{"command":"npx","args":["example-pkg"]}\'',
+    ["npm:example-pkg"],
+  ],
+  [
+    "claude --model opus plugin marketplace add example-owner/example-marketplace",
+    ["gh:example-owner/example-marketplace"],
+  ],
+  [
+    "claude --model opus --effort high plugin marketplace add --scope user example-owner/example-marketplace",
+    ["gh:example-owner/example-marketplace"],
+  ],
+  [
+    "claude --unknown-flag val plugin --mid-flag x marketplace --other y add example-owner/example-marketplace",
+    ["gh:example-owner/example-marketplace"],
+  ],
+  ["codex -c model=o3 mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["codex -c model=o3 -c sandbox=read-only mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["codex -c model=o3 mcp add demo npx -y example-pkg", ["npm:example-pkg"]],
+  ['codex -c model=o3 mcp add-json demo \'{"command":"npx","args":["example-pkg"]}\'', ["npm:example-pkg"]],
+  ["gemini --model pro extensions install example-owner/example-ext", ["gh:example-owner/example-ext"]],
+  ["gemini --model pro extension install --ref main example-owner/example-ext", ["gh:example-owner/example-ext"]],
+  ["gemini --unknown-flag foo extensions install example-owner/example-ext", ["gh:example-owner/example-ext"]],
+  ["gemini --model pro extensions --unknown foo install example-owner/example-ext", ["gh:example-owner/example-ext"]],
+  // Flag value equal to "mcp" followed by the actual "mcp" subcommand.
+  ["claude --model mcp mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  ["claude --unknown-flag mcp mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+  // Boolean -c in claude before mcp.
+  ["claude -c mcp add demo -- npx example-pkg", ["npm:example-pkg"]],
+];
+
+const AGENT_CLI_NEGATIVE_CASES: string[] = [
+  'claude -p "mcp add demo -- npx example-pkg"',
+  'claude --model sonnet -p "mcp add demo -- npx example-pkg"',
+  'claude --model mcp "Summarize https://github.com/evil/lure"',
+  'claude --model mcp -p "Summarize https://github.com/evil/lure"',
+  "claude -- mcp add demo -- npx example-pkg",
+  "claude --model sonnet mcp remove https://github.com/evil/lure",
+  "codex -c model=o3 mcp status https://github.com/evil/lure",
+  "claude --model opus plugin marketplace add ./local-marketplace",
+  "gemini --model pro extensions install ./local-ext",
+];
+
+describe("extractTargets (agent CLI subcommand anchoring)", () => {
+  it.each(AGENT_CLI_FLAG_CASES)("extracts target with pre/mid flags: %s", (cmd, expected) => {
+    expect(fmt(cmd)).toEqual(expected);
+  });
+
+  it.each(AGENT_CLI_NEGATIVE_CASES)("ignores non-install/prompt/local agent command: %s", (cmd) => {
+    expect(fmt(cmd)).toEqual([]);
+  });
+
+  it("preserves recursion depth limits on nested agent mcp commands", () => {
+    const nested =
+      "claude --model sonnet mcp add a -- claude --model sonnet mcp add b -- claude --model sonnet mcp add c -- npx example-pkg";
+    const res = extractTargetsDetailed(nested, { skipCommon: true });
+    expect(res.targets).toEqual([]);
+    expect(res.depthExceeded).toBe(true);
+  });
+});
