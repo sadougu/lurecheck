@@ -4,11 +4,11 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { FailureReason } from "../types.js";
 
-export const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
-export const DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_MEMORY_CACHE_MAX_ENTRIES = 256;
+const DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 /** Safety limit for responses that must arrive whole; full npm metadata of a popular package already exceeds 30 MB. */
-export const DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
+const DEFAULT_MAX_BODY_BYTES = 100 * 1024 * 1024;
 
 export interface HttpResponse {
   status: number;
@@ -16,7 +16,7 @@ export interface HttpResponse {
   body: string;
 }
 
-export interface TransportOptions {
+interface TransportOptions {
   /** Keep only this many body bytes, for text that is still useful when cut. Without it, an oversized body is an error. */
   maxBodyBytes?: number;
   /**
@@ -413,7 +413,7 @@ function cacheKeyFor(url: string, accept: string, authed: boolean, variant?: str
 }
 
 /** File name for a recorded fixture: readable prefix + hash. */
-export function fixtureName(url: string, accept: string): string {
+function fixtureName(url: string, accept: string): string {
   const u = new URL(url);
   const slug = (u.host + u.pathname + u.search).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 80);
   return `${slug}__${keyFor(url, accept).slice(0, 8)}.json`;
@@ -512,7 +512,7 @@ export interface HttpOptions {
   memoryCacheMaxBytes?: number;
 }
 
-export interface HttpGetOptions {
+interface HttpGetOptions {
   /** Pre-network gate (e.g. quota or budget check) called only when fresh cache misses. */
   beforeNetwork?: () => Promise<void> | void;
   /** Invoked when a live network error response triggers stale-if-error fallback. */
@@ -536,7 +536,7 @@ export interface HttpGetOptions {
   transformBody?: (body: string, res: HttpResponse) => string;
 }
 
-export interface HttpGetResult {
+interface HttpGetResult {
   response: HttpResponse;
   fromNetwork: boolean;
   stale?: boolean;

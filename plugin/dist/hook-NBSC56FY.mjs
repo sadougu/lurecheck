@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-FWG53EZD.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -20,7 +20,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-UVDOMZMY.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor", "copilot"];
@@ -565,7 +565,6 @@ async function runHook(argv = process.argv.slice(3)) {
   return 0;
 }
 export {
-  VALID_AGENTS,
   decideHook,
   decideHookWithStderr,
   hookTargets,

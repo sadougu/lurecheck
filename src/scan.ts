@@ -46,7 +46,7 @@ export class ScanPathError extends Error {
   }
 }
 
-export interface DiscoverOptions {
+interface DiscoverOptions {
   scope?: ScanScope;
   cwd?: string;
   homeDir?: string;
@@ -54,7 +54,7 @@ export interface DiscoverOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export interface ScanOptions extends DiscoverOptions {
+interface ScanOptions extends DiscoverOptions {
   /** Explicit config files or directories to scan. When non-empty, skips global auto-discovery. */
   paths?: string[];
   /** Maximum concurrent Checker.check calls across unique targets (default: 4). */
@@ -207,7 +207,7 @@ export function discoverLocalSources(opts: DiscoverOptions = {}): DiscoveredSour
 }
 
 /** Resolves explicit user-supplied file or directory paths. Throws ScanPathError if any path is missing/unreadable. */
-export function resolveExplicitSources(paths: string[], cwd: string = process.cwd()): DiscoveredSource[] {
+function resolveExplicitSources(paths: string[], cwd: string = process.cwd()): DiscoveredSource[] {
   const seen = new Set<string>();
   const out: DiscoveredSource[] = [];
 
@@ -287,7 +287,7 @@ function inferAgentFromPath(filePath: string): string {
 
 // ---- Target normalization & deduplication ----------------------------------
 
-export function targetKey(t: Target): string {
+function targetKey(t: Target): string {
   return t.kind === "github" ? `gh:${refKey(t.ref)}` : `${t.kind}:${t.name}`;
 }
 

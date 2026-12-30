@@ -3,7 +3,7 @@ import type { CheckResult, FailureReason, Lang, Localized, ScanScope, Unreadable
 
 import { sanitizeInlineText } from "./util.js";
 
-export const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
+const SUPPORTED_LANGS: readonly Lang[] = ["en", "zh"];
 
 /** Strictly parses an explicit language code (e.g. from `--lang`). Returns null if unsupported. */
 export function parseLang(raw: string | null | undefined): Lang | null {
@@ -15,7 +15,7 @@ export function parseLang(raw: string | null | undefined): Lang | null {
 }
 
 /** Human-readable localized names for internal collector keys in `coverage.missing`. */
-export const COLLECTOR_LABELS: Record<string, Localized> = {
+const COLLECTOR_LABELS: Record<string, Localized> = {
   meta: { en: "repository metadata", zh: "仓库元数据" },
   readme: { en: "README", zh: "README 文档" },
   commits: { en: "commit history", zh: "提交历史" },
@@ -201,7 +201,7 @@ export function localizeCheckError(r: Pick<CheckResult, "error" | "errorLocalize
 
 // ---- Local scan & config localized labels / errors ------------------------
 
-export const SCAN_SCOPE_LABELS: Record<ScanScope | "explicit", Localized> = {
+const SCAN_SCOPE_LABELS: Record<ScanScope | "explicit", Localized> = {
   all: { en: "all", zh: "全部" },
   user: { en: "user", zh: "用户级" },
   project: { en: "project", zh: "项目级" },

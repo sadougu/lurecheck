@@ -1,7 +1,7 @@
 import type { CheckResult, Coverage, Evidence, FailureReason, RepoData, ScoreBreakdown, Verdict } from "./types.js";
 
-export const HIGH_THRESHOLD = 60;
-export const REVIEW_THRESHOLD = 30;
+const HIGH_THRESHOLD = 60;
+const REVIEW_THRESHOLD = 30;
 
 export function emptyScoreBreakdown(): ScoreBreakdown {
   return {
@@ -62,7 +62,7 @@ function primaryReason(data: RepoData, missing: string[]): Coverage["reason"] {
   return missing.length > 0 ? "fetch-errors" : undefined;
 }
 
-export function coverageOf(data: RepoData): Coverage {
+function coverageOf(data: RepoData): Coverage {
   const missing = [...new Set(data.missing)];
   const reason = primaryReason(data, missing);
   return {

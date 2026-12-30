@@ -3,7 +3,7 @@ import type { Http } from "../github/http.js";
 import { githubRefFromString, githubShortRefFromString, refKey } from "../target.js";
 import type { RepoRef } from "../types.js";
 
-export interface IocSource {
+interface IocSource {
   id: string;
   url: string;
   attribution: string;

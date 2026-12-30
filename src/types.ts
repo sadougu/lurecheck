@@ -6,7 +6,7 @@ export interface Localized {
 }
 
 /** critical: decisive on its own. signal: adds to the risk score. trust: lowers it. */
-export type Severity = "critical" | "signal" | "trust";
+type Severity = "critical" | "signal" | "trust";
 
 export interface Evidence {
   ruleId: string;
@@ -65,7 +65,7 @@ export interface Coverage {
   tokenInvalid?: boolean;
 }
 
-export type TrustIgnoredReason = "unverified-package-repository";
+type TrustIgnoredReason = "unverified-package-repository";
 
 export interface ScoreBreakdown {
   /** Sum of non-critical risk signal weights. */
@@ -126,7 +126,7 @@ export interface CheckResult {
 
 export type ScanScope = "user" | "project" | "all";
 
-export type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
+type ScanSourceKind = "mcp-config" | "skill-dir" | "skill-file";
 
 export type ScanEntryKind = "mcp-server" | "skill";
 
@@ -177,7 +177,7 @@ export interface ScanSourceReport {
   skipped: SkippedEntry[];
 }
 
-export interface ScanSummary {
+interface ScanSummary {
   sources: number;
   unreadable: number;
   entries: number;
@@ -248,7 +248,7 @@ export interface CommitInfo {
   message: string;
 }
 
-export interface ReleaseAsset {
+interface ReleaseAsset {
   name: string;
   uploader: string | null;
 }
@@ -260,7 +260,7 @@ export interface ReleaseInfo {
   assets: ReleaseAsset[];
 }
 
-export interface TreeEntry {
+interface TreeEntry {
   path: string;
   size: number;
 }
