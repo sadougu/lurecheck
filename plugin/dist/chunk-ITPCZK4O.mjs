@@ -887,6 +887,20 @@ async function scanLocalConfigs(checker, opts = {}) {
       worstVerdict = entry.verdict;
     }
   };
+  const recordLocalSkillEntry = (entries, source, item, localRes) => {
+    recordEntry(entries, {
+      source: source.path,
+      agent: source.agent,
+      kind: item.kind,
+      name: item.name,
+      target: LOCAL_SKILL_TARGET,
+      repo: null,
+      verdict: localRes.verdict,
+      score: localRes.score,
+      result: localRes
+    });
+    localEntryCount++;
+  };
   for (const { source, items } of itemsBySource.values()) {
     const entries = [];
     const skipped = [];
@@ -895,18 +909,7 @@ async function scanLocalConfigs(checker, opts = {}) {
       if (item.targets.length === 0) {
         if (item.localMarkdown !== void 0) {
           const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
-          recordEntry(entries, {
-            source: source.path,
-            agent: source.agent,
-            kind: item.kind,
-            name: item.name,
-            target: LOCAL_SKILL_TARGET,
-            repo: null,
-            verdict: localRes.verdict,
-            score: localRes.score,
-            result: localRes
-          });
-          localEntryCount++;
+          recordLocalSkillEntry(entries, source, item, localRes);
           continue;
         }
         const sk = {
@@ -940,18 +943,7 @@ async function scanLocalConfigs(checker, opts = {}) {
         const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
         const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
         if (localRes.evidence.length > 0) {
-          recordEntry(entries, {
-            source: source.path,
-            agent: source.agent,
-            kind: item.kind,
-            name: item.name,
-            target: LOCAL_SKILL_TARGET,
-            repo: null,
-            verdict: localRes.verdict,
-            score: localRes.score,
-            result: localRes
-          });
-          localEntryCount++;
+          recordLocalSkillEntry(entries, source, item, localRes);
         }
       }
     }
@@ -1285,7 +1277,7 @@ async function main(argv) {
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-24LPKPHQ.mjs");
+      const { runMcpServer } = await import("./mcp-WY7FQCZ3.mjs");
       await runMcpServer();
       return -1;
     }
