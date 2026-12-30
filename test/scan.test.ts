@@ -1007,4 +1007,31 @@ args = [
       },
     ]);
   });
+
+  it("extracts both .git/config and SKILL.md targets with preserved order for skill-file and skill-dir", async () => {
+    const dir = makeTempDir("lurecheck-git-and-skill-");
+    const skillDir = join(dir, "combo-skill");
+    writeNested(dir, "combo-skill/.git/config", '[remote "origin"]\n  url = https://github.com/git-org/git-repo.git\n');
+    const skillMdPath = writeNested(
+      dir,
+      "combo-skill/SKILL.md",
+      ["---", "name: combo-skill-frontmatter", "repository: md-org/md-repo", "---", "", "# Combo Skill"].join("\n"),
+    );
+
+    const { checker: fileChecker, calls: fileCalls } = stubChecker();
+    const fileReport = await scanLocalConfigs(fileChecker, { paths: [skillMdPath] });
+    expect(fileCalls).toEqual(["md-org/md-repo", "git-org/git-repo"]);
+    expect(fileReport.results.map((r) => ({ name: r.name, target: r.target }))).toEqual([
+      { name: "combo-skill-frontmatter", target: "md-org/md-repo" },
+      { name: "combo-skill-frontmatter", target: "git-org/git-repo" },
+    ]);
+
+    const { checker: dirChecker, calls: dirCalls } = stubChecker();
+    const dirReport = await scanLocalConfigs(dirChecker, { paths: [skillDir] });
+    expect(dirCalls).toEqual(["git-org/git-repo", "md-org/md-repo"]);
+    expect(dirReport.results.map((r) => ({ name: r.name, target: r.target }))).toEqual([
+      { name: "combo-skill-frontmatter", target: "git-org/git-repo" },
+      { name: "combo-skill-frontmatter", target: "md-org/md-repo" },
+    ]);
+  });
 });
