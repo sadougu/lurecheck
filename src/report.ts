@@ -52,9 +52,15 @@ const BELOW_THRESHOLD_LABEL = {
   },
 };
 
-export function verdictLabel(r: Pick<CheckResult, "verdict" | "evidence" | "trust">, lang: Lang): string {
+export function verdictLabel(
+  r: Pick<CheckResult, "verdict" | "evidence" | "trust" | "scoreBreakdown" | "allowlistedBy">,
+  lang: Lang,
+): string {
+  if (r.verdict === "no-lure-signals" && r.allowlistedBy) {
+    return lang === "zh" ? "未发现诱饵信号（白名单放行）" : "NO LURE SIGNALS FOUND (allowlisted)";
+  }
   if (r.verdict !== "no-lure-signals" || r.evidence.length === 0) return VERDICT_LABEL[r.verdict][lang];
-  const { riskTotal, thresholds } = deriveScoreBreakdown(r);
+  const { riskTotal, thresholds } = r.scoreBreakdown ?? deriveScoreBreakdown(r);
   return BELOW_THRESHOLD_LABEL[riskTotal >= thresholds.review ? "offset" : "weak"][lang];
 }
 
@@ -331,6 +337,14 @@ export function formatResult(r: CheckResult, lang: Lang, color = false): string 
   lines.push(hideScore ? label : `${label}   ${paint("dim", scoreText)}`);
   if (!hideScore) {
     lines.push(paint("dim", formatScoreBreakdownLine(breakdown, lang)));
+  }
+  if (r.allowlistedBy) {
+    const by = sanitizeInlineText(r.allowlistedBy, 120);
+    lines.push(paint("dim", lang === "zh" ? `策略：命中白名单 ${by}` : `Policy: allowlisted by ${by}`));
+  }
+  if (r.suppressedRules && r.suppressedRules.length > 0) {
+    const rules = r.suppressedRules.map((id) => sanitizeInlineText(id, 80)).join(lang === "zh" ? "、" : ", ");
+    lines.push(paint("dim", lang === "zh" ? `策略：已忽略规则 ${rules}` : `Policy: suppressed rules ${rules}`));
   }
   const localizedError = localizeCheckError(r, lang);
   if (localizedError) lines.push(paint("dim", `  ${sanitizeInlineText(localizedError, 300)}`));

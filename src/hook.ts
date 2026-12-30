@@ -1,4 +1,14 @@
 import { Checker, checkerOptionsFromEnv } from "./check.js";
+import {
+  checkerOptionsFromConfig,
+  isAllowPolicyEmpty,
+  type LoadConfigOptions,
+  loadConfig,
+  matchAllowPolicy,
+  mergeAllowPolicy,
+  type ResolvedAllowPolicy,
+  type ResolvedConfig,
+} from "./config.js";
 
 import { cliInvalidAgentError, formatCollectorName, hookExpectedJsonObjectError, hookHelpText } from "./i18n.js";
 import { extractTargetsDetailed, extractTargetsFromArgvDetailed, HOOK_EXTRACT_OPTIONS } from "./parse-command.js";
@@ -75,7 +85,10 @@ export interface HookTargetsResult {
   uncheckedTargets: Target[];
 }
 
-export function hookTargets(input: HookInput): HookTargetsResult {
+export function hookTargets(
+  input: HookInput,
+  opts: { extraCommonNpm?: ReadonlySet<string>; extraCommonPypi?: ReadonlySet<string> } = {},
+): HookTargetsResult {
   const tool = input.tool_name ?? input.toolName ?? "";
   const { url } = toolArguments(input);
   if (/^(WebFetch|web_fetch|fetch)$/i.test(tool) && typeof url === "string") {
@@ -102,9 +115,14 @@ export function hookTargets(input: HookInput): HookTargetsResult {
       uncheckedTargets: [],
     };
   }
+  const extractOpts = {
+    ...HOOK_EXTRACT_OPTIONS,
+    ...(opts.extraCommonNpm && opts.extraCommonNpm.size > 0 ? { extraCommonNpm: opts.extraCommonNpm } : {}),
+    ...(opts.extraCommonPypi && opts.extraCommonPypi.size > 0 ? { extraCommonPypi: opts.extraCommonPypi } : {}),
+  };
   const extracted = Array.isArray(cmd)
-    ? extractTargetsFromArgvDetailed(cmd, HOOK_EXTRACT_OPTIONS)
-    : extractTargetsDetailed(cmd, HOOK_EXTRACT_OPTIONS);
+    ? extractTargetsFromArgvDetailed(cmd, extractOpts)
+    : extractTargetsDetailed(cmd, extractOpts);
   return { ...extracted, mode: "gate" };
 }
 
@@ -223,28 +241,16 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
   return allow;
 }
 
-function isAllowlisted(r: CheckResult, allow: ReadonlySet<string>): boolean {
-  if (allow.size === 0) return false;
-  if (r.npmPackage) {
-    // Go by the package that was checked, not by the command's text: `good@npm:evil` installs `evil`.
-    if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
-    // Any package can claim any repository, so an allowed repository covers only a package shown to belong to it.
-    const unproven =
-      r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") ||
-      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
-    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
+function toAllowPolicy(allow: ReadonlySet<string> | ResolvedAllowPolicy | undefined): ResolvedAllowPolicy | undefined {
+  if (!allow) return undefined;
+  if ("targets" in allow && "orgs" in allow && "scopes" in allow) {
+    return allow;
   }
-  if (r.pypiPackage) {
-    if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
-    const unproven =
-      r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") ||
-      ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
-    return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
-  }
-  if (r.repo && allow.has(r.repo.toLowerCase())) return true;
-  // `repo` is the current name; the command and the list may both use one from before a rename.
-  const asked = parseTarget(r.target);
-  return asked?.kind === "github" && allow.has(refKey(asked.ref));
+  return { targets: new Set(allow), orgs: new Set(), scopes: new Set() };
+}
+
+function isAllowlisted(r: CheckResult, allow: ResolvedAllowPolicy | undefined): boolean {
+  return matchAllowPolicy(r, allow) !== null;
 }
 
 /**
@@ -435,7 +441,7 @@ export interface DecideHookOptions {
   lang: Lang;
   highAction?: "deny" | "ask";
   plugin?: boolean;
-  allow?: ReadonlySet<string>;
+  allow?: ReadonlySet<string> | ResolvedAllowPolicy;
   uncheckedTargets?: Target[];
   timeoutMs?: number;
   depthExceeded?: boolean;
@@ -446,10 +452,10 @@ export function decideHookWithStderr(results: CheckResult[], opts: DecideHookOpt
   const unchecked = opts.uncheckedTargets ?? [];
   const depthExceeded = opts.depthExceeded ?? false;
   const isTruncated = unchecked.length > 0 || depthExceeded;
-  const allow = opts.allow;
+  const allowPolicy = toAllowPolicy(opts.allow);
   const effective =
-    opts.mode === "gate" && allow && allow.size > 0
-      ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allow)))
+    opts.mode === "gate" && !isAllowPolicyEmpty(allowPolicy)
+      ? results.filter((r) => !(r.verdict === "high" && isAllowlisted(r, allowPolicy)))
       : results;
   // An allowed target clears only itself: targets nobody checked still need an answer.
   if (effective.length === 0 && !isTruncated) {
@@ -611,15 +617,32 @@ function makeTimeoutResult(t: Target, checkedAt: string): CheckResult {
 
 export async function runHookOnInput(
   input: HookInput,
-  opts: { agent?: Agent; checker?: Checker; lang?: Lang; timeoutMs?: number; plugin?: boolean } = {},
+  opts: {
+    agent?: Agent;
+    checker?: Checker;
+    lang?: Lang;
+    timeoutMs?: number;
+    plugin?: boolean;
+    config?: ResolvedConfig;
+    configOptions?: LoadConfigOptions;
+  } = {},
 ): Promise<HookDecision> {
   const agent = opts.agent ?? detectAgent(input);
   const lang = opts.lang ?? detectLang(null);
   const plugin = opts.plugin ?? isPluginEnv();
-  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input);
+  const config = opts.config ?? loadConfig({ ...opts.configOptions, strict: false });
+  const joinStderr = (decisionStderr: string | null): string | null => {
+    const parts = [...config.warnings, ...(decisionStderr ? [decisionStderr] : [])];
+    return parts.length > 0 ? parts.join("\n") : null;
+  };
+  const { targets, mode, uncheckedTargets, depthExceeded } = hookTargets(input, {
+    extraCommonNpm: config.skipCommon.npm,
+    extraCommonPypi: config.skipCommon.pypi,
+  });
   if (targets.length === 0 && uncheckedTargets.length === 0 && !depthExceeded) {
     const { stdout, stderr } = decideHookWithStderr([], { agent, mode, lang, plugin });
-    return { stdout, ...(stderr ? { stderr } : {}), results: [] };
+    const combinedStderr = joinStderr(stderr);
+    return { stdout, ...(combinedStderr ? { stderr: combinedStderr } : {}), results: [] };
   }
   if (targets.length === 0) {
     const { stdout, stderr } = decideHookWithStderr([], {
@@ -630,10 +653,16 @@ export async function runHookOnInput(
       uncheckedTargets,
       depthExceeded,
     });
-    return { stdout, ...(stderr ? { stderr } : {}), results: [] };
+    const combinedStderr = joinStderr(stderr);
+    return { stdout, ...(combinedStderr ? { stderr: combinedStderr } : {}), results: [] };
   }
 
-  const checker = opts.checker ?? new Checker(checkerOptionsFromEnv());
+  const checker =
+    opts.checker ??
+    new Checker({
+      ...checkerOptionsFromConfig(config),
+      ...checkerOptionsFromEnv(),
+    });
   const timeoutMs = opts.timeoutMs ?? parsePositiveMs(process.env.LURECHECK_HOOK_TIMEOUT_MS, DEFAULT_HOOK_TIMEOUT_MS);
   const ac = new AbortController();
   const settled: (CheckResult | undefined)[] = new Array(targets.length);
@@ -671,8 +700,11 @@ export async function runHookOnInput(
   } else {
     results = outcome;
   }
-  const highAction = process.env.LURECHECK_HIGH_ACTION === "ask" ? "ask" : "deny";
-  const allow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const envHighAction = process.env.LURECHECK_HIGH_ACTION?.trim();
+  const highAction: "deny" | "ask" =
+    envHighAction === "ask" ? "ask" : envHighAction === "deny" ? "deny" : config.hook.highAction;
+  const envAllow = parseAllowlist(process.env.LURECHECK_ALLOW);
+  const allow = mergeAllowPolicy(config.allow, envAllow);
   const { stdout, stderr } = decideHookWithStderr(results, {
     agent,
     mode,
@@ -684,7 +716,8 @@ export async function runHookOnInput(
     timeoutMs,
     depthExceeded,
   });
-  return { stdout, ...(stderr ? { stderr } : {}), results };
+  const combinedStderr = joinStderr(stderr);
+  return { stdout, ...(combinedStderr ? { stderr: combinedStderr } : {}), results };
 }
 
 type AgentArgError = { kind: "missing" } | { kind: "invalid"; value: string };
@@ -693,6 +726,10 @@ interface ParsedHookArgs {
   agent?: Agent;
   agentError?: AgentArgError;
   plugin: boolean;
+  configPath?: string;
+  noRepoConfig: boolean;
+  ignoreRules: string[];
+  flagWarnings: string[];
   help: boolean;
 }
 
@@ -701,13 +738,45 @@ function isValidAgent(value: string): value is Agent {
 }
 
 function parseHookArgs(argv: string[]): ParsedHookArgs {
-  const parsed: ParsedHookArgs = { plugin: false, help: false };
+  const parsed: ParsedHookArgs = { plugin: false, noRepoConfig: false, ignoreRules: [], flagWarnings: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--help" || a === "-h") {
       parsed.help = true;
     } else if (a === "--plugin") {
       parsed.plugin = true;
+    } else if (a === "--no-repo-config") {
+      parsed.noRepoConfig = true;
+    } else if (a === "--config") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        parsed.flagWarnings.push("lurecheck hook: --config requires a file path; using default configuration.");
+      } else {
+        i++;
+        parsed.configPath = next;
+      }
+    } else if (a.startsWith("--config=")) {
+      const val = a.slice("--config=".length).trim();
+      if (!val) {
+        parsed.flagWarnings.push("lurecheck hook: --config requires a file path; using default configuration.");
+      } else {
+        parsed.configPath = val;
+      }
+    } else if (a === "--ignore-rule") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        parsed.flagWarnings.push("lurecheck hook: --ignore-rule requires a rule ID.");
+      } else {
+        i++;
+        parsed.ignoreRules.push(next);
+      }
+    } else if (a.startsWith("--ignore-rule=")) {
+      const val = a.slice("--ignore-rule=".length).trim();
+      if (!val) {
+        parsed.flagWarnings.push("lurecheck hook: --ignore-rule requires a rule ID.");
+      } else {
+        parsed.ignoreRules.push(val);
+      }
     } else if (a === "--agent") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -736,7 +805,7 @@ function parseHookArgs(argv: string[]): ParsedHookArgs {
   return parsed;
 }
 
-/** `lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin]`. Never blocks a command because lurecheck itself failed. */
+/** `lurecheck hook [--agent claude|codex|cursor|copilot] [--plugin] [--config <path>] [--no-repo-config] [--ignore-rule <ruleId>]`. Never blocks a command because lurecheck itself failed. */
 export async function runHook(argv: string[] = process.argv.slice(3)): Promise<number> {
   const args = parseHookArgs(argv);
   const lang = detectLang(null);
@@ -752,6 +821,9 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
     );
     // A typo must not switch the check off: warn, then detect the agent from the input.
     process.stderr.write(`${msg}\n`);
+  }
+  for (const w of args.flagWarnings) {
+    process.stderr.write(`${w}\n`);
   }
 
   const agent = args.agent;
@@ -769,7 +841,16 @@ export async function runHook(argv: string[] = process.argv.slice(3)): Promise<n
     }
     const input = parsed as HookInput;
     effectiveAgent ??= detectAgent(input);
-    const { stdout, stderr } = await runHookOnInput(input, { agent: effectiveAgent, plugin });
+    const { stdout, stderr } = await runHookOnInput(input, {
+      agent: effectiveAgent,
+      plugin,
+      configOptions: {
+        configPath: args.configPath,
+        noRepoConfig: args.noRepoConfig,
+        ignoreRules: args.ignoreRules,
+        strict: false,
+      },
+    });
     if (stderr) process.stderr.write(`${stderr}\n`);
     const out = stdout ?? (effectiveAgent === "cursor" ? CURSOR_ALLOW_JSON : null);
     if (out) process.stdout.write(`${out}\n`);

@@ -1154,8 +1154,14 @@ function isExplicitGithubSpec(spec: string): boolean {
   return githubRefFromPackageSpec(spec) !== null;
 }
 
+interface InternalExtractOpts {
+  skipCommon: boolean;
+  extraCommonNpm?: ReadonlySet<string>;
+  extraCommonPypi?: ReadonlySet<string>;
+}
+
 /** Turns a package spec (npx / npm install argument) into a target. */
-function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
+function packageTarget(spec: string, out: Target[], opts: InternalExtractOpts): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const ref = githubRefFromPackageSpec(spec);
   if (ref) {
@@ -1166,7 +1172,10 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
   if (!/^(@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/.test(name)) return;
   if (
     opts.skipCommon &&
-    (COMMON_NPM.has(name) || name.startsWith("@modelcontextprotocol/server-") || name.startsWith("@types/"))
+    (COMMON_NPM.has(name) ||
+      opts.extraCommonNpm?.has(name) ||
+      name.startsWith("@modelcontextprotocol/server-") ||
+      name.startsWith("@types/"))
   )
     return;
   out.push({ kind: "npm", name, raw: spec });
@@ -1176,7 +1185,7 @@ function packageTarget(spec: string, out: Target[], opts: { skipCommon: boolean 
  * Normalizes a `create` / `init` scaffolding argument (`foo` -> `create-foo`, `@scope` -> `@scope/create`,
  * `@scope/foo` -> `@scope/create-foo`) while passing GitHub specs directly.
  */
-function createPackageTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
+function createPackageTarget(spec: string, out: Target[], opts: InternalExtractOpts): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const shortRef = githubShortRefFromString(spec);
   if (shortRef) {
@@ -1207,6 +1216,7 @@ function createPackageTarget(spec: string, out: Target[], opts: { skipCommon: bo
   if (
     opts.skipCommon &&
     (COMMON_NPM.has(normalized) ||
+      opts.extraCommonNpm?.has(normalized) ||
       normalized.startsWith("@modelcontextprotocol/server-") ||
       normalized.startsWith("@types/"))
   ) {
@@ -1278,7 +1288,7 @@ function parsePypiSpec(spec: string): string | null {
 }
 
 /** Turns a Python package spec (uvx / pip / pipx argument) into a target. */
-function pypiTarget(spec: string, out: Target[], opts: { skipCommon: boolean }): void {
+function pypiTarget(spec: string, out: Target[], opts: InternalExtractOpts): void {
   if (!spec || spec.startsWith("-") || isLocalPath(spec)) return;
   const ref = githubRefFromString(spec);
   if (ref) {
@@ -1287,7 +1297,7 @@ function pypiTarget(spec: string, out: Target[], opts: { skipCommon: boolean }):
   }
   const name = parsePypiSpec(spec);
   if (!name) return;
-  if (opts.skipCommon && COMMON_PYPI.has(name)) return;
+  if (opts.skipCommon && (COMMON_PYPI.has(name) || opts.extraCommonPypi?.has(name))) return;
   out.push({ kind: "pypi", name, raw: spec });
 }
 
@@ -1299,7 +1309,7 @@ function splitWithSpecs(val: string): string[] {
     .filter(Boolean);
 }
 
-function consumeUvWith(args: string[], i: number, out: Target[], opts: { skipCommon: boolean }): number | null {
+function consumeUvWith(args: string[], i: number, out: Target[], opts: InternalExtractOpts): number | null {
   const a = args[i]!;
   let spec: string | null = null;
   let next = i;
@@ -1323,7 +1333,7 @@ function consumeUvWith(args: string[], i: number, out: Target[], opts: { skipCom
   return next;
 }
 
-function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+function extractUvTool(args: string[], out: Target[], opts: InternalExtractOpts): void {
   let hasFrom = false;
   let i = 0;
   for (; i < args.length; i++) {
@@ -1351,7 +1361,7 @@ function extractUvTool(args: string[], out: Target[], opts: { skipCommon: boolea
   if (!hasFrom && args[i]) pypiTarget(args[i]!, out, opts);
 }
 
-function extractUvRun(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+function extractUvRun(args: string[], out: Target[], opts: InternalExtractOpts): void {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     const consumed = consumeUvWith(args, i, out, opts);
@@ -1365,13 +1375,13 @@ function extractUvRun(args: string[], out: Target[], opts: { skipCommon: boolean
   }
 }
 
-function extractPipInstall(args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+function extractPipInstall(args: string[], out: Target[], opts: InternalExtractOpts): void {
   for (const a of positionalArgs(args, PIP_VALUE_FLAGS)) {
     pypiTarget(a, out, opts);
   }
 }
 
-function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: { skipCommon: boolean }): void {
+function extractPipx(subcmd: "run" | "install", args: string[], out: Target[], opts: InternalExtractOpts): void {
   let hasSpec = false;
   let editable = false;
   const names: string[] = [];
@@ -1810,13 +1820,7 @@ interface AnalyzeState {
   depthExceeded: boolean;
 }
 
-function analyzeScript(
-  script: string,
-  out: Target[],
-  opts: { skipCommon: boolean },
-  state: AnalyzeState,
-  depth = 0,
-): void {
+function analyzeScript(script: string, out: Target[], opts: InternalExtractOpts, state: AnalyzeState, depth = 0): void {
   const segments = tokenize(script);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, state, depth);
@@ -1830,7 +1834,7 @@ function analyzeScript(
 function analyzeSegment(
   tokens: string[],
   out: Target[],
-  opts: { skipCommon: boolean },
+  opts: InternalExtractOpts,
   state: AnalyzeState,
   depth = 0,
 ): void {
@@ -2176,6 +2180,10 @@ function analyzeSegment(
 export interface ExtractOptions {
   /** Skip very common npm packages (used by the hook to keep latency down). */
   skipCommon?: boolean;
+  /** Additional npm package names to skip when `skipCommon` is true. */
+  extraCommonNpm?: ReadonlySet<string>;
+  /** Additional PEP 503 normalized PyPI package names to skip when `skipCommon` is true. */
+  extraCommonPypi?: ReadonlySet<string>;
   limit?: number;
 }
 
@@ -2215,7 +2223,16 @@ function dedupeTargetsDetailed(out: Target[], limit: number, depthExceeded: bool
 export function extractTargetsDetailed(command: string, opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   const state: AnalyzeState = { depthExceeded: false };
-  analyzeScript(command, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeScript(
+    command,
+    out,
+    {
+      skipCommon: opts.skipCommon ?? false,
+      extraCommonNpm: opts.extraCommonNpm,
+      extraCommonPypi: opts.extraCommonPypi,
+    },
+    state,
+  );
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 
@@ -2223,7 +2240,16 @@ export function extractTargetsDetailed(command: string, opts: ExtractOptions = {
 export function extractTargetsFromArgvDetailed(argv: string[], opts: ExtractOptions = {}): ExtractResult {
   const out: Target[] = [];
   const state: AnalyzeState = { depthExceeded: false };
-  analyzeSegment(argv, out, { skipCommon: opts.skipCommon ?? false }, state);
+  analyzeSegment(
+    argv,
+    out,
+    {
+      skipCommon: opts.skipCommon ?? false,
+      extraCommonNpm: opts.extraCommonNpm,
+      extraCommonPypi: opts.extraCommonPypi,
+    },
+    state,
+  );
   return dedupeTargetsDetailed(out, opts.limit ?? 5, state.depthExceeded);
 }
 

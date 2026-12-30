@@ -2,20 +2,23 @@ import {
   detectLang,
   formatResult,
   formatScanReport
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-BTWOALUM.mjs";
 import {
   Checker,
+  ConfigError,
   EXIT_CODES,
   HOOK_EXTRACT_OPTIONS,
   Http,
   IOC_SOURCES,
   IocStore,
   VERDICT_RANK,
+  checkerOptionsFromConfig,
   checkerOptionsFromEnv,
   cliHelpText,
   cliInvalidScopeError,
   cliLangError,
   cliMinPackageAgeError,
+  cliMissingFlagValueError,
   cliMissingParseCommandError,
   cliMissingTargetError,
   cliUnknownCommandError,
@@ -30,6 +33,7 @@ import {
   githubRefFromString,
   isTopLevelTargetShortcut,
   levenshtein,
+  loadConfig,
   localizedConfigSyntaxError,
   localizedConfigTopLevelObjectError,
   localizedScanCwdEmpty,
@@ -45,7 +49,7 @@ import {
   refKey,
   runLocalMarkdownRules,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-6PZNSWA2.mjs";
 
 // src/scan.ts
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
@@ -798,9 +802,11 @@ function parseDiscoveredSource(source) {
   return parseMcpConfig(toml ? parseTomlConfig(content) : parseJsonConfig(content), source);
 }
 var LOCAL_SKILL_TARGET = "local:SKILL.md";
-function checkLocalSkillMarkdown(markdown, checkedAt, ref) {
-  const evidence = runLocalMarkdownRules(markdown, ref);
-  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence);
+function checkLocalSkillMarkdown(markdown, checkedAt, ref, checker) {
+  const disabledRules = checker?.disabledRules;
+  const thresholds = checker?.thresholds;
+  const evidence = runLocalMarkdownRules(markdown, ref, { disabledRules });
+  const { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls } = decideLocal(evidence, { thresholds });
   return {
     target: LOCAL_SKILL_TARGET,
     repo: null,
@@ -811,7 +817,8 @@ function checkLocalSkillMarkdown(markdown, checkedAt, ref) {
     trust,
     coverage,
     apiCalls,
-    checkedAt
+    checkedAt,
+    ...disabledRules && disabledRules.size > 0 ? { suppressedRules: [...disabledRules].sort() } : {}
   };
 }
 function resolveValidatedCwd(rawCwd) {
@@ -894,7 +901,7 @@ async function scanLocalConfigs(checker, opts = {}) {
       totalEntries++;
       if (item.targets.length === 0) {
         if (item.localMarkdown !== void 0) {
-          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
+          const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null, checker);
           recordEntry(entries, {
             source: source.path,
             agent: source.agent,
@@ -938,7 +945,7 @@ async function scanLocalConfigs(checker, opts = {}) {
       }
       if (item.localMarkdown !== void 0) {
         const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
-        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
+        const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef, checker);
         if (localRes.evidence.length > 0) {
           recordEntry(entries, {
             source: source.path,
@@ -1025,6 +1032,11 @@ function parseFlags(args) {
     noIoc: false,
     minPackageAgeHours: null,
     minPackageAgeHoursError: null,
+    configPath: null,
+    configPathMissing: false,
+    noRepoConfig: false,
+    ignoreRules: [],
+    ignoreRuleMissing: false,
     scope: null,
     help: false,
     unknown: [],
@@ -1041,6 +1053,40 @@ function parseFlags(args) {
       f.json = true;
     } else if (a === "--no-ioc") {
       f.noIoc = true;
+    } else if (a === "--no-repo-config") {
+      f.noRepoConfig = true;
+    } else if (a === "--config") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.configPathMissing = true;
+      } else {
+        i++;
+        f.configPath = next;
+        f.configPathMissing = false;
+      }
+    } else if (a.startsWith("--config=")) {
+      const val = a.slice("--config=".length).trim();
+      if (!val) {
+        f.configPathMissing = true;
+      } else {
+        f.configPath = val;
+        f.configPathMissing = false;
+      }
+    } else if (a === "--ignore-rule") {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        f.ignoreRuleMissing = true;
+      } else {
+        i++;
+        f.ignoreRules.push(next);
+      }
+    } else if (a.startsWith("--ignore-rule=")) {
+      const val = a.slice("--ignore-rule=".length).trim();
+      if (!val) {
+        f.ignoreRuleMissing = true;
+      } else {
+        f.ignoreRules.push(val);
+      }
     } else if (a === "--help" || a === "-h") {
       f.help = true;
     } else if (a === "--lang") {
@@ -1095,6 +1141,14 @@ function validateCommandFlags(command, flags, allowScope) {
     );
     return { ok: false, exitCode: 1 };
   }
+  if (flags.configPathMissing) {
+    console.error(cliMissingFlagValueError(command, "--config", lang));
+    return { ok: false, exitCode: 1 };
+  }
+  if (flags.ignoreRuleMissing) {
+    console.error(cliMissingFlagValueError(command, "--ignore-rule", lang));
+    return { ok: false, exitCode: 1 };
+  }
   const unknown = !allowScope && flags.scope !== null ? [...flags.unknown, "--scope"] : flags.unknown;
   if (unknown.length > 0) {
     console.error(cliUnknownOptionsError(command, unknown, lang));
@@ -1110,7 +1164,27 @@ async function cmdCheck(flags) {
     console.error(cliMissingTargetError(lang));
     return 1;
   }
+  let config;
+  try {
+    config = loadConfig({
+      configPath: flags.configPath,
+      noRepoConfig: flags.noRepoConfig,
+      ignoreRules: flags.ignoreRules,
+      strict: true
+    });
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(`lurecheck check: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+  for (const warning of config.warnings) {
+    process.stderr.write(`${warning}
+`);
+  }
   const checker = new Checker({
+    ...checkerOptionsFromConfig(config),
     ...checkerOptionsFromEnv(),
     ...flags.noIoc ? { ioc: null } : {},
     ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
@@ -1145,7 +1219,27 @@ async function cmdScan(flags) {
     }
     scope = flags.scope;
   }
+  let config;
+  try {
+    config = loadConfig({
+      configPath: flags.configPath,
+      noRepoConfig: flags.noRepoConfig,
+      ignoreRules: flags.ignoreRules,
+      strict: true
+    });
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(`lurecheck scan: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  }
+  for (const warning of config.warnings) {
+    process.stderr.write(`${warning}
+`);
+  }
   const checker = new Checker({
+    ...checkerOptionsFromConfig(config),
     ...checkerOptionsFromEnv(),
     ...flags.noIoc ? { ioc: null } : {},
     ...flags.minPackageAgeHours !== null ? { minPackageAgeHours: flags.minPackageAgeHours } : {}
@@ -1228,6 +1322,9 @@ async function cmdUpdateIoc(flags) {
     ...flags.unknown,
     ...flags.json ? ["--json"] : [],
     ...flags.noIoc ? ["--no-ioc"] : [],
+    ...flags.noRepoConfig ? ["--no-repo-config"] : [],
+    ...flags.configPath !== null || flags.configPathMissing ? ["--config"] : [],
+    ...flags.ignoreRules.length > 0 || flags.ignoreRuleMissing ? ["--ignore-rule"] : [],
     ...flags.scope !== null ? ["--scope"] : []
   ];
   if (unknown.length > 0) {
@@ -1281,11 +1378,11 @@ async function main(argv) {
     case "parse":
       return cmdParse(rest);
     case "hook": {
-      const { runHook } = await import("./hook-JVBPGSBL.mjs");
+      const { runHook } = await import("./hook-X2HKKPRD.mjs");
       return runHook(rest);
     }
     case "mcp": {
-      const { runMcpServer } = await import("./mcp-24LPKPHQ.mjs");
+      const { runMcpServer } = await import("./mcp-MXVPD3P5.mjs");
       await runMcpServer();
       return -1;
     }

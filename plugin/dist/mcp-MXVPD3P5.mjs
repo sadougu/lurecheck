@@ -2,7 +2,7 @@ import {
   ScanPathError,
   VERSION,
   scanLocalConfigs
-} from "./chunk-MRRGCX6W.mjs";
+} from "./chunk-KCMJQSN5.mjs";
 import {
   detectLang,
   failureHint,
@@ -10,22 +10,24 @@ import {
   formatScanReport,
   resultSubject,
   verdictLabel
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-BTWOALUM.mjs";
 import {
   Checker,
   VERDICT_RANK,
   __commonJS,
   __export,
   __toESM,
+  checkerOptionsFromConfig,
   checkerOptionsFromEnv,
   extractTargetsDetailed,
   formatCollectorName,
   formatTargetLabel,
+  loadConfig,
   localizeCheckError,
   localizeUnreadableError,
   mapLimited,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-6PZNSWA2.mjs";
 
 // node_modules/ajv/dist/compile/codegen/code.js
 var require_code = __commonJS({
@@ -36542,7 +36544,7 @@ var EMPTY_COMPLETION_RESULT = {
 };
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
-import process from "process";
+import process2 from "process";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
 var STDIO_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
@@ -36583,7 +36585,7 @@ function serializeMessage(message) {
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 var StdioServerTransport = class {
-  constructor(_stdin = process.stdin, _stdout = process.stdout, options) {
+  constructor(_stdin = process2.stdin, _stdout = process2.stdout, options) {
     this._stdin = _stdin;
     this._stdout = _stdout;
     this._started = false;
@@ -36744,7 +36746,9 @@ var checkResultShape = {
   repositoryHost: external_exports.string().optional(),
   repositoryUrl: external_exports.string().optional(),
   latestVersion: external_exports.string().nullable().optional(),
-  hasProvenance: external_exports.boolean().optional()
+  hasProvenance: external_exports.boolean().optional(),
+  allowlistedBy: external_exports.string().optional(),
+  suppressedRules: external_exports.array(external_exports.string()).optional()
 };
 var checkResultSchema = external_exports.object(checkResultShape);
 var checkInstallCommandOutputShape = {
@@ -36825,7 +36829,9 @@ function serializeResult(r, lang = "en") {
     ...r.repositoryHost !== void 0 ? { repositoryHost: sanitizeInlineText(r.repositoryHost, 120) } : {},
     ...r.repositoryUrl !== void 0 ? { repositoryUrl: sanitizeInlineText(r.repositoryUrl, 300) } : {},
     ...r.latestVersion !== void 0 ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null } : {},
-    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {}
+    ...r.hasProvenance !== void 0 ? { hasProvenance: r.hasProvenance } : {},
+    ...r.allowlistedBy !== void 0 ? { allowlistedBy: sanitizeInlineText(r.allowlistedBy, 120) } : {},
+    ...r.suppressedRules !== void 0 ? { suppressedRules: r.suppressedRules.map((s) => sanitizeInlineText(s, 80)) } : {}
   };
 }
 function serializeScanReport(report, lang) {
@@ -36878,7 +36884,18 @@ function trustWeight(r) {
 function compareCandidates(a, b) {
   return VERDICT_RANK[a.verdict] - VERDICT_RANK[b.verdict] || a.score - b.score || trustWeight(a) - trustWeight(b);
 }
-function createServer(checker = new Checker(checkerOptionsFromEnv())) {
+function createDefaultMcpChecker() {
+  const config2 = loadConfig({ strict: false });
+  for (const warning of config2.warnings) {
+    process.stderr.write(`${warning}
+`);
+  }
+  return new Checker({
+    ...checkerOptionsFromConfig(config2),
+    ...checkerOptionsFromEnv()
+  });
+}
+function createServer(checker = createDefaultMcpChecker()) {
   const server = new McpServer({ name: "lurecheck", version: VERSION });
   server.registerTool(
     "check_repo",

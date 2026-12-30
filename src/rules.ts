@@ -1611,10 +1611,19 @@ export const RULES: Rule[] = [
 export interface RunRulesOptions {
   /** Minimum npm/PyPI package age in hours before flagging `NEWLY_PUBLISHED_PACKAGE`. Default: 48. Set to 0 to disable. */
   minPackageAgeHours?: number;
+  /** Non-critical rule IDs to suppress (uppercase). Critical rules (including `IOC_KNOWN_MALICIOUS`) are never suppressed. */
+  disabledRules?: ReadonlySet<string>;
+}
+
+function isRuleSuppressed(e: Evidence, disabledRules: ReadonlySet<string> | undefined): boolean {
+  if (!disabledRules || disabledRules.size === 0) return false;
+  if (e.severity === "critical") return false;
+  return disabledRules.has(e.ruleId.toUpperCase());
 }
 
 export function runRules(data: RepoData, now = new Date(), opts: RunRulesOptions = {}): Evidence[] {
   const minPackageAgeHours = opts.minPackageAgeHours ?? DEFAULT_MIN_PACKAGE_AGE_HOURS;
+  const disabledRules = opts.disabledRules;
   if (!data.meta) return data.ioc ? [knownMalicious({ data, meta: undefined as never, readme: null, now })!] : [];
   const canonicalRef: RepoRef = { owner: data.meta.owner, repo: data.meta.name };
   const sameAsCanonical =
@@ -1633,7 +1642,7 @@ export function runRules(data: RepoData, now = new Date(), opts: RunRulesOptions
   const out: Evidence[] = [];
   for (const rule of RULES) {
     const e = rule(ctx);
-    if (e) out.push(e);
+    if (e && !isRuleSuppressed(e, disabledRules)) out.push(e);
   }
   return out;
 }
@@ -1641,30 +1650,31 @@ export function runRules(data: RepoData, now = new Date(), opts: RunRulesOptions
 /**
  * Pure offline markdown lure rule runner for local SKILL.md files (no RepoMeta or network calls).
  */
-export function runLocalMarkdownRules(markdown: string, ref?: RepoRef | null): Evidence[] {
+export function runLocalMarkdownRules(
+  markdown: string,
+  ref?: RepoRef | null,
+  opts: { disabledRules?: ReadonlySet<string> } = {},
+): Evidence[] {
   const stats = readmeStats(markdown, ref);
   const coaching = runAnywayHits(markdown);
+  const disabledRules = opts.disabledRules;
   const out: Evidence[] = [];
+  const push = (e: Evidence | null) => {
+    if (e && !isRuleSuppressed(e, disabledRules)) out.push(e);
+  };
 
   const archiveLure = evaluateArchiveLure(stats, stats.lureArchiveLinks, coaching, false, "SKILL.md");
-  if (archiveLure) out.push(archiveLure);
+  push(archiveLure);
 
-  const obfuscated = evaluateObfuscatedInstall(markdown, "SKILL.md");
-  if (obfuscated) out.push(obfuscated);
+  push(evaluateObfuscatedInstall(markdown, "SKILL.md"));
 
   if (!archiveLure) {
-    const archiveLink = evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md");
-    if (archiveLink) out.push(archiveLink);
+    push(evaluateArchiveDownloadLink(stats.lureArchiveLinks, "SKILL.md"));
   }
 
-  const filehost = evaluateFilehostDownload(stats, "SKILL.md");
-  if (filehost) out.push(filehost);
-
-  const badges = evaluateFakeBadges(markdown, "SKILL.md");
-  if (badges) out.push(badges);
-
-  const bypass = evaluateBypassWarnings(coaching, "SKILL.md");
-  if (bypass) out.push(bypass);
+  push(evaluateFilehostDownload(stats, "SKILL.md"));
+  push(evaluateFakeBadges(markdown, "SKILL.md"));
+  push(evaluateBypassWarnings(coaching, "SKILL.md"));
 
   return out;
 }
