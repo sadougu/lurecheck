@@ -556,6 +556,14 @@ interface Substitution {
   end: number;
 }
 
+/** A closed `${...}` parameter expansion: its text (with nested heredoc bodies stripped), extracted substitutions, end index, and last newline index. */
+interface ParamExpansion {
+  commands: string;
+  extractedSubsts: string[];
+  end: number;
+  lastNewline: number;
+}
+
 /** Scans the backtick substitution opened at `start`; null when it is never closed. */
 function scanBacktick(command: string, start: number, inDoubleQuote: boolean): Substitution | null {
   let inner = "";
@@ -696,8 +704,11 @@ function isInertCatHeredocHeader(header: string): boolean {
 }
 
 /** Extracts `$(...)` and backtick command substitutions from an unquoted here-document body. */
-function extractHeredocSubstitutions(body: string, depth: number): string[] {
-  if (depth >= MAX_SUBST_DEPTH) return [];
+function extractHeredocSubstitutions(body: string, depth: number, state?: AnalyzeState): string[] {
+  if (depth >= MAX_SUBST_DEPTH) {
+    if (state) state.depthExceeded = true;
+    return [];
+  }
   const extracted: string[] = [];
   let unclosedDollar = false;
   let unclosedBacktick = false;
@@ -708,12 +719,15 @@ function extractHeredocSubstitutions(body: string, depth: number): string[] {
       continue;
     }
     if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
-      const sub = scanDollarParen(body, i, depth + 1);
+      const sub = scanDollarParen(body, i, depth + 1, state);
       if (sub) {
         if (sub.commands.trim()) extracted.push(sub.commands);
         i = sub.end;
       } else {
         unclosedDollar = true;
+        if (state) state.depthExceeded = true;
+        const rest = body.slice(i + 2);
+        if (rest.trim()) extracted.push(rest);
       }
     } else if (!unclosedBacktick && ch === "`") {
       const sub = scanBacktick(body, i, false);
@@ -722,10 +736,105 @@ function extractHeredocSubstitutions(body: string, depth: number): string[] {
         i = sub.end;
       } else {
         unclosedBacktick = true;
+        if (state) state.depthExceeded = true;
+        const rest = body.slice(i + 1);
+        if (rest.trim()) extracted.push(rest);
       }
     }
   }
   return extracted;
+}
+
+/**
+ * Scans the `${...}` parameter expansion opened at `start`, following quotes, escapes, nested `${...}`, backticks,
+ * and nested `$(...)` substitutions; null when never closed or when `MAX_SUBST_DEPTH` is exceeded.
+ */
+function scanParamExpansion(
+  command: string,
+  start: number,
+  depth: number,
+  inDoubleQuote: boolean,
+  state?: AnalyzeState,
+): ParamExpansion | null {
+  if (depth >= MAX_SUBST_DEPTH) {
+    if (state) state.depthExceeded = true;
+    return null;
+  }
+  let innerQuote: "'" | '"' | null = null;
+  let commands = "";
+  let copied = start;
+  const extractedSubsts: string[] = [];
+  let lastNewline = -1;
+
+  for (let k = start + 2; k < command.length; k++) {
+    const ch = command[k]!;
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      else if (ch === "\n") lastNewline = k;
+      continue;
+    }
+    if (ch === "\\") {
+      if (k + 1 < command.length) {
+        if (command[k + 1] === "\n") lastNewline = k + 1;
+        k++;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      const sub = scanBacktick(command, k, inDoubleQuote || innerQuote === '"');
+      if (!sub) return null;
+      if (sub.commands.trim()) extractedSubsts.push(sub.commands);
+      const nl = command.slice(k + 1, sub.end).lastIndexOf("\n");
+      if (nl !== -1) lastNewline = k + 1 + nl;
+      k = sub.end;
+      continue;
+    }
+    if (ch === "$" && command[k + 1] === "(") {
+      if (depth + 1 >= MAX_SUBST_DEPTH) {
+        if (state) state.depthExceeded = true;
+        return null;
+      }
+      const sub = scanDollarParen(command, k, depth + 1, state);
+      if (!sub) return null;
+      commands += command.slice(copied, k + 2) + sub.commands;
+      copied = sub.end;
+      if (sub.commands.trim()) extractedSubsts.push(sub.commands);
+      const nl = sub.raw.lastIndexOf("\n");
+      if (nl !== -1) lastNewline = k + 2 + nl;
+      k = sub.end;
+      continue;
+    }
+    if (ch === "$" && command[k + 1] === "{") {
+      const nested = scanParamExpansion(command, k, depth + 1, inDoubleQuote || innerQuote === '"', state);
+      if (!nested) return null;
+      commands += command.slice(copied, k) + nested.commands;
+      copied = nested.end + 1;
+      extractedSubsts.push(...nested.extractedSubsts);
+      if (nested.lastNewline !== -1) lastNewline = nested.lastNewline;
+      k = nested.end;
+      continue;
+    }
+    if (innerQuote === '"') {
+      if (ch === '"') innerQuote = null;
+      else if (ch === "\n") lastNewline = k;
+      continue;
+    }
+    if (ch === '"') {
+      innerQuote = '"';
+    } else if (ch === "'" && !inDoubleQuote) {
+      innerQuote = "'";
+    } else if (ch === "}") {
+      return {
+        commands: commands + command.slice(copied, k + 1),
+        extractedSubsts,
+        end: k,
+        lastNewline,
+      };
+    } else if (ch === "\n") {
+      lastNewline = k;
+    }
+  }
+  return null;
 }
 
 /** Reserved words that introduce a command in command position (so `case` after them still opens a `case` block). */
@@ -753,7 +862,7 @@ function heredocEnd(command: string, from: number, delimiter: string, stripTabs:
  * a simple `cat` command (such as `git commit -m "$(cat <<'EOF' ...)"`); unquoted `cat` bodies are still scanned for
  * `$(...)` and backtick substitutions, and all other commands/pipes fail closed so their bodies remain in `commands`.
  */
-function scanDollarParen(command: string, start: number, depth: number): Substitution | null {
+function scanDollarParen(command: string, start: number, depth: number, state?: AnalyzeState): Substitution | null {
   let parenDepth = 1;
   let innerQuote: "'" | '"' | null = null;
   let commands = "";
@@ -855,10 +964,19 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
     if (innerQuote) {
       if (ch === '"') {
         innerQuote = null;
-      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-        const sub = scanDollarParen(command, j, depth + 1);
-        if (!sub) return null;
-        j = sub.end;
+      } else if (ch === "$" && command[j + 1] === "{") {
+        const param = scanParamExpansion(command, j, depth + 1, true, state);
+        if (!param) return null;
+        if (param.lastNewline !== -1) lineStart = param.lastNewline + 1;
+        j = param.end;
+      } else if (ch === "$" && command[j + 1] === "(") {
+        if (depth >= MAX_SUBST_DEPTH) {
+          if (state) state.depthExceeded = true;
+        } else {
+          const sub = scanDollarParen(command, j, depth + 1, state);
+          if (!sub) return null;
+          j = sub.end;
+        }
       }
       continue;
     }
@@ -866,17 +984,30 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       innerQuote = ch;
       inWord = true;
       wordPlain = false;
-    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-      const sub = scanDollarParen(command, j, depth + 1);
-      if (!sub) return null;
-      commands += command.slice(copied, j + 2) + sub.commands;
-      copied = sub.end;
-      // Look inside the substitution only: searching back from its end would read the whole command again each time.
-      const lastNl = sub.raw.lastIndexOf("\n");
-      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
-      j = sub.end;
+    } else if (ch === "$" && command[j + 1] === "{") {
+      const param = scanParamExpansion(command, j, depth + 1, false, state);
+      if (!param) return null;
+      commands += command.slice(copied, j) + param.commands;
+      copied = param.end + 1;
+      if (param.lastNewline !== -1) lineStart = param.lastNewline + 1;
+      j = param.end;
       inWord = true;
       wordPlain = false;
+    } else if (ch === "$" && command[j + 1] === "(") {
+      if (depth >= MAX_SUBST_DEPTH) {
+        if (state) state.depthExceeded = true;
+      } else {
+        const sub = scanDollarParen(command, j, depth + 1, state);
+        if (!sub) return null;
+        commands += command.slice(copied, j + 2) + sub.commands;
+        copied = sub.end;
+        // Look inside the substitution only: searching back from its end would read the whole command again each time.
+        const lastNl = sub.raw.lastIndexOf("\n");
+        if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
+        j = sub.end;
+        inWord = true;
+        wordPlain = false;
+      }
     } else if (ch === "#" && !inWord) {
       const eol = command.indexOf("\n", j);
       if (eol === -1) return null;
@@ -908,7 +1039,7 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
         if (isData && !quoted && end > docBodyStart) {
-          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth, state));
         }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
@@ -981,7 +1112,7 @@ export function tokenize(command: string): string[][] {
   return tokenizeInternal(command, 0);
 }
 
-function tokenizeInternal(command: string, depth: number): string[][] {
+function tokenizeInternal(command: string, depth: number, state?: AnalyzeState): string[][] {
   const segments: string[][] = [];
   let pendingSegments: string[][] = [];
   let cur: string[] = [];
@@ -1002,21 +1133,49 @@ function tokenizeInternal(command: string, depth: number): string[][] {
       pendingSegments = [];
     }
   };
-  // Once one is never closed, neither is any later one: do not scan to the end again for each.
-  let unclosed = false;
-  /** Queues the commands of the substitution opened at `at` and returns its last index, or null when there is none. */
+  // Track unclosed forms independently to avoid O(N^2) rescanning while failing closed via fallback tokenization.
+  let unclosedDollar = false;
+  let unclosedBacktick = false;
+  let unclosedParam = false;
+  /** Queues the commands of the substitution or parameter expansion opened at `at` and returns its last index, or null. */
   const substitution = (at: number, inDoubleQuote: boolean): number | null => {
     const isBacktick = command[at] === "`";
-    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || (command[at] === "$" && command[at + 1] === "("))) {
+    const isDollarParen = command[at] === "$" && command[at + 1] === "(";
+    const isParam = command[at] === "$" && command[at + 1] === "{";
+    if (!isBacktick && !isDollarParen && !isParam) {
       return null;
     }
-    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (depth >= MAX_SUBST_DEPTH) {
+      if (state) state.depthExceeded = true;
+      return null;
+    }
+    if (isParam) {
+      if (unclosedParam) return null;
+      const param = scanParamExpansion(command, at, depth, inDoubleQuote, state);
+      if (!param) {
+        unclosedParam = true;
+        if (state) state.depthExceeded = true;
+        return null;
+      }
+      for (const subCmd of param.extractedSubsts) {
+        pendingSegments.push(...tokenizeInternal(subCmd, depth + 1, state));
+      }
+      return param.end;
+    }
+    if (isBacktick ? unclosedBacktick : unclosedDollar) {
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth, state);
     if (!sub) {
-      unclosed = true;
+      if (isBacktick) unclosedBacktick = true;
+      else unclosedDollar = true;
+      if (state) state.depthExceeded = true;
+      const rest = command.slice(at + (isBacktick ? 1 : 2));
+      if (rest.trim()) pendingSegments.push(...tokenizeInternal(rest, depth + 1, state));
       return null;
     }
     const script = inDoubleQuote ? sub.commands : sub.raw;
-    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1, state));
     return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
@@ -1817,7 +1976,7 @@ function analyzeScript(
   state: AnalyzeState,
   depth = 0,
 ): void {
-  const segments = tokenize(script);
+  const segments = tokenizeInternal(script, 0, state);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1]!)) return;

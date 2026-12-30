@@ -1899,8 +1899,11 @@ function isInertCatHeredocHeader(header) {
   flush();
   return tokens.length > 0 && basename2(tokens[0]) === "cat";
 }
-function extractHeredocSubstitutions(body, depth) {
-  if (depth >= MAX_SUBST_DEPTH) return [];
+function extractHeredocSubstitutions(body, depth, state) {
+  if (depth >= MAX_SUBST_DEPTH) {
+    if (state) state.depthExceeded = true;
+    return [];
+  }
   const extracted = [];
   let unclosedDollar = false;
   let unclosedBacktick = false;
@@ -1911,12 +1914,15 @@ function extractHeredocSubstitutions(body, depth) {
       continue;
     }
     if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
-      const sub = scanDollarParen(body, i, depth + 1);
+      const sub = scanDollarParen(body, i, depth + 1, state);
       if (sub) {
         if (sub.commands.trim()) extracted.push(sub.commands);
         i = sub.end;
       } else {
         unclosedDollar = true;
+        if (state) state.depthExceeded = true;
+        const rest = body.slice(i + 2);
+        if (rest.trim()) extracted.push(rest);
       }
     } else if (!unclosedBacktick && ch === "`") {
       const sub = scanBacktick(body, i, false);
@@ -1925,10 +1931,93 @@ function extractHeredocSubstitutions(body, depth) {
         i = sub.end;
       } else {
         unclosedBacktick = true;
+        if (state) state.depthExceeded = true;
+        const rest = body.slice(i + 1);
+        if (rest.trim()) extracted.push(rest);
       }
     }
   }
   return extracted;
+}
+function scanParamExpansion(command, start, depth, inDoubleQuote, state) {
+  if (depth >= MAX_SUBST_DEPTH) {
+    if (state) state.depthExceeded = true;
+    return null;
+  }
+  let innerQuote = null;
+  let commands = "";
+  let copied = start;
+  const extractedSubsts = [];
+  let lastNewline = -1;
+  for (let k = start + 2; k < command.length; k++) {
+    const ch = command[k];
+    if (innerQuote === "'") {
+      if (ch === "'") innerQuote = null;
+      else if (ch === "\n") lastNewline = k;
+      continue;
+    }
+    if (ch === "\\") {
+      if (k + 1 < command.length) {
+        if (command[k + 1] === "\n") lastNewline = k + 1;
+        k++;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      const sub = scanBacktick(command, k, inDoubleQuote || innerQuote === '"');
+      if (!sub) return null;
+      if (sub.commands.trim()) extractedSubsts.push(sub.commands);
+      const nl = command.slice(k + 1, sub.end).lastIndexOf("\n");
+      if (nl !== -1) lastNewline = k + 1 + nl;
+      k = sub.end;
+      continue;
+    }
+    if (ch === "$" && command[k + 1] === "(") {
+      if (depth + 1 >= MAX_SUBST_DEPTH) {
+        if (state) state.depthExceeded = true;
+        return null;
+      }
+      const sub = scanDollarParen(command, k, depth + 1, state);
+      if (!sub) return null;
+      commands += command.slice(copied, k + 2) + sub.commands;
+      copied = sub.end;
+      if (sub.commands.trim()) extractedSubsts.push(sub.commands);
+      const nl = sub.raw.lastIndexOf("\n");
+      if (nl !== -1) lastNewline = k + 2 + nl;
+      k = sub.end;
+      continue;
+    }
+    if (ch === "$" && command[k + 1] === "{") {
+      const nested = scanParamExpansion(command, k, depth + 1, inDoubleQuote || innerQuote === '"', state);
+      if (!nested) return null;
+      commands += command.slice(copied, k) + nested.commands;
+      copied = nested.end + 1;
+      extractedSubsts.push(...nested.extractedSubsts);
+      if (nested.lastNewline !== -1) lastNewline = nested.lastNewline;
+      k = nested.end;
+      continue;
+    }
+    if (innerQuote === '"') {
+      if (ch === '"') innerQuote = null;
+      else if (ch === "\n") lastNewline = k;
+      continue;
+    }
+    if (ch === '"') {
+      innerQuote = '"';
+    } else if (ch === "'" && !inDoubleQuote) {
+      innerQuote = "'";
+    } else if (ch === "}") {
+      return {
+        commands: commands + command.slice(copied, k + 1),
+        extractedSubsts,
+        end: k,
+        lastNewline
+      };
+    } else if (ch === "\n") {
+      lastNewline = k;
+    }
+  }
+  return null;
 }
 var CASE_CMD_PREFIX = /* @__PURE__ */ new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"]);
 function heredocEnd(command, from, delimiter, stripTabs) {
@@ -1939,7 +2028,7 @@ function heredocEnd(command, from, delimiter, stripTabs) {
   }
   return -1;
 }
-function scanDollarParen(command, start, depth) {
+function scanDollarParen(command, start, depth, state) {
   let parenDepth = 1;
   let innerQuote = null;
   let commands = "";
@@ -2036,10 +2125,19 @@ function scanDollarParen(command, start, depth) {
     if (innerQuote) {
       if (ch === '"') {
         innerQuote = null;
-      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-        const sub = scanDollarParen(command, j, depth + 1);
-        if (!sub) return null;
-        j = sub.end;
+      } else if (ch === "$" && command[j + 1] === "{") {
+        const param = scanParamExpansion(command, j, depth + 1, true, state);
+        if (!param) return null;
+        if (param.lastNewline !== -1) lineStart = param.lastNewline + 1;
+        j = param.end;
+      } else if (ch === "$" && command[j + 1] === "(") {
+        if (depth >= MAX_SUBST_DEPTH) {
+          if (state) state.depthExceeded = true;
+        } else {
+          const sub = scanDollarParen(command, j, depth + 1, state);
+          if (!sub) return null;
+          j = sub.end;
+        }
       }
       continue;
     }
@@ -2047,16 +2145,29 @@ function scanDollarParen(command, start, depth) {
       innerQuote = ch;
       inWord = true;
       wordPlain = false;
-    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-      const sub = scanDollarParen(command, j, depth + 1);
-      if (!sub) return null;
-      commands += command.slice(copied, j + 2) + sub.commands;
-      copied = sub.end;
-      const lastNl = sub.raw.lastIndexOf("\n");
-      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
-      j = sub.end;
+    } else if (ch === "$" && command[j + 1] === "{") {
+      const param = scanParamExpansion(command, j, depth + 1, false, state);
+      if (!param) return null;
+      commands += command.slice(copied, j) + param.commands;
+      copied = param.end + 1;
+      if (param.lastNewline !== -1) lineStart = param.lastNewline + 1;
+      j = param.end;
       inWord = true;
       wordPlain = false;
+    } else if (ch === "$" && command[j + 1] === "(") {
+      if (depth >= MAX_SUBST_DEPTH) {
+        if (state) state.depthExceeded = true;
+      } else {
+        const sub = scanDollarParen(command, j, depth + 1, state);
+        if (!sub) return null;
+        commands += command.slice(copied, j + 2) + sub.commands;
+        copied = sub.end;
+        const lastNl = sub.raw.lastIndexOf("\n");
+        if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
+        j = sub.end;
+        inWord = true;
+        wordPlain = false;
+      }
     } else if (ch === "#" && !inWord) {
       const eol = command.indexOf("\n", j);
       if (eol === -1) return null;
@@ -2088,7 +2199,7 @@ function scanDollarParen(command, start, depth) {
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
         if (isData && !quoted && end > docBodyStart) {
-          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth, state));
         }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
@@ -2156,10 +2267,7 @@ ${extractedSubsts.join("\n")}`;
   }
   return null;
 }
-function tokenize(command) {
-  return tokenizeInternal(command, 0);
-}
-function tokenizeInternal(command, depth) {
+function tokenizeInternal(command, depth, state) {
   const segments = [];
   let pendingSegments = [];
   let cur = [];
@@ -2180,19 +2288,47 @@ function tokenizeInternal(command, depth) {
       pendingSegments = [];
     }
   };
-  let unclosed = false;
+  let unclosedDollar = false;
+  let unclosedBacktick = false;
+  let unclosedParam = false;
   const substitution = (at, inDoubleQuote) => {
     const isBacktick = command[at] === "`";
-    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || command[at] === "$" && command[at + 1] === "(")) {
+    const isDollarParen = command[at] === "$" && command[at + 1] === "(";
+    const isParam = command[at] === "$" && command[at + 1] === "{";
+    if (!isBacktick && !isDollarParen && !isParam) {
       return null;
     }
-    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (depth >= MAX_SUBST_DEPTH) {
+      if (state) state.depthExceeded = true;
+      return null;
+    }
+    if (isParam) {
+      if (unclosedParam) return null;
+      const param = scanParamExpansion(command, at, depth, inDoubleQuote, state);
+      if (!param) {
+        unclosedParam = true;
+        if (state) state.depthExceeded = true;
+        return null;
+      }
+      for (const subCmd of param.extractedSubsts) {
+        pendingSegments.push(...tokenizeInternal(subCmd, depth + 1, state));
+      }
+      return param.end;
+    }
+    if (isBacktick ? unclosedBacktick : unclosedDollar) {
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth, state);
     if (!sub) {
-      unclosed = true;
+      if (isBacktick) unclosedBacktick = true;
+      else unclosedDollar = true;
+      if (state) state.depthExceeded = true;
+      const rest = command.slice(at + (isBacktick ? 1 : 2));
+      if (rest.trim()) pendingSegments.push(...tokenizeInternal(rest, depth + 1, state));
       return null;
     }
     const script = inDoubleQuote ? sub.commands : sub.raw;
-    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1, state));
     return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
@@ -2879,7 +3015,7 @@ function pythonModule(args) {
   return null;
 }
 function analyzeScript(script, out, opts, state, depth = 0) {
-  const segments = tokenize(script);
+  const segments = tokenizeInternal(script, 0, state);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1])) return;

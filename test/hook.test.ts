@@ -1795,6 +1795,12 @@ describe("runHookOnInput", () => {
       'x="`git clone https://github.com/example-owner/example-lure`"',
       'echo ok > "$(git clone https://github.com/example-owner/example-lure)"',
       'x="$(git clone "https://github.com/example-owner/example-lure")"',
+      // biome-ignore-start lint/suspicious/noTemplateCurlyInString: literal POSIX shell ${...} parameter expansion syntax under test
+      'echo "$(echo ${a:-)}; git clone https://github.com/example-owner/example-lure)"',
+      'echo "$(echo ${a:-(})" && echo "$(git clone https://github.com/example-owner/example-lure)"',
+      'echo "$(echo "${a:-")"}"; git clone https://github.com/example-owner/example-lure)"',
+      'echo "$(echo ${a:-$(git clone https://github.com/example-owner/example-lure)})"',
+      // biome-ignore-end lint/suspicious/noTemplateCurlyInString: end of shell parameter expansion test cases
     ];
 
     for (const command of maliciousCommands) {
