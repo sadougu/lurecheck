@@ -144,6 +144,26 @@ async function nullIfBlocked<T>(probe: Promise<T | null>): Promise<T | null> {
   }
 }
 
+/** Probes whether `candidate` contains `foreignSha` and builds a `copied-history` match when found. */
+async function probeCopiedHistory(
+  gh: GitHubClient,
+  candidate: Json,
+  foreignSha: string,
+  targetOwner: string,
+  onError: "null-if-blocked" | "swallow-all",
+): Promise<ImpersonationInfo | null> {
+  const probe = gh.get(`/repos/${candidate.full_name}/commits/${foreignSha}`, "application/vnd.github.sha");
+  const commit = onError === "null-if-blocked" ? await nullIfBlocked(probe) : await probe.catch(() => null);
+  if (!commit) return null;
+  return {
+    original: candidate.full_name,
+    originalStars: candidate.stargazers_count,
+    method: "copied-history",
+    copiedSha: foreignSha,
+    ownerDistance: levenshtein(String(candidate.owner?.login ?? ""), targetOwner),
+  };
+}
+
 /**
  * Finds the repository this one copies or mimics.
  * 1. copied history: the newest commit by someone other than the owner names an original
@@ -170,18 +190,8 @@ export async function findImpersonation(
       String(orig.full_name).toLowerCase() !== self &&
       (orig.stargazers_count ?? 0) >= Math.max(50, meta.stars * 10)
     ) {
-      const commit = await nullIfBlocked(
-        gh.get(`/repos/${orig.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha"),
-      );
-      if (commit) {
-        return {
-          original: orig.full_name,
-          originalStars: orig.stargazers_count,
-          method: "copied-history",
-          copiedSha: foreign.sha,
-          ownerDistance: levenshtein(String(orig.owner?.login ?? ""), meta.owner),
-        };
-      }
+      const copied = await probeCopiedHistory(gh, orig, foreign.sha, meta.owner, "null-if-blocked");
+      if (copied) return copied;
     }
   }
 
@@ -203,20 +213,9 @@ export async function findImpersonation(
     if (hit) {
       // Organization-owned originals have human commit authors, so step 1 misses them; verify the foreign commit SHA here.
       if (foreign) {
-        try {
-          const commit = await gh.get(`/repos/${hit.full_name}/commits/${foreign.sha}`, "application/vnd.github.sha");
-          if (commit) {
-            return {
-              original: hit.full_name,
-              originalStars: hit.stargazers_count,
-              method: "copied-history",
-              copiedSha: foreign.sha,
-              ownerDistance: levenshtein(String(hit.owner?.login ?? ""), meta.owner),
-            };
-          }
-        } catch {
-          // Keep the same-name match if the SHA verification probe runs out of budget or errors.
-        }
+        // Keep the same-name match if the SHA verification probe runs out of budget or errors.
+        const copied = await probeCopiedHistory(gh, hit, foreign.sha, meta.owner, "swallow-all");
+        if (copied) return copied;
       }
       return {
         original: hit.full_name,

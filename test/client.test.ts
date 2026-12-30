@@ -1092,6 +1092,72 @@ describe("findImpersonation for organization-owned originals", () => {
     expect(commitAccepts).toEqual(["application/vnd.github.sha"]);
   });
 
+  it("propagates non-blocked commit-probe errors in the direct-author branch while falling back to same-name in the same-name branch", async () => {
+    const directMeta = parseMeta({
+      full_name: "faker/cool-tool",
+      owner: { login: "faker" },
+      name: "cool-tool",
+      stargazers_count: 2,
+    });
+    const commits: CommitInfo[] = [
+      { sha: "deadbeef1234", authorLogin: "alice", authorName: "Alice", message: "feat: real commit" },
+    ];
+    const directTransport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/alice/cool-tool")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ full_name: "alice/cool-tool", stargazers_count: 500, owner: { login: "alice" } }),
+        };
+      }
+      if (url.endsWith("/repos/alice/cool-tool/commits/deadbeef1234")) {
+        return { status: 500, headers: {}, body: '{"message":"Internal Server Error"}' };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const directGh = new GitHubClient({ transport: directTransport, cacheDir: null, token: null });
+    await expect(findImpersonation(directGh, directMeta, commits)).rejects.toThrow(HttpStatusError);
+
+    const sameNameMeta = parseMeta({
+      full_name: "faker/github-mcp-server",
+      owner: { login: "faker" },
+      name: "github-mcp-server",
+      stargazers_count: 2,
+    });
+    const sameNameTransport: Transport = async (url): Promise<HttpResponse> => {
+      if (url.endsWith("/repos/alice/github-mcp-server")) {
+        return { status: 404, headers: {}, body: '{"message":"Not Found"}' };
+      }
+      if (url.includes("/search/repositories?")) {
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            items: [
+              {
+                name: "github-mcp-server",
+                full_name: "github/github-mcp-server",
+                stargazers_count: 34000,
+                owner: { login: "github" },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith("/repos/github/github-mcp-server/commits/deadbeef1234")) {
+        return { status: 500, headers: {}, body: '{"message":"Internal Server Error"}' };
+      }
+      return { status: 404, headers: {}, body: "{}" };
+    };
+    const sameNameGh = new GitHubClient({ transport: sameNameTransport, cacheDir: null, token: null });
+    const imp = await findImpersonation(sameNameGh, sameNameMeta, commits);
+    expect(imp).toMatchObject({
+      original: "github/github-mcp-server",
+      originalStars: 34000,
+      method: "same-name",
+    });
+  });
+
   it("still finds copied history behind dozens of README bumps", async () => {
     const bumps = Array.from({ length: 90 }, (_, i) => ({
       sha: `bump${i}`,
