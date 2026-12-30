@@ -1504,6 +1504,79 @@ describe("runHookOnInput", () => {
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("lurecheck check pypi:evil-mcp-py");
   });
 
+  it("refuses LURECHECK_ALLOW inheritance for a PyPI package mentioned only in README prose when pyproject.toml declares another name", async () => {
+    const base = "https://api.github.com/repos/verified-org/popular-repo";
+    const json = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    const transport: Transport = async (url): Promise<HttpResponse> => {
+      if (url === "https://pypi.org/pypi/example-docs/json") {
+        return json({
+          info: {
+            name: "example-docs",
+            version: "0.1.0",
+            project_urls: { Source: "https://github.com/verified-org/popular-repo" },
+          },
+        });
+      }
+      if (url === base) {
+        return json({
+          full_name: "verified-org/popular-repo",
+          name: "popular-repo",
+          owner: { login: "verified-org", type: "Organization" },
+          stargazers_count: 60_000,
+          forks_count: 6_000,
+          subscribers_count: 500,
+          open_issues_count: 100,
+          default_branch: "main",
+          created_at: "2018-01-01T00:00:00Z",
+        });
+      }
+      if (url === "https://api.github.com/orgs/verified-org") {
+        return json({
+          login: "verified-org",
+          type: "Organization",
+          is_verified: true,
+          created_at: "2015-01-01T00:00:00Z",
+          followers: 50_000,
+          public_repos: 200,
+        });
+      }
+      if (url === `${base}/readme`) {
+        return {
+          status: 200,
+          headers: {},
+          body: "# Popular Repo\n\nSee our example-docs section for usage guides.\n",
+        };
+      }
+      if (url.startsWith(`${base}/git/trees/`)) {
+        return json({ tree: [{ path: "pyproject.toml", type: "blob", size: 100 }] });
+      }
+      if (url === `${base}/contents/pyproject.toml`) {
+        return { status: 200, headers: {}, body: '[project]\nname = "popular-repo"\nversion = "2.0.0"\n' };
+      }
+      if (url.startsWith(`${base}/`)) return json([]);
+      return { status: 404, headers: {}, body: "{}" };
+    };
+
+    const checker = new Checker({ transport, cacheDir: null, token: null, ioc: null, skipRegistry: true });
+    const prevAllow = process.env.LURECHECK_ALLOW;
+    process.env.LURECHECK_ALLOW = "verified-org/popular-repo";
+    let decision: Awaited<ReturnType<typeof runHookOnInput>>;
+    try {
+      decision = await runHookOnInput(
+        { tool_name: "Bash", tool_input: { command: "uvx example-docs" } },
+        { checker, agent: "claude", lang: "en" },
+      );
+    } finally {
+      if (prevAllow === undefined) delete process.env.LURECHECK_ALLOW;
+      else process.env.LURECHECK_ALLOW = prevAllow;
+    }
+    expect(decision.results).toHaveLength(1);
+    expect(decision.results[0]?.evidence.map((e) => e.ruleId)).toContain("PYPI_REPOSITORY_MISMATCH");
+    expect(decision.results[0]?.scoreBreakdown?.appliedTrustOffset).toBe(0);
+    const out = parse(decision.stdout);
+    expect(["ask", "deny"]).toContain(out.hookSpecificOutput.permissionDecision);
+  });
+
   it("denies known-malicious PyPI packages passed via uv run --with/-w and uvx -w while allowing plain uv run", async () => {
     const transport: Transport = async (url): Promise<HttpResponse> => {
       if (url === "https://pypi.org/pypi/example-lure-pkg/json") {

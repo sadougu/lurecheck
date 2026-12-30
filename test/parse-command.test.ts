@@ -1033,6 +1033,10 @@ const PIP_INSTALL_CASES: [string, string[]][] = [
   ["uv pip install --python 3.12 --target /tmp/out mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["uv pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["uv pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv add mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv add --group dev mcp-server-fetch>=1.0", ["pypi:mcp-server-fetch"]],
+  ["poetry add mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["poetry add -G dev mcp_server_fetch", ["pypi:mcp-server-fetch"]],
 ];
 
 describe("extractTargets (PyPI commands)", () => {

@@ -2391,6 +2391,14 @@ var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
     "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package --refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color --allow-insecure-host"
   )
 ]);
+var UV_ADD_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...PIP_VALUE_FLAGS,
+  ...words("--extra --optional --package --script --bounds --rev --tag --branch --source")
+]);
+var POETRY_VALUE_FLAGS = words("-C --directory -P --project");
+var POETRY_ADD_VALUE_FLAGS = words(
+  "-G --group -E --extras --python --platform --markers --source --git --rev --tag --branch --subdirectory -C --directory -P --project"
+);
 var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 function parsePypiSpec(spec) {
   const trimmed = spec.trim();
@@ -3052,6 +3060,21 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
       const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
       if (second?.value === "install" && !opts.skipCommon) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
+      }
+      return;
+    }
+    if (first?.value === "add" && !opts.skipCommon) {
+      for (const a of positionalArgs(args.slice(first.index + 1), UV_ADD_VALUE_FLAGS)) {
+        pypiTarget(a, out, opts);
+      }
+      return;
+    }
+  }
+  if (verb === "poetry") {
+    const first = findFirstPositional(args, POETRY_VALUE_FLAGS);
+    if (first?.value === "add" && !opts.skipCommon) {
+      for (const a of positionalArgs(args.slice(first.index + 1), POETRY_ADD_VALUE_FLAGS)) {
+        pypiTarget(a, out, opts);
       }
       return;
     }
@@ -5236,6 +5259,36 @@ var PYPI_MANIFEST_PRIORITY = {
   "setup.cfg": 1,
   "setup.py": 2
 };
+var PYPI_VALID_NAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
+var PYPI_LINK_RE = /(?:pypi\.org\/project|pypi\.python\.org\/pypi|(img\.shields\.io\/pypi\/[a-z-]+))\/([a-z0-9][a-z0-9._-]*)/gi;
+function readmeInstallsPypi(readme, pkgNorm) {
+  return readme.split("\n").some((line) => {
+    if (!line.toLowerCase().replace(/[-_.]+/g, "-").includes(pkgNorm))
+      return false;
+    for (const m of line.matchAll(PYPI_LINK_RE)) {
+      const isBadge = m[1] !== void 0;
+      const raw = m[2];
+      const cleaned = (isBadge ? raw.replace(/\.(?:svg|png)$/i, "") : raw).replace(/\.+$/, "");
+      if (cleaned && normalizePypiName(cleaned) === pkgNorm) return true;
+    }
+    const command = line.replace(/^\s*[$>]\s+/, "");
+    return extractTargets(command, { skipCommon: false }).some(
+      (t) => t.kind === "pypi" && normalizePypiName(t.name) === pkgNorm
+    );
+  });
+}
+function readmeImportsPypi(readme, pkgNorm, pkgRaw) {
+  const candidates = [pkgNorm.replace(/-/g, "_")];
+  if (pkgRaw.includes(".")) candidates.push(pkgRaw);
+  return candidates.some((mod) => {
+    const escaped = escapeRegExp(mod);
+    const re = new RegExp(
+      `(?:^|[^a-z0-9_])(?:import[ \\t]+${escaped}(?![a-z0-9_-])|from[ \\t]+${escaped}(?:\\.[a-z0-9_]+)*[ \\t]+import\\b)`,
+      "m"
+    );
+    return re.test(readme);
+  });
+}
 function readmeOrPathsNamePypi(pypi, meta, readme, tree) {
   const pkgNorm = normalizePypiName(pypi.name);
   const pkgUnder = pkgNorm.replace(/-/g, "_");
@@ -5248,24 +5301,27 @@ function readmeOrPathsNamePypi(pypi, meta, readme, tree) {
     const name = normalizePypiName(dir);
     return name === pkgNorm || `${repoNorm}-${name}` === pkgNorm || `${ownerNorm}-${name}` === pkgNorm;
   };
-  const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
   const matchesTree = pkgNorm.length >= 2 && !GENERIC_TREE_NAMES.has(pkgNorm) && !GENERIC_TREE_NAMES.has(pkgUnder) && tree.files.some((f) => {
     const parts = f.path.toLowerCase().split("/");
     const file = parts[parts.length - 1] ?? "";
     if (PYPI_PROJECT_FILES.has(file)) {
       return !isSamplePath(f.path) && parts.length >= 2 && isPackageDir(parts[parts.length - 2]);
     }
-    if (file !== "__init__.py") return false;
+    if (file !== "__init__.py" || isSamplePath(f.path)) return false;
     if (parts.length === 2) return normalizePypiName(parts[0]) === pkgNorm;
     if (parts.length === 3) return PACKAGE_ROOT_DIRS.has(parts[0]) && normalizePypiName(parts[1]) === pkgNorm;
     return false;
   });
-  return matchesName || matchesReadme || matchesTree;
+  if (matchesName || matchesTree || readmeInstallsPypi(readme, pkgNorm) || readmeImportsPypi(readme, pkgNorm, pkgRaw)) {
+    return "named";
+  }
+  const matchesReadme = [.../* @__PURE__ */ new Set([pkgNorm, pkgUnder, pkgRaw])].some((name) => readmeHasToken(readmeL, name));
+  return matchesReadme ? "word" : "none";
 }
 function pypiLinkFiles(data) {
   const { pypi, meta, readme, tree } = data;
   if (!pypi || !meta || readme === void 0 || !tree) return [];
-  if (readmeOrPathsNamePypi(pypi, meta, readme, tree)) return [];
+  if (readmeOrPathsNamePypi(pypi, meta, readme, tree) === "named") return [];
   const pkgNorm = normalizePypiName(pypi.name);
   const nameWords = new Set(wordsOf(pkgNorm));
   const lastWord = wordsOf(pkgNorm).at(-1);
@@ -5437,25 +5493,55 @@ function parseSetupPyNames(text) {
   }
   return names;
 }
+function declaredPypiNames(file) {
+  const base = file.path.split("/").at(-1)?.toLowerCase();
+  if (base === "pyproject.toml") return parsePyprojectNames(file.text);
+  if (base === "setup.cfg") return parseSetupCfgNames(file.text);
+  if (base === "setup.py") return parseSetupPyNames(file.text);
+  return [];
+}
 function fileVouchesForPypi(pypi, file) {
   const pkgNorm = normalizePypiName(pypi.name);
-  const base = file.path.split("/").at(-1)?.toLowerCase();
-  let declared;
-  if (base === "pyproject.toml") declared = parsePyprojectNames(file.text);
-  else if (base === "setup.cfg") declared = parseSetupCfgNames(file.text);
-  else if (base === "setup.py") declared = parseSetupPyNames(file.text);
-  else return false;
-  return declared.some((name) => normalizePypiName(name) === pkgNorm);
+  return declaredPypiNames(file).some((name) => normalizePypiName(name) === pkgNorm);
 }
 var pypiRepositoryMismatch = (ctx) => {
   const pypi = ctx.data.pypi;
   if (!pypi) return null;
   if (ctx.data.readme === void 0 || ctx.data.tree === void 0) return null;
-  if (readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree)) return null;
+  const mention = readmeOrPathsNamePypi(pypi, ctx.meta, ctx.data.readme, ctx.data.tree);
+  if (mention === "named") return null;
   const files = ctx.data.pypiLinkFiles ?? [];
   if (files.some((f) => fileVouchesForPypi(pypi, f))) return null;
   const pkgDisplay = sanitizeInlineText(pypi.name);
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
+  if (mention === "word") {
+    const hasPythonManifest = ctx.data.tree.files.some((f) => {
+      const file = f.path.split("/").at(-1)?.toLowerCase() ?? "";
+      return PYPI_PROJECT_FILES.has(file) && !isSamplePath(f.path);
+    });
+    if (hasPythonManifest) {
+      const declared = files.flatMap((f) => declaredPypiNames(f));
+      if (declared.length === 0) return null;
+      const otherName = declared.find((name) => PYPI_VALID_NAME.test(name));
+      if (otherName) {
+        const otherDisplay = sanitizeInlineText(otherName);
+        return ev(
+          "PYPI_REPOSITORY_MISMATCH",
+          "signal",
+          40,
+          {
+            en: `PyPI package "${pkgDisplay}" claims ${fullNameDisplay}, which names its package "${otherDisplay}"`,
+            zh: `PyPI \u5305 "${pkgDisplay}" \u58F0\u79F0\u6765\u81EA ${fullNameDisplay}\uFF0C\u4F46\u8BE5\u4ED3\u5E93\u91CC\u7684\u5305\u540D\u662F "${otherDisplay}"`
+          },
+          {
+            en: `Any PyPI package can put any GitHub URL in project_urls. Although "${pkgDisplay}" appears as a word in the README, ${fullNameDisplay} declares "${otherDisplay}" in its Python manifest, so its reputation does not verify this package.`,
+            zh: `\u4EFB\u610F PyPI \u5305\u90FD\u53EF\u4EE5\u5728 project_urls \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002\u867D\u7136 README \u4E2D\u51FA\u73B0\u4E86 "${pkgDisplay}" \u8FD9\u4E2A\u8BCD\uFF0C\u4F46 ${fullNameDisplay} \u7684 Python \u6E05\u5355\u4E2D\u58F0\u660E\u7684\u5305\u540D\u662F "${otherDisplay}"\uFF0C\u56E0\u6B64\u8BE5\u4ED3\u5E93\u7684\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+          },
+          { pypiPackage: pypi.name, claimedRepo: ctx.meta.fullName, repositoryPackage: otherName }
+        );
+      }
+    }
+  }
   return ev(
     "PYPI_REPOSITORY_MISMATCH",
     "signal",
