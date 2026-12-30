@@ -79,6 +79,27 @@ export function coverageOf(data: RepoData): Coverage {
   };
 }
 
+function scoreEvidence(evidence: Evidence[]): {
+  risk: Evidence[];
+  trust: Evidence[];
+  scoreBreakdown: ScoreBreakdown;
+  score: number;
+} {
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical
+    ? 100
+    : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  return { risk, trust, scoreBreakdown, score };
+}
+
+function thresholdVerdict(score: number, critical: boolean): "high" | "review" | "no-lure-signals" {
+  if (critical || score >= HIGH_THRESHOLD) return "high";
+  if (score >= REVIEW_THRESHOLD) return "review";
+  return "no-lure-signals";
+}
+
 export function decide(
   data: RepoData,
   evidence: Evidence[],
@@ -90,24 +111,22 @@ export function decide(
   trust: Evidence[];
   coverage: Coverage;
 } {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
+  const { risk, trust, scoreBreakdown, score } = scoreEvidence(evidence);
   const coverage = coverageOf(data);
-
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical
-    ? 100
-    : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
 
   let verdict: Verdict;
   if (data.ioc) verdict = "known-malicious";
   // Expired cache can still prove a risk, but it cannot clear a repository: it may have changed since.
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
-  else verdict = "no-lure-signals";
+  else {
+    const baseVerdict = thresholdVerdict(score, scoreBreakdown.critical);
+    if (baseVerdict === "no-lure-signals" && (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m)))) {
+      verdict = "incomplete";
+    } else {
+      verdict = baseVerdict;
+    }
+  }
 
   return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
@@ -121,19 +140,9 @@ export function decideLocal(evidence: Evidence[]): {
   coverage: Coverage;
   apiCalls: 0;
 } {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
+  const { risk, trust, scoreBreakdown, score } = scoreEvidence(evidence);
   const coverage: Coverage = { complete: true, missing: [] };
-
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical
-    ? 100
-    : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-
-  let verdict: Verdict;
-  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else verdict = "no-lure-signals";
+  const verdict = thresholdVerdict(score, scoreBreakdown.critical);
 
   return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
 }

@@ -3637,32 +3637,39 @@ function coverageOf(data) {
     ...data.tokenInvalid ? { tokenInvalid: true } : {}
   };
 }
-function decide(data, evidence) {
+function scoreEvidence(evidence) {
   const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
   const trust = evidence.filter((e) => e.severity === "trust");
-  const coverage = coverageOf(data);
   const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
   const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  return { risk, trust, scoreBreakdown, score };
+}
+function thresholdVerdict(score, critical) {
+  if (critical || score >= HIGH_THRESHOLD) return "high";
+  if (score >= REVIEW_THRESHOLD) return "review";
+  return "no-lure-signals";
+}
+function decide(data, evidence) {
+  const { risk, trust, scoreBreakdown, score } = scoreEvidence(evidence);
+  const coverage = coverageOf(data);
   let verdict;
   if (data.ioc) verdict = "known-malicious";
   else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
   else if (!data.meta) verdict = "incomplete";
-  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
-  else verdict = "no-lure-signals";
+  else {
+    const baseVerdict = thresholdVerdict(score, scoreBreakdown.critical);
+    if (baseVerdict === "no-lure-signals" && (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m)))) {
+      verdict = "incomplete";
+    } else {
+      verdict = baseVerdict;
+    }
+  }
   return { verdict, score, scoreBreakdown, risk, trust, coverage };
 }
 function decideLocal(evidence) {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
+  const { risk, trust, scoreBreakdown, score } = scoreEvidence(evidence);
   const coverage = { complete: true, missing: [] };
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-  let verdict;
-  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else verdict = "no-lure-signals";
+  const verdict = thresholdVerdict(score, scoreBreakdown.critical);
   return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
 }
 var EXIT_CODES = {

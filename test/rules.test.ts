@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { RUN_ANYWAY_PATTERNS, readmeStats } from "../src/readme.js";
 import { RULES, type RuleContext, runLocalMarkdownRules, runRules } from "../src/rules.js";
-import { decide, decideLocal } from "../src/score.js";
-import type { DailyStars, RepoData, RepoMeta } from "../src/types.js";
+import { decide, decideLocal, HIGH_THRESHOLD, REVIEW_THRESHOLD } from "../src/score.js";
+import type { DailyStars, Evidence, RepoData, RepoMeta } from "../src/types.js";
 
 const NOW = new Date("2026-11-18T00:00:00Z");
 
@@ -1503,6 +1503,59 @@ describe("runLocalMarkdownRules and decideLocal", () => {
       expect(e.title.zh).toContain("SKILL.md");
     }
     expect(decideLocal(fhEv).verdict).toBe("review");
+  });
+
+  it("clamps non-critical scores to 0..99, sorts risk evidence descending, and maps threshold boundaries identically in decide and decideLocal", () => {
+    const mkEvidence = (ruleId: string, severity: Evidence["severity"], weight: number): Evidence => ({
+      ruleId,
+      severity,
+      weight,
+      title: { en: ruleId, zh: ruleId },
+      detail: { en: ruleId, zh: ruleId },
+    });
+
+    const cleanData = data();
+
+    // Clamping at 0 when trust offset exceeds risk total
+    const belowZeroEv = [mkEvidence("LOW_SIG", "signal", 10), mkEvidence("STRONG_TRUST", "trust", -40)];
+    for (const res of [decide(cleanData, belowZeroEv), decideLocal(belowZeroEv)]) {
+      expect(res.score).toBe(0);
+      expect(res.verdict).toBe("no-lure-signals");
+      expect(res.risk.map((e) => e.ruleId)).toEqual(["LOW_SIG"]);
+      expect(res.trust.map((e) => e.ruleId)).toEqual(["STRONG_TRUST"]);
+    }
+
+    // Clamping at 99 when non-critical risk total exceeds 99, with risk sorted descending by weight
+    const over99Ev = [mkEvidence("SIG_A", "signal", 45), mkEvidence("SIG_B", "signal", 80)];
+    for (const res of [decide(cleanData, over99Ev), decideLocal(over99Ev)]) {
+      expect(res.score).toBe(99);
+      expect(res.scoreBreakdown.riskTotal).toBe(125);
+      expect(res.scoreBreakdown.critical).toBe(false);
+      expect(res.verdict).toBe("high");
+      expect(res.risk.map((e) => e.ruleId)).toEqual(["SIG_B", "SIG_A"]);
+    }
+
+    // Exact REVIEW_THRESHOLD and HIGH_THRESHOLD boundaries
+    const belowReviewEv = [mkEvidence("SIG", "signal", REVIEW_THRESHOLD - 1)];
+    const atReviewEv = [mkEvidence("SIG", "signal", REVIEW_THRESHOLD)];
+    const belowHighEv = [mkEvidence("SIG", "signal", HIGH_THRESHOLD - 1)];
+    const atHighEv = [mkEvidence("SIG", "signal", HIGH_THRESHOLD)];
+
+    for (const fn of [(ev: Evidence[]) => decide(cleanData, ev), (ev: Evidence[]) => decideLocal(ev)]) {
+      expect(fn(belowReviewEv)).toMatchObject({ score: REVIEW_THRESHOLD - 1, verdict: "no-lure-signals" });
+      expect(fn(atReviewEv)).toMatchObject({ score: REVIEW_THRESHOLD, verdict: "review" });
+      expect(fn(belowHighEv)).toMatchObject({ score: HIGH_THRESHOLD - 1, verdict: "review" });
+      expect(fn(atHighEv)).toMatchObject({ score: HIGH_THRESHOLD, verdict: "high" });
+    }
+
+    // Incomplete or stale remote coverage overrides no-lure-signals below REVIEW_THRESHOLD, but not review/high
+    const incompleteMissing = data({ missing: ["readme"] });
+    const staleData = data({ stale: true });
+    expect(decide(incompleteMissing, belowReviewEv).verdict).toBe("incomplete");
+    expect(decide(staleData, belowReviewEv).verdict).toBe("incomplete");
+    expect(decide(incompleteMissing, atReviewEv).verdict).toBe("review");
+    expect(decide(staleData, atReviewEv).verdict).toBe("review");
+    expect(decide(incompleteMissing, atHighEv).verdict).toBe("high");
   });
 });
 
