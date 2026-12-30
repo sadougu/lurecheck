@@ -8,7 +8,13 @@ import { describe, expect, it, vi } from "vitest";
 import { Checker } from "../src/check.js";
 import { Http, type HttpResponse, type Transport } from "../src/github/http.js";
 import { compareCandidates, createServer, serializeResult } from "../src/mcp.js";
-import { isDomainNamespace, lookupMcpRegistry, lookupNpm, lookupPypi } from "../src/sources/registries.js";
+import {
+  isDomainNamespace,
+  lookupMcpRegistry,
+  lookupNpm,
+  lookupPypi,
+  parseRepoField,
+} from "../src/sources/registries.js";
 import type { CheckResult } from "../src/types.js";
 
 function makeResult(over: Partial<CheckResult>): CheckResult {
@@ -373,6 +379,47 @@ describe("registries", () => {
       "https://registry.npmjs.org/bitbucket-ssh/latest",
       "https://registry.npmjs.org/codeberg-bugs/latest",
     ]);
+  });
+
+  it("normalizes uppercase, trailing dots, and www. prefixes and rejects GITHUB_HOSTS in parseRepoField", () => {
+    expect(parseRepoField("https://WWW.GitLab.COM./acme/tool.git")).toEqual({
+      github: null,
+      url: "https://WWW.GitLab.COM./acme/tool.git",
+      host: "gitlab.com",
+    });
+    expect(parseRepoField("git+ssh://git@WWW.BITBUCKET.ORG../acme/tool.git")).toEqual({
+      github: null,
+      url: "git+ssh://git@WWW.BITBUCKET.ORG../acme/tool.git",
+      host: "bitbucket.org",
+    });
+    expect(parseRepoField("git@WWW.GITLAB.COM:acme/tool.git")).toEqual({
+      github: null,
+      url: "git@WWW.GITLAB.COM:acme/tool.git",
+      host: "gitlab.com",
+    });
+    expect(parseRepoField("git@Codeberg.ORG:acme/tool.git")).toEqual({
+      github: null,
+      url: "git@Codeberg.ORG:acme/tool.git",
+      host: "codeberg.org",
+    });
+
+    // Rejects GITHUB_HOSTS across URL and SCP SSH formats when not matched as a GitHub repo ref.
+    expect(parseRepoField("https://WWW.GITHUB.COM./")).toBeNull();
+    expect(parseRepoField("https://raw.githubusercontent.com/")).toBeNull();
+    expect(parseRepoField("https://CODELOAD.GITHUB.COM./about")).toBeNull();
+    expect(parseRepoField("git@WWW.GITHUB.COM:acme/tool.git")).toBeNull();
+    expect(parseRepoField("git@raw.githubusercontent.com:acme/tool.git")).toBeNull();
+    expect(parseRepoField("git@CODELOAD.GITHUB.COM:acme/tool.git")).toBeNull();
+
+    // Preserves shorthand gist resolution and rejects non-repo URL schemes before SCP fallback.
+    expect(parseRepoField("gist:acme/123456")).toEqual({
+      github: null,
+      url: "gist:acme/123456",
+      host: "gist.github.com",
+    });
+    expect(parseRepoField("ftp://gitlab.com/acme/tool")).toBeNull();
+    expect(parseRepoField("mailto:dev@gitlab.com")).toBeNull();
+    expect(parseRepoField("https://.../acme/tool")).toBeNull();
   });
 
   it("verifies SLSA provenance source repository against claimed GitHub repo and fails closed on spoofed or invalid payloads", async () => {

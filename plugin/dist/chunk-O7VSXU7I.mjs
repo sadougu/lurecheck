@@ -4172,6 +4172,11 @@ var REPO_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:", "git:", "ss
 var SCP_GENERIC_COLON = /^([a-z]+:\/\/(?:[^/\s@]+@)?[^/:]+):(?!\d+(?:\/|$))/i;
 var SCP_SSH_RE = /^(?:[^/\s@]+@)?([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+):.+$/i;
 var SHORTHAND_HOST_RE = /^(gitlab|bitbucket|sourcehut|gist):[^\s]+$/i;
+function nonGithubRepoForHost(raw, hostname) {
+  const host = hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  if (!host || GITHUB_HOSTS.has(host)) return null;
+  return { url: raw, host };
+}
 function extractNonGithubRepo(raw) {
   const shorthand = raw.match(SHORTHAND_HOST_RE);
   if (shorthand?.[1]) {
@@ -4182,16 +4187,12 @@ function extractNonGithubRepo(raw) {
   try {
     const parsed = new URL(normalized);
     if (!REPO_URL_PROTOCOLS.has(parsed.protocol)) return null;
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
-    if (!host || GITHUB_HOSTS.has(host)) return null;
-    return { url: raw, host };
+    return nonGithubRepoForHost(raw, parsed.hostname);
   } catch {
   }
   const scp = raw.match(SCP_SSH_RE);
   if (scp?.[1]) {
-    const host = scp[1].toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
-    if (!host || GITHUB_HOSTS.has(host)) return null;
-    return { url: raw, host };
+    return nonGithubRepoForHost(raw, scp[1]);
   }
   return null;
 }
