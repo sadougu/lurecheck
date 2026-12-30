@@ -2382,15 +2382,25 @@ function extractRunnerToolTarget(toolName, args, out) {
 var PIP_VALUE_FLAGS = words(
   "-r --requirement -c --constraint -e --editable -t --target -i --index-url --extra-index-url -f --find-links --prefix --root --src --platform --python-version --implementation --abi --cache-dir --log --proxy --retries --timeout --exists-action --trusted-host --cert --client-cert -C --config-settings --config-setting --global-option --install-option --build-option --report -p --python --python-platform --overrides --exclude-newer --directory --project --config-file --index --default-index --keyring-provider --link-mode --resolution --prerelease --index-strategy --exclude --group --only-group --no-binary --only-binary --upgrade-strategy --progress-bar --root-user-action --env-file"
 );
-var UV_TOOL_VALUE_FLAGS = words(
-  "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links --cache-dir --config-file --directory --project -c --constraints --overrides --exclude-newer --resolution --prerelease --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --env-file --bin-dir --tool-dir"
+var UV_GLOBAL_VALUE_FLAGS = words(
+  "--cache-dir --config-file --directory --project --color --allow-insecure-host --python-preference"
 );
-var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
-  ...UV_TOOL_VALUE_FLAGS,
+var UV_TOOL_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...UV_GLOBAL_VALUE_FLAGS,
   ...words(
-    "--extra --no-extra --group --no-group --only-group --package --no-editable-package -P --upgrade-package --refresh-package --reinstall-package --no-build-package --no-binary-package --python-preference --color --allow-insecure-host"
+    "-p --python --python-platform -i --index-url --extra-index-url --default-index --index -f --find-links -c --constraints -b --build-constraints --overrides --excludes --exclude-newer --exclude-newer-package --resolution --prerelease --prerelease-package --fork-strategy --index-strategy --keyring-provider --link-mode --with-requirements --with-editable -C --config-setting --config-settings-package --env-file --bin-dir --tool-dir --torch-backend -P --upgrade-package --upgrade-group --refresh-package --reinstall-package --no-build-package --no-binary-package --no-sources-package --no-build-isolation-package"
   )
 ]);
+var UV_RUN_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  ...UV_TOOL_VALUE_FLAGS,
+  ...words("--extra --no-extra --group --no-group --only-group --package --no-editable-package")
+]);
+var UV_BOOLEAN_FLAGS = words(
+  "-q --quiet -v --verbose -n --no-cache -U --upgrade -h --help -V --version -e --editable --force --isolated --lfs --reinstall --refresh --offline --compile-bytecode --require-build-hashes --managed-python --system-certs --native-tls --preview --show-resolution"
+);
+var UV_SUBCOMMANDS = words("tool run pip");
+var UV_TOOL_SUBCOMMANDS = words("run install");
+var UV_PIP_SUBCOMMANDS = words("install");
 var PIPX_VALUE_FLAGS = words("--python -i --index-url --pip-args --suffix");
 function parsePypiSpec(spec) {
   const trimmed = spec.trim();
@@ -2441,30 +2451,41 @@ function consumeUvWith(args, i, out, opts) {
 }
 function extractUvTool(args, out, opts) {
   let hasFrom = false;
-  let i = 0;
-  for (; i < args.length; i++) {
+  let prevUnknownFlag = false;
+  const positionalCandidates = [];
+  for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--from") {
       hasFrom = true;
       if (args[i + 1]) pypiTarget(args[++i], out, opts);
+      prevUnknownFlag = false;
     } else if (a.startsWith("--from=")) {
       hasFrom = true;
       pypiTarget(a.slice(7), out, opts);
+      prevUnknownFlag = false;
     } else {
       const consumed = consumeUvWith(args, i, out, opts);
       if (consumed !== null) {
         i = consumed;
+        prevUnknownFlag = false;
       } else if (a === "<<<" || UV_TOOL_VALUE_FLAGS.has(a)) {
         i++;
+        prevUnknownFlag = false;
       } else if (a === "--") {
-        i++;
+        if (args[i + 1]) positionalCandidates.push(args[i + 1]);
         break;
-      } else if (!a.startsWith("-")) {
-        break;
+      } else if (a.startsWith("-")) {
+        prevUnknownFlag = !a.includes("=") && !isKnownBooleanFlag(a, UV_BOOLEAN_FLAGS);
+      } else {
+        positionalCandidates.push(a);
+        if (!prevUnknownFlag) break;
+        prevUnknownFlag = false;
       }
     }
   }
-  if (!hasFrom && args[i]) pypiTarget(args[i], out, opts);
+  if (!hasFrom) {
+    for (const candidate of positionalCandidates) pypiTarget(candidate, out, opts);
+  }
 }
 function extractUvRun(args, out, opts) {
   for (let i = 0; i < args.length; i++) {
@@ -3034,10 +3055,10 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     return;
   }
   if (verb === "uv") {
-    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS);
+    const first = findFirstPositional(args, UV_TOOL_VALUE_FLAGS, UV_SUBCOMMANDS, UV_BOOLEAN_FLAGS);
     if (first?.value === "tool") {
       const rest = args.slice(first.index + 1);
-      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS);
+      const second = findFirstPositional(rest, UV_TOOL_VALUE_FLAGS, UV_TOOL_SUBCOMMANDS, UV_BOOLEAN_FLAGS);
       if (second?.value === "run" || second?.value === "install") {
         extractUvTool(rest.slice(second.index + 1), out, opts);
       }
@@ -3049,7 +3070,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     }
     if (first?.value === "pip") {
       const rest = args.slice(first.index + 1);
-      const second = findFirstPositional(rest, PIP_VALUE_FLAGS);
+      const second = findFirstPositional(rest, PIP_VALUE_FLAGS, UV_PIP_SUBCOMMANDS, UV_BOOLEAN_FLAGS);
       if (second?.value === "install" && !opts.skipCommon) {
         extractPipInstall(rest.slice(second.index + 1), out, opts);
       }

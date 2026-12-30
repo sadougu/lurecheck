@@ -980,6 +980,18 @@ const PYPI_HOOK_CASES: [string, string[]][] = [
   ["uv run --with real-pkg -- python script.py -w not-a-pkg", ["pypi:real-pkg"]],
   ["uv run server.py", []],
   ["uv run python script.py -w not-a-pkg", []],
+  ["uv --color auto tool run example-pkg", ["pypi:example-pkg"]],
+  ["uv --allow-insecure-host pypi.org run --with example-pkg python -V", ["pypi:example-pkg"]],
+  ["uvx --python-preference only-managed example-pkg", ["pypi:example-pkg"]],
+  ["uvx --color auto --from example-pkg demo", ["pypi:example-pkg"]],
+  ["uvx -P other example-pkg", ["pypi:example-pkg"]],
+  ["uvx --color=auto example-pkg --port 8080", ["pypi:example-pkg"]],
+  ["uvx --color auto -- example-pkg --port 8080", ["pypi:example-pkg"]],
+  ["uvx --verbose example-pkg --port 8080", ["pypi:example-pkg"]],
+  ["uvx --no-build-package other example-pkg", ["pypi:example-pkg"]],
+  ["uvx --future-flag val --from example-pkg demo", ["pypi:example-pkg"]],
+  ["uv --future-flag val tool run example-pkg", ["pypi:example-pkg"]],
+  ["uv --color auto tool install --from git+https://github.com/owner/mcp-thing mcp-thing", ["gh:owner/mcp-thing"]],
   ["pipx run mcp-server-fetch --arg val", ["pypi:mcp-server-fetch"]],
   ["pipx run --spec mcp-server-fetch==1.2.0 fetch-cli", ["pypi:mcp-server-fetch"]],
   ["pipx install mcp-server-fetch", ["pypi:mcp-server-fetch"]],
@@ -1033,6 +1045,7 @@ const PIP_INSTALL_CASES: [string, string[]][] = [
   ["uv pip install --python 3.12 --target /tmp/out mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["uv pip install -- -r mcp-server-fetch", ["pypi:mcp-server-fetch"]],
   ["uv pip install <<< ignored-word mcp-server-fetch", ["pypi:mcp-server-fetch"]],
+  ["uv --color auto pip install example-pkg", ["pypi:example-pkg"]],
 ];
 
 describe("extractTargets (PyPI commands)", () => {
