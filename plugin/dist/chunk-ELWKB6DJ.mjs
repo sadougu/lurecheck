@@ -2911,15 +2911,17 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     return;
   }
   if (SHELLS.has(verb)) {
+    const dispatchHereString = (script) => {
+      if (!script) return;
+      if (nextDepth < 3) analyzeScript(script, out, opts, state, nextDepth + 1);
+      else state.depthExceeded = true;
+    };
     if (verb === "powershell" || verb === "pwsh") {
       let psValueFlag = false;
       for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === "<<<") {
-          if (args[i + 1]) {
-            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
-            else state.depthExceeded = true;
-          }
+          dispatchHereString(args[i + 1]);
           return;
         }
         if (a === "--") break;
@@ -2948,10 +2950,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
       for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === "<<<") {
-          if (args[i + 1]) {
-            if (nextDepth < 3) analyzeScript(args[i + 1], out, opts, state, nextDepth + 1);
-            else state.depthExceeded = true;
-          }
+          dispatchHereString(args[i + 1]);
           return;
         }
         if (a === "--" || a === "-") {
@@ -2977,8 +2976,7 @@ function analyzeSegment(tokens, out, opts, state, depth = 0) {
     }
     const hsIdx = args.indexOf("<<<");
     if (hsIdx !== -1 && args[hsIdx + 1]) {
-      if (nextDepth < 3) analyzeScript(args[hsIdx + 1], out, opts, state, nextDepth + 1);
-      else state.depthExceeded = true;
+      dispatchHereString(args[hsIdx + 1]);
       return;
     }
   }
