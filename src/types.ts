@@ -120,6 +120,8 @@ export interface CheckResult {
   latestVersion?: string | null;
   /** Whether the latest npm release includes npm provenance attestations. */
   hasProvenance?: boolean;
+  /** True when a package's claimed repository link could not be verified (e.g. word-only match with no vouching manifest). */
+  packageRepositoryUnverified?: boolean;
 }
 
 // ---- local config & skill scan --------------------------------------------

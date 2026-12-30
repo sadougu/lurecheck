@@ -744,11 +744,17 @@ function readmeImports(readme: string, name: string): boolean {
 /**
  * What the README and the file paths of the claimed repository say about the npm package:
  * - `named`: they point to this package.
- * - `word`: an unscoped name `foo` is the name of the repository or of a directory, or a word in the README. That is
- *   just as true if the repository publishes `@x/foo` and somebody else took `foo`.
+ * - `repo-name`: an unscoped name `foo` matches the repository name (not an explicit npm install/import/link).
+ * - `word`: an unscoped name `foo` is only a directory name or a bare word in the README. That is
+ *   just as true if the repository publishes `@x/foo` or no npm package at all and somebody else took `foo`.
  * - `none`: they do not mention it.
  */
-function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree: TreeInfo): "named" | "word" | "none" {
+function readmeOrPathsNameNpm(
+  npm: NpmInfo,
+  meta: RepoMeta,
+  readme: string,
+  tree: TreeInfo,
+): "named" | "repo-name" | "word" | "none" {
   const { pkg, scope, unscoped } = splitNpmName(npm.name);
   const owner = meta.owner.toLowerCase();
   const repoName = meta.name.toLowerCase();
@@ -776,7 +782,8 @@ function readmeOrPathsNameNpm(npm: NpmInfo, meta: RepoMeta, readme: string, tree
     });
   if (matchesName || matchesReadme || matchesTree) {
     const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
-    return named ? "named" : "word";
+    if (named) return "named";
+    return matchesName ? "repo-name" : "word";
   }
   return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
 }
@@ -877,6 +884,21 @@ function otherNameInRepo(foo: string, tree: TreeInfo, files: { path: string; tex
   return null;
 }
 
+/**
+ * Whether an npm package's claimed repository link is unproven: no matching SLSA provenance,
+ * not explicitly named in the README/paths (`"named"`), and no fetched repository file vouches for it.
+ */
+export function isNpmLinkUnproven(data: RepoData): boolean {
+  const { npm, meta, readme, tree } = data;
+  if (!npm || npm.provenanceMatchesRepo === true) return false;
+  if (!meta || readme === undefined || tree === undefined) return true;
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  if (mention === "named") return false;
+  const owner = meta.owner.toLowerCase();
+  const files = data.npmLinkFiles ?? [];
+  return !files.some((f) => fileVouchesForNpm(npm, owner, f));
+}
+
 const npmRepositoryMismatch: Rule = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.provenanceMatchesRepo === true) return null;
@@ -891,7 +913,28 @@ const npmRepositoryMismatch: Rule = (ctx) => {
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   const provPhraseEn = npm.hasProvenance ? "has no matching provenance" : "has no provenance";
   const provPhraseZh = npm.hasProvenance ? "没有匹配的来源证明" : "没有来源证明";
-  if (mention === "word") {
+  if (mention === "word" || mention === "repo-name") {
+    const hasNonSampleManifest = ctx.data.tree.files.some((f) => isManifestPath(f.path) && !isSamplePath(f.path));
+    if (mention === "word" && !hasNonSampleManifest && !ctx.data.tree.truncated) {
+      return ev(
+        "NPM_REPOSITORY_MISMATCH",
+        "signal",
+        40,
+        {
+          en: `npm package "${pkgDisplay}" ${provPhraseEn}, and ${fullNameDisplay} has no package.json`,
+          zh: `npm 包 "${pkgDisplay}" ${provPhraseZh}，且 ${fullNameDisplay} 没有 package.json`,
+        },
+        {
+          en: npm.hasProvenance
+            ? `Any npm package can put any GitHub URL in package.json. "${pkgDisplay}" appears only as a word in ${fullNameDisplay}'s README, and that repository has no package.json or matching npm provenance, so its reputation does not verify this package.`
+            : `Any npm package can put any GitHub URL in package.json. "${pkgDisplay}" appears only as a word in ${fullNameDisplay}'s README, and that repository has no package.json or npm provenance, so its reputation does not verify this package.`,
+          zh: npm.hasProvenance
+            ? `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。"${pkgDisplay}" 仅作为普通词出现在 ${fullNameDisplay} 的 README 中，该仓库没有 package.json 且缺少匹配的 npm 来源证明，因此其信誉无法证明此包可信。`
+            : `任意 npm 包都可以在 package.json 中填写任意 GitHub 仓库地址。"${pkgDisplay}" 仅作为普通词出现在 ${fullNameDisplay} 的 README 中，该仓库没有 package.json 且缺少 npm 来源证明，因此其信誉无法证明此包可信。`,
+        },
+        { npmPackage: npm.name, claimedRepo: ctx.meta.fullName },
+      );
+    }
     // Many genuine packages get no further than this, so it takes a package.json that says otherwise to warn.
     const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
     if (!otherName) return null;

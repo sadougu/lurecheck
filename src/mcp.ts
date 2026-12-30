@@ -121,6 +121,7 @@ const checkResultShape = {
   repositoryUrl: z.string().optional(),
   latestVersion: z.string().nullable().optional(),
   hasProvenance: z.boolean().optional(),
+  packageRepositoryUnverified: z.boolean().optional(),
 };
 
 const checkResultSchema = z.object(checkResultShape);
@@ -216,6 +217,9 @@ export function serializeResult(r: CheckResult, lang: Lang = "en") {
       ? { latestVersion: r.latestVersion ? sanitizeInlineText(r.latestVersion, 80) : null }
       : {}),
     ...(r.hasProvenance !== undefined ? { hasProvenance: r.hasProvenance } : {}),
+    ...(r.packageRepositoryUnverified !== undefined
+      ? { packageRepositoryUnverified: r.packageRepositoryUnverified }
+      : {}),
   };
 }
 

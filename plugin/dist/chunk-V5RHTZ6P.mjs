@@ -3567,233 +3567,6 @@ var GitHubClient = class _GitHubClient {
   }
 };
 
-// src/score.ts
-var HIGH_THRESHOLD = 60;
-var REVIEW_THRESHOLD = 30;
-function emptyScoreBreakdown() {
-  return {
-    riskTotal: 0,
-    trustOffset: 0,
-    appliedTrustOffset: 0,
-    critical: false,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
-  };
-}
-function hasUnverifiedPackageLink(evidence) {
-  return evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
-}
-function deriveScoreBreakdown(r) {
-  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
-  const trustIgnored = hasUnverifiedPackageLink(r.evidence);
-  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
-  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
-  const critical = r.evidence.some((e) => e.severity === "critical");
-  return {
-    riskTotal,
-    trustOffset,
-    appliedTrustOffset,
-    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
-    critical,
-    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
-  };
-}
-var ESSENTIAL = ["meta", "readme", "commits", "tree"];
-var REASON_PRIORITY = [
-  "rate-limit",
-  "forbidden",
-  "legal-unavailable",
-  "token-invalid",
-  "budget",
-  "timeout",
-  "server-error",
-  "network"
-];
-function primaryReason(data, missing) {
-  if (data.rateLimited) return "rate-limit";
-  const failures = data.failures ?? [];
-  if (failures.length > 0) {
-    const metaFailure = failures.find((f) => f.collector === "meta");
-    if (metaFailure) return metaFailure.reason;
-    for (const r of REASON_PRIORITY) {
-      if (failures.some((f) => f.reason === r)) return r;
-    }
-    return failures[0].reason;
-  }
-  return missing.length > 0 ? "fetch-errors" : void 0;
-}
-function coverageOf(data) {
-  const missing = [...new Set(data.missing)];
-  const reason = primaryReason(data, missing);
-  return {
-    complete: missing.length === 0,
-    missing,
-    ...reason ? { reason } : {},
-    ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
-    ...data.resetAt ? { resetAt: data.resetAt } : {},
-    ...data.stale ? { stale: true } : {},
-    ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
-    ...data.iocStale ? { iocStale: true } : {},
-    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
-    ...data.tokenInvalid ? { tokenInvalid: true } : {}
-  };
-}
-function decide(data, evidence) {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
-  const coverage = coverageOf(data);
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-  let verdict;
-  if (data.ioc) verdict = "known-malicious";
-  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
-  else if (!data.meta) verdict = "incomplete";
-  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
-  else verdict = "no-lure-signals";
-  return { verdict, score, scoreBreakdown, risk, trust, coverage };
-}
-function decideLocal(evidence) {
-  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
-  const trust = evidence.filter((e) => e.severity === "trust");
-  const coverage = { complete: true, missing: [] };
-  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
-  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
-  let verdict;
-  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
-  else if (score >= REVIEW_THRESHOLD) verdict = "review";
-  else verdict = "no-lure-signals";
-  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
-}
-var EXIT_CODES = {
-  "no-lure-signals": 0,
-  error: 1,
-  "not-found": 1,
-  review: 2,
-  high: 3,
-  "known-malicious": 3,
-  incomplete: 4
-};
-var VERDICT_RANK = {
-  "known-malicious": 6,
-  high: 5,
-  review: 4,
-  incomplete: 3,
-  error: 2,
-  "not-found": 1,
-  "no-lure-signals": 0
-};
-
-// src/sources/ioc.ts
-import { readFileSync } from "fs";
-var IOC_SOURCES = [
-  {
-    id: "island-agentbaiting-2026-07",
-    url: "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
-    attribution: "Island Security Research, AgentBaiting / FakeGit (July 2026)"
-  }
-];
-var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
-var LOCAL_SOURCE = "local";
-var IocStore = class _IocStore {
-  entries = /* @__PURE__ */ new Map();
-  loaded = [];
-  stale = [];
-  failed = [];
-  staleFetchedAt = null;
-  /** Builds a store from known `owner/repo` strings (tests, local lists). */
-  static fromList(list, sourceId = "local") {
-    const store = new _IocStore();
-    store.addLines(list.join("\n"), sourceId);
-    store.loaded.push(sourceId);
-    return store;
-  }
-  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
-  static async hasFreshDiskCache(http, sourceIds, sources = IOC_SOURCES) {
-    if (!http.cacheDir || sourceIds.length === 0) return false;
-    const targets = sources.filter((s) => sourceIds.includes(s.id));
-    if (targets.length === 0) return false;
-    const now = Date.now();
-    const checks = await Promise.all(
-      targets.map(async (src) => {
-        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
-        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
-      })
-    );
-    return checks.some(Boolean);
-  }
-  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
-  static async load(http, opts = {}) {
-    const store = new _IocStore();
-    const sources = opts.sources ?? IOC_SOURCES;
-    await Promise.all(
-      sources.map(async (src) => {
-        try {
-          const { response, stale, fetchedAt } = await http.get(
-            src.url,
-            { Accept: "text/plain" },
-            IOC_TTL_MS,
-            opts.signal,
-            { staleIfError: true }
-          );
-          if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-          store.addLines(response.body, src.attribution);
-          if (stale) {
-            store.stale.push(src.id);
-            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
-              store.staleFetchedAt = fetchedAt;
-            }
-          } else {
-            store.loaded.push(src.id);
-          }
-        } catch {
-          store.failed.push(src.id);
-        }
-      })
-    );
-    const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
-    if (local) {
-      try {
-        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
-        store.loaded.push(LOCAL_SOURCE);
-      } catch {
-        store.failed.push(LOCAL_SOURCE);
-      }
-    }
-    return store;
-  }
-  /**
-   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
-   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
-   * leniently here: a line dropped for its format is a blocked repository let through.
-   */
-  addLines(text, source) {
-    for (const line of text.split(/\r?\n/)) {
-      const t = line.trim();
-      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
-      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
-      if (!first) continue;
-      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
-      if (ref) this.entries.set(refKey(ref), source);
-    }
-  }
-  /** Public sources that could not be loaded, not even from an expired cache. */
-  get missingPublic() {
-    return this.failed.some((id) => id !== LOCAL_SOURCE);
-  }
-  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
-  get needsRetry() {
-    return this.missingPublic || this.stale.length > 0;
-  }
-  get size() {
-    return this.entries.size;
-  }
-  lookup(ref) {
-    const source = this.entries.get(refKey(ref));
-    return source ? { source } : null;
-  }
-};
-
 // src/readme.ts
 var LURE_EXT = /\.(zip|rar|7z|exe|msi|scr|cmd|bat|com|vbs|lnk|hta|wsf)$/i;
 var OTHER_BINARY_EXT = /\.(dmg|pkg|apk|iso|jar|appimage|deb|rpm|tar\.gz|tgz|xz)$/i;
@@ -5110,7 +4883,8 @@ function readmeOrPathsNameNpm(npm, meta, readme, tree) {
   });
   if (matchesName || matchesReadme || matchesTree) {
     const named = scope !== null || readmeInstallsNpm(readme, unscoped) || readmeImports(readme, unscoped);
-    return named ? "named" : "word";
+    if (named) return "named";
+    return matchesName ? "repo-name" : "word";
   }
   return scope === owner && readmeUsesOwnerScope(readme, owner) ? "named" : "none";
 }
@@ -5182,6 +4956,16 @@ function otherNameInRepo(foo, tree, files) {
   }
   return null;
 }
+function isNpmLinkUnproven(data) {
+  const { npm, meta, readme, tree } = data;
+  if (!npm || npm.provenanceMatchesRepo === true) return false;
+  if (!meta || readme === void 0 || tree === void 0) return true;
+  const mention = readmeOrPathsNameNpm(npm, meta, readme, tree);
+  if (mention === "named") return false;
+  const owner = meta.owner.toLowerCase();
+  const files = data.npmLinkFiles ?? [];
+  return !files.some((f) => fileVouchesForNpm(npm, owner, f));
+}
 var npmRepositoryMismatch = (ctx) => {
   const npm = ctx.data.npm;
   if (!npm || npm.provenanceMatchesRepo === true) return null;
@@ -5195,7 +4979,24 @@ var npmRepositoryMismatch = (ctx) => {
   const fullNameDisplay = sanitizeInlineText(ctx.meta.fullName);
   const provPhraseEn = npm.hasProvenance ? "has no matching provenance" : "has no provenance";
   const provPhraseZh = npm.hasProvenance ? "\u6CA1\u6709\u5339\u914D\u7684\u6765\u6E90\u8BC1\u660E" : "\u6CA1\u6709\u6765\u6E90\u8BC1\u660E";
-  if (mention === "word") {
+  if (mention === "word" || mention === "repo-name") {
+    const hasNonSampleManifest = ctx.data.tree.files.some((f) => isManifestPath(f.path) && !isSamplePath(f.path));
+    if (mention === "word" && !hasNonSampleManifest && !ctx.data.tree.truncated) {
+      return ev(
+        "NPM_REPOSITORY_MISMATCH",
+        "signal",
+        40,
+        {
+          en: `npm package "${pkgDisplay}" ${provPhraseEn}, and ${fullNameDisplay} has no package.json`,
+          zh: `npm \u5305 "${pkgDisplay}" ${provPhraseZh}\uFF0C\u4E14 ${fullNameDisplay} \u6CA1\u6709 package.json`
+        },
+        {
+          en: npm.hasProvenance ? `Any npm package can put any GitHub URL in package.json. "${pkgDisplay}" appears only as a word in ${fullNameDisplay}'s README, and that repository has no package.json or matching npm provenance, so its reputation does not verify this package.` : `Any npm package can put any GitHub URL in package.json. "${pkgDisplay}" appears only as a word in ${fullNameDisplay}'s README, and that repository has no package.json or npm provenance, so its reputation does not verify this package.`,
+          zh: npm.hasProvenance ? `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002"${pkgDisplay}" \u4EC5\u4F5C\u4E3A\u666E\u901A\u8BCD\u51FA\u73B0\u5728 ${fullNameDisplay} \u7684 README \u4E2D\uFF0C\u8BE5\u4ED3\u5E93\u6CA1\u6709 package.json \u4E14\u7F3A\u5C11\u5339\u914D\u7684 npm \u6765\u6E90\u8BC1\u660E\uFF0C\u56E0\u6B64\u5176\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002` : `\u4EFB\u610F npm \u5305\u90FD\u53EF\u4EE5\u5728 package.json \u4E2D\u586B\u5199\u4EFB\u610F GitHub \u4ED3\u5E93\u5730\u5740\u3002"${pkgDisplay}" \u4EC5\u4F5C\u4E3A\u666E\u901A\u8BCD\u51FA\u73B0\u5728 ${fullNameDisplay} \u7684 README \u4E2D\uFF0C\u8BE5\u4ED3\u5E93\u6CA1\u6709 package.json \u4E14\u7F3A\u5C11 npm \u6765\u6E90\u8BC1\u660E\uFF0C\u56E0\u6B64\u5176\u4FE1\u8A89\u65E0\u6CD5\u8BC1\u660E\u6B64\u5305\u53EF\u4FE1\u3002`
+        },
+        { npmPackage: npm.name, claimedRepo: ctx.meta.fullName }
+      );
+    }
     const otherName = otherNameInRepo(npm.name.toLowerCase(), ctx.data.tree, files);
     if (!otherName) return null;
     const otherDisplay = sanitizeInlineText(otherName);
@@ -5863,6 +5664,246 @@ function runLocalMarkdownRules(markdown, ref) {
   if (bypass) out.push(bypass);
   return out;
 }
+
+// src/score.ts
+var HIGH_THRESHOLD = 60;
+var REVIEW_THRESHOLD = 30;
+function emptyScoreBreakdown() {
+  return {
+    riskTotal: 0,
+    trustOffset: 0,
+    appliedTrustOffset: 0,
+    critical: false,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
+function hasUnverifiedPackageLink(r) {
+  return r.packageRepositoryUnverified === true || r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH" || e.ruleId === "PYPI_REPOSITORY_MISMATCH");
+}
+function deriveScoreBreakdown(r) {
+  const riskTotal = r.evidence.filter((e) => e.severity === "signal").reduce((s, e) => s + e.weight, 0);
+  const trustIgnored = hasUnverifiedPackageLink(r);
+  const trustOffset = r.trust.reduce((s, e) => s + e.weight, 0);
+  const appliedTrustOffset = trustIgnored ? 0 : trustOffset;
+  const critical = r.evidence.some((e) => e.severity === "critical");
+  return {
+    riskTotal,
+    trustOffset,
+    appliedTrustOffset,
+    ...trustIgnored && trustOffset !== 0 ? { trustIgnoredReason: "unverified-package-repository" } : {},
+    critical,
+    thresholds: { review: REVIEW_THRESHOLD, high: HIGH_THRESHOLD }
+  };
+}
+var ESSENTIAL = ["meta", "readme", "commits", "tree"];
+var REASON_PRIORITY = [
+  "rate-limit",
+  "forbidden",
+  "legal-unavailable",
+  "token-invalid",
+  "budget",
+  "timeout",
+  "server-error",
+  "network"
+];
+function primaryReason(data, missing) {
+  if (data.rateLimited) return "rate-limit";
+  const failures = data.failures ?? [];
+  if (failures.length > 0) {
+    const metaFailure = failures.find((f) => f.collector === "meta");
+    if (metaFailure) return metaFailure.reason;
+    for (const r of REASON_PRIORITY) {
+      if (failures.some((f) => f.reason === r)) return r;
+    }
+    return failures[0].reason;
+  }
+  return missing.length > 0 ? "fetch-errors" : void 0;
+}
+function coverageOf(data) {
+  const missing = [...new Set(data.missing)];
+  const reason = primaryReason(data, missing);
+  return {
+    complete: missing.length === 0,
+    missing,
+    ...reason ? { reason } : {},
+    ...data.failures && data.failures.length > 0 ? { failures: data.failures } : {},
+    ...data.resetAt ? { resetAt: data.resetAt } : {},
+    ...data.stale ? { stale: true } : {},
+    ...data.staleFetchedAt ? { staleFetchedAt: data.staleFetchedAt } : {},
+    ...data.iocStale ? { iocStale: true } : {},
+    ...data.iocStaleFetchedAt ? { iocStaleFetchedAt: data.iocStaleFetchedAt } : {},
+    ...data.tokenInvalid ? { tokenInvalid: true } : {}
+  };
+}
+function decide(data, evidence) {
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage = coverageOf(data);
+  const packageRepositoryUnverified = isNpmLinkUnproven(data);
+  const scoreBreakdown = deriveScoreBreakdown({
+    evidence: risk,
+    trust,
+    ...packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}
+  });
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  let verdict;
+  if (data.ioc) verdict = "known-malicious";
+  else if (data.notFound) verdict = data.stale ? "incomplete" : "not-found";
+  else if (!data.meta) verdict = "incomplete";
+  else if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  else if (data.stale || coverage.missing.some((m) => ESSENTIAL.includes(m))) verdict = "incomplete";
+  else verdict = "no-lure-signals";
+  return {
+    verdict,
+    score,
+    scoreBreakdown,
+    risk,
+    trust,
+    coverage,
+    ...packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}
+  };
+}
+function decideLocal(evidence) {
+  const risk = evidence.filter((e) => e.severity !== "trust").sort((a, b) => b.weight - a.weight);
+  const trust = evidence.filter((e) => e.severity === "trust");
+  const coverage = { complete: true, missing: [] };
+  const scoreBreakdown = deriveScoreBreakdown({ evidence: risk, trust });
+  const score = scoreBreakdown.critical ? 100 : Math.max(0, Math.min(99, scoreBreakdown.riskTotal + scoreBreakdown.appliedTrustOffset));
+  let verdict;
+  if (scoreBreakdown.critical || score >= HIGH_THRESHOLD) verdict = "high";
+  else if (score >= REVIEW_THRESHOLD) verdict = "review";
+  else verdict = "no-lure-signals";
+  return { verdict, score, scoreBreakdown, risk, trust, coverage, apiCalls: 0 };
+}
+var EXIT_CODES = {
+  "no-lure-signals": 0,
+  error: 1,
+  "not-found": 1,
+  review: 2,
+  high: 3,
+  "known-malicious": 3,
+  incomplete: 4
+};
+var VERDICT_RANK = {
+  "known-malicious": 6,
+  high: 5,
+  review: 4,
+  incomplete: 3,
+  error: 2,
+  "not-found": 1,
+  "no-lure-signals": 0
+};
+
+// src/sources/ioc.ts
+import { readFileSync } from "fs";
+var IOC_SOURCES = [
+  {
+    id: "island-agentbaiting-2026-07",
+    url: "https://raw.githubusercontent.com/island-io/island-security-research-artifacts/main/agentbaiting/malicious-repositories-and-zip-hashes-2026-07.csv",
+    attribution: "Island Security Research, AgentBaiting / FakeGit (July 2026)"
+  }
+];
+var IOC_TTL_MS = 24 * 60 * 60 * 1e3;
+var LOCAL_SOURCE = "local";
+var IocStore = class _IocStore {
+  entries = /* @__PURE__ */ new Map();
+  loaded = [];
+  stale = [];
+  failed = [];
+  staleFetchedAt = null;
+  /** Builds a store from known `owner/repo` strings (tests, local lists). */
+  static fromList(list, sourceId = "local") {
+    const store = new _IocStore();
+    store.addLines(list.join("\n"), sourceId);
+    store.loaded.push(sourceId);
+    return store;
+  }
+  /** Returns true if any of the given public IOC sources now has a fresh 200 entry on disk. */
+  static async hasFreshDiskCache(http, sourceIds, sources = IOC_SOURCES) {
+    if (!http.cacheDir || sourceIds.length === 0) return false;
+    const targets = sources.filter((s) => sourceIds.includes(s.id));
+    if (targets.length === 0) return false;
+    const now = Date.now();
+    const checks = await Promise.all(
+      targets.map(async (src) => {
+        const fetchedAt = await http.diskCacheFetchedAt(src.url, { Accept: "text/plain" });
+        return fetchedAt !== null && now - fetchedAt < IOC_TTL_MS;
+      })
+    );
+    return checks.some(Boolean);
+  }
+  /** Loads every public source (cached for 24h, with stale-if-error fallback) plus an optional local file. */
+  static async load(http, opts = {}) {
+    const store = new _IocStore();
+    const sources = opts.sources ?? IOC_SOURCES;
+    await Promise.all(
+      sources.map(async (src) => {
+        try {
+          const { response, stale, fetchedAt } = await http.get(
+            src.url,
+            { Accept: "text/plain" },
+            IOC_TTL_MS,
+            opts.signal,
+            { staleIfError: true }
+          );
+          if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+          store.addLines(response.body, src.attribution);
+          if (stale) {
+            store.stale.push(src.id);
+            if (fetchedAt !== void 0 && (store.staleFetchedAt === null || fetchedAt < store.staleFetchedAt)) {
+              store.staleFetchedAt = fetchedAt;
+            }
+          } else {
+            store.loaded.push(src.id);
+          }
+        } catch {
+          store.failed.push(src.id);
+        }
+      })
+    );
+    const local = opts.localFile ?? process.env.LURECHECK_IOC_FILE;
+    if (local) {
+      try {
+        store.addLines(readFileSync(local, "utf8"), `local list (${local})`);
+        store.loaded.push(LOCAL_SOURCE);
+      } catch {
+        store.failed.push(LOCAL_SOURCE);
+      }
+    }
+    return store;
+  }
+  /**
+   * Accepts CSV or plain text: any line containing a GitHub URL or `owner/repo` is an entry.
+   * Hand-written lists carry paths and notes (`owner/repo/`, `owner/repo # why`), so the shorthand is read
+   * leniently here: a line dropped for its format is a blocked repository let through.
+   */
+  addLines(text, source) {
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t.startsWith("#") || /^["']?repository["']?\s*,/i.test(t)) continue;
+      const first = (t.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (!first) continue;
+      const ref = githubRefFromString(first) ?? githubShortRefFromString(first) ?? githubRefFromString(`https://github.com/${first}`);
+      if (ref) this.entries.set(refKey(ref), source);
+    }
+  }
+  /** Public sources that could not be loaded, not even from an expired cache. */
+  get missingPublic() {
+    return this.failed.some((id) => id !== LOCAL_SOURCE);
+  }
+  /** True when a public source is missing or out of date, so a long-lived process should try again soon. */
+  get needsRetry() {
+    return this.missingPublic || this.stale.length > 0;
+  }
+  get size() {
+    return this.entries.size;
+  }
+  lookup(ref) {
+    const source = this.entries.get(refKey(ref));
+    return source ? { source } : null;
+  }
+};
 
 // src/collect.ts
 var MAX_README_BYTES = 512 * 1024;
@@ -6536,7 +6577,8 @@ var Checker = class {
       ...d.coverage.resetAt ? { resetAt: d.coverage.resetAt } : {},
       ...d.coverage.stale ? { stale: true } : {},
       ...d.coverage.tokenInvalid ? { tokenInvalid: true } : {},
-      ...d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {}
+      ...d.verdict === "not-found" && data.unauthenticated ? { unauthenticated: true } : {},
+      ...d.packageRepositoryUnverified ? { packageRepositoryUnverified: true } : {}
     };
   }
 };

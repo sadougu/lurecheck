@@ -2,7 +2,7 @@ import {
   VERDICT_LABEL,
   detectLang,
   resultSubject
-} from "./chunk-YDU52THT.mjs";
+} from "./chunk-EENLM7BI.mjs";
 import {
   Checker,
   HOOK_EXTRACT_OPTIONS,
@@ -20,7 +20,7 @@ import {
   parseTarget,
   refKey,
   sanitizeInlineText
-} from "./chunk-XCOB6R2B.mjs";
+} from "./chunk-V5RHTZ6P.mjs";
 
 // src/hook.ts
 var VALID_AGENTS = ["claude", "codex", "cursor", "copilot"];
@@ -153,12 +153,12 @@ function isAllowlisted(r, allow) {
   if (allow.size === 0) return false;
   if (r.npmPackage) {
     if (allow.has(`npm:${r.npmPackage.toLowerCase()}`)) return true;
-    const unproven = r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    const unproven = r.packageRepositoryUnverified === true || r.evidence.some((e) => e.ruleId === "NPM_REPOSITORY_MISMATCH") || ["readme", "tree", "npmLinkFiles"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
   if (r.pypiPackage) {
     if (allow.has(`pypi:${r.pypiPackage.toLowerCase()}`)) return true;
-    const unproven = r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") || ["readme", "tree"].some((part) => r.coverage.missing.includes(part));
+    const unproven = r.packageRepositoryUnverified === true || r.evidence.some((e) => e.ruleId === "PYPI_REPOSITORY_MISMATCH") || ["readme", "tree", "pypiLinkFiles"].some((part) => r.coverage.missing.includes(part));
     return r.repo !== null && !unproven && allow.has(r.repo.toLowerCase());
   }
   if (r.repo && allow.has(r.repo.toLowerCase())) return true;
