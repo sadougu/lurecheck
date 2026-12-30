@@ -1588,6 +1588,125 @@ describe("MCP structured output, annotations, localization, and edge cases", () 
     await client.close();
   });
 
+  it("validates failureReason and coverage.reason against flat outputSchema enums and rejects unknown reasons", async () => {
+    const failureReasons = [
+      "rate-limit",
+      "budget",
+      "token-invalid",
+      "forbidden",
+      "legal-unavailable",
+      "network",
+      "timeout",
+      "server-error",
+    ] as const;
+    const coverageReasons = ["fetch-errors", ...failureReasons] as const;
+
+    let currentResult: Record<string, unknown> = {};
+    const server = createServer({ check: async () => currentResult } as unknown as Checker);
+    const client = new Client({ name: "test-reason-schema", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
+    try {
+      const { tools } = await client.listTools();
+      const checkRepoSchema = tools.find((t) => t.name === "check_repo")?.outputSchema as {
+        properties?: {
+          failureReason?: { type?: string; enum?: string[] };
+          coverage?: {
+            properties?: {
+              reason?: { type?: string; enum?: string[] };
+              failures?: { items?: { properties?: { reason?: { type?: string; enum?: string[] } } } };
+            };
+          };
+        };
+      };
+      expect(checkRepoSchema.properties?.failureReason).toMatchObject({
+        type: "string",
+        enum: [...failureReasons],
+      });
+      expect(checkRepoSchema.properties?.coverage?.properties?.reason).toMatchObject({
+        type: "string",
+        enum: [...coverageReasons],
+      });
+      expect(checkRepoSchema.properties?.coverage?.properties?.failures?.items?.properties?.reason).toMatchObject({
+        type: "string",
+        enum: [...failureReasons],
+      });
+
+      const base = {
+        target: "a/b",
+        repo: "a/b",
+        verdict: "incomplete",
+        score: 0,
+        evidence: [],
+        trust: [],
+        apiCalls: 1,
+        checkedAt: "",
+      };
+
+      for (const reason of failureReasons) {
+        currentResult = {
+          ...base,
+          failureReason: reason,
+          coverage: {
+            complete: false,
+            missing: ["meta"],
+            reason,
+            failures: [{ collector: "meta", reason }],
+          },
+        };
+        const res = await client.callTool({ name: "check_repo", arguments: { target: "a/b" } });
+        expect(res.isError).toBeFalsy();
+        expect(res.structuredContent).toMatchObject({
+          failureReason: reason,
+          coverage: { reason, failures: [{ collector: "meta", reason }] },
+        });
+      }
+
+      currentResult = {
+        ...base,
+        coverage: {
+          complete: false,
+          missing: ["meta"],
+          reason: "fetch-errors",
+        },
+      };
+      const fetchErrorsRes = await client.callTool({ name: "check_repo", arguments: { target: "a/b" } });
+      expect(fetchErrorsRes.isError).toBeFalsy();
+      expect(fetchErrorsRes.structuredContent).toMatchObject({
+        coverage: { reason: "fetch-errors" },
+      });
+
+      currentResult = {
+        ...base,
+        coverage: {
+          complete: false,
+          missing: ["meta"],
+          reason: "unknown-reason",
+        },
+      };
+      const invalidCoverageRes = await client.callTool({ name: "check_repo", arguments: { target: "a/b" } });
+      expect(invalidCoverageRes.isError).toBe(true);
+      expect((invalidCoverageRes.content as Array<{ type: string; text: string }>)[0]?.text).toContain(
+        "coverage.reason",
+      );
+
+      currentResult = {
+        ...base,
+        failureReason: "unknown-reason",
+        coverage: {
+          complete: false,
+          missing: ["meta"],
+        },
+      };
+      const invalidFailureRes = await client.callTool({ name: "check_repo", arguments: { target: "a/b" } });
+      expect(invalidFailureRes.isError).toBe(true);
+      expect((invalidFailureRes.content as Array<{ type: string; text: string }>)[0]?.text).toContain("failureReason");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("localizes prose and structured evidence using LURECHECK_LANG=zh and per-call lang override", async () => {
     const prevLang = process.env.LURECHECK_LANG;
     process.env.LURECHECK_LANG = "zh";

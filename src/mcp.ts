@@ -11,7 +11,7 @@ import { detectLang, failureHint, formatResult, formatScanReport, resultSubject,
 import { ScanPathError, scanLocalConfigs } from "./scan.js";
 import { VERDICT_RANK } from "./score.js";
 import { formatTargetLabel } from "./target.js";
-import type { CheckResult, Evidence, Lang, ScanReport } from "./types.js";
+import type { CheckResult, Evidence, FailureReason, Lang, ScanReport } from "./types.js";
 import { mapLimited, sanitizeInlineText } from "./util.js";
 
 const READ_ONLY_ANNOTATIONS = {
@@ -34,7 +34,7 @@ const verdictSchema = z.enum([
   "error",
 ]);
 
-const failureReasonSchema = z.enum([
+const FAILURE_REASONS = [
   "rate-limit",
   "budget",
   "token-invalid",
@@ -43,19 +43,11 @@ const failureReasonSchema = z.enum([
   "network",
   "timeout",
   "server-error",
-]);
+] as const satisfies readonly FailureReason[];
 
-const coverageReasonSchema = z.enum([
-  "fetch-errors",
-  "rate-limit",
-  "budget",
-  "token-invalid",
-  "forbidden",
-  "legal-unavailable",
-  "network",
-  "timeout",
-  "server-error",
-]);
+const failureReasonSchema = z.enum(FAILURE_REASONS);
+
+const coverageReasonSchema = z.enum(["fetch-errors", ...FAILURE_REASONS]);
 
 const failureDetailSchema = z.looseObject({
   collector: z.string(),
