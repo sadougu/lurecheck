@@ -833,6 +833,26 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
     }
   };
 
+  const recordLocalSkillEntry = (
+    entries: ScannedEntry[],
+    source: DiscoveredSource,
+    item: ExtractedItem,
+    localRes: CheckResult,
+  ) => {
+    recordEntry(entries, {
+      source: source.path,
+      agent: source.agent,
+      kind: item.kind,
+      name: item.name,
+      target: LOCAL_SKILL_TARGET,
+      repo: null,
+      verdict: localRes.verdict,
+      score: localRes.score,
+      result: localRes,
+    });
+    localEntryCount++;
+  };
+
   for (const { source, items } of itemsBySource.values()) {
     const entries: ScannedEntry[] = [];
     const skipped: SkippedEntry[] = [];
@@ -841,18 +861,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
       if (item.targets.length === 0) {
         if (item.localMarkdown !== undefined) {
           const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, null);
-          recordEntry(entries, {
-            source: source.path,
-            agent: source.agent,
-            kind: item.kind,
-            name: item.name,
-            target: LOCAL_SKILL_TARGET,
-            repo: null,
-            verdict: localRes.verdict,
-            score: localRes.score,
-            result: localRes,
-          });
-          localEntryCount++;
+          recordLocalSkillEntry(entries, source, item, localRes);
           continue;
         }
         const sk: SkippedEntry = {
@@ -886,18 +895,7 @@ export async function scanLocalConfigs(checker: Checker, opts: ScanOptions = {})
         const githubRef = item.targets.find((t) => t.kind === "github")?.ref ?? null;
         const localRes = checkLocalSkillMarkdown(item.localMarkdown, scannedAt, githubRef);
         if (localRes.evidence.length > 0) {
-          recordEntry(entries, {
-            source: source.path,
-            agent: source.agent,
-            kind: item.kind,
-            name: item.name,
-            target: LOCAL_SKILL_TARGET,
-            repo: null,
-            verdict: localRes.verdict,
-            score: localRes.score,
-            result: localRes,
-          });
-          localEntryCount++;
+          recordLocalSkillEntry(entries, source, item, localRes);
         }
       }
     }
