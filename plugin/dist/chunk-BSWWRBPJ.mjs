@@ -844,38 +844,22 @@ function localizedLookupError(ecosystem, name, reason, status) {
 function localizedPackageNotFound(ecosystem) {
   return { en: `${ecosystem} package not found`, zh: `\u672A\u627E\u5230\u8BE5 ${ecosystem} \u5305` };
 }
-function localizedNpmWithoutRepo(opts) {
+function localizedRegistryWithoutRepo(opts) {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
   const latestZh = latest || "\u672A\u77E5";
-  const provEn = opts.hasProvenance ? "yes" : "no";
-  const provZh = opts.hasProvenance ? "\u6709" : "\u65E0";
+  const provEn = opts.hasProvenance !== void 0 ? `, provenance: ${opts.hasProvenance ? "yes" : "no"}` : "";
+  const provZh = opts.hasProvenance !== void 0 ? `\uFF0Cnpm provenance\uFF1A${opts.hasProvenance ? "\u6709" : "\u65E0"}` : "";
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `\u8BE5 npm \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+      en: `The ${opts.ecosystem} package points to a non-GitHub repository on ${host} (latest: ${latestEn}${provEn}), so its source cannot be checked.`,
+      zh: `\u8BE5 ${opts.ecosystem} \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
     };
   }
   return {
-    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-    zh: `\u8BE5 npm \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF0Cnpm provenance\uFF1A${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-  };
-}
-function localizedPypiWithoutRepo(opts) {
-  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
-  const latestEn = latest || "unknown";
-  const latestZh = latest || "\u672A\u77E5";
-  if (opts.host) {
-    const host = sanitizeInlineText(opts.host, 120);
-    return {
-      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
-      zh: `\u8BE5 PyPI \u5305\u6307\u5411\u975E GitHub \u4ED3\u5E93\uFF08\u4E3B\u673A\uFF1A${host}\uFF0C\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
-    };
-  }
-  return {
-    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
-    zh: `\u8BE5 PyPI \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
+    en: `The ${opts.ecosystem} package is missing repository metadata (latest: ${latestEn}${provEn}), so its source cannot be checked.`,
+    zh: `\u8BE5 ${opts.ecosystem} \u5305\u7F3A\u5C11\u4ED3\u5E93\u5143\u6570\u636E\uFF08\u6700\u65B0\u7248\u672C\uFF1A${latestZh}${provZh}\uFF09\uFF0C\u56E0\u6B64\u65E0\u6CD5\u68C0\u67E5\u5176\u6765\u6E90\u3002`
   };
 }
 function localizeCheckError(r, lang) {
@@ -6455,7 +6439,8 @@ var Checker = class {
         base,
         signal: opts.signal,
         withoutRepo: (info) => ({
-          errorLocalized: localizedNpmWithoutRepo({
+          errorLocalized: localizedRegistryWithoutRepo({
+            ecosystem: "npm",
             host: info.repositoryHost,
             latest: info.latest,
             hasProvenance: info.hasProvenance
@@ -6485,7 +6470,11 @@ var Checker = class {
         base,
         signal: opts.signal,
         withoutRepo: (info) => ({
-          errorLocalized: localizedPypiWithoutRepo({ host: info.repositoryHost, latest: info.latest }),
+          errorLocalized: localizedRegistryWithoutRepo({
+            ecosystem: "PyPI",
+            host: info.repositoryHost,
+            latest: info.latest
+          }),
           extra: {
             ...info.repositoryHost ? { repositoryHost: info.repositoryHost } : {},
             ...info.repositoryUrl ? { repositoryUrl: info.repositoryUrl } : {},

@@ -154,43 +154,27 @@ export function localizedPackageNotFound(ecosystem: Ecosystem): Localized {
   return { en: `${ecosystem} package not found`, zh: `未找到该 ${ecosystem} 包` };
 }
 
-export function localizedNpmWithoutRepo(opts: {
+export function localizedRegistryWithoutRepo(opts: {
+  ecosystem: Ecosystem;
   host?: string;
   latest: string | null;
-  hasProvenance: boolean;
+  hasProvenance?: boolean;
 }): Localized {
   const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
   const latestEn = latest || "unknown";
   const latestZh = latest || "未知";
-  const provEn = opts.hasProvenance ? "yes" : "no";
-  const provZh = opts.hasProvenance ? "有" : "无";
+  const provEn = opts.hasProvenance !== undefined ? `, provenance: ${opts.hasProvenance ? "yes" : "no"}` : "";
+  const provZh = opts.hasProvenance !== undefined ? `，npm provenance：${opts.hasProvenance ? "有" : "无"}` : "";
   if (opts.host) {
     const host = sanitizeInlineText(opts.host, 120);
     return {
-      en: `The npm package points to a non-GitHub repository on ${host} (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-      zh: `该 npm 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
+      en: `The ${opts.ecosystem} package points to a non-GitHub repository on ${host} (latest: ${latestEn}${provEn}), so its source cannot be checked.`,
+      zh: `该 ${opts.ecosystem} 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}${provZh}），因此无法检查其来源。`,
     };
   }
   return {
-    en: `The npm package is missing repository metadata (latest: ${latestEn}, provenance: ${provEn}), so its source cannot be checked.`,
-    zh: `该 npm 包缺少仓库元数据（最新版本：${latestZh}，npm provenance：${provZh}），因此无法检查其来源。`,
-  };
-}
-
-export function localizedPypiWithoutRepo(opts: { host?: string; latest: string | null }): Localized {
-  const latest = opts.latest ? sanitizeInlineText(opts.latest, 80) : "";
-  const latestEn = latest || "unknown";
-  const latestZh = latest || "未知";
-  if (opts.host) {
-    const host = sanitizeInlineText(opts.host, 120);
-    return {
-      en: `The PyPI package points to a non-GitHub repository on ${host} (latest: ${latestEn}), so its source cannot be checked.`,
-      zh: `该 PyPI 包指向非 GitHub 仓库（主机：${host}，最新版本：${latestZh}），因此无法检查其来源。`,
-    };
-  }
-  return {
-    en: `The PyPI package is missing repository metadata (latest: ${latestEn}), so its source cannot be checked.`,
-    zh: `该 PyPI 包缺少仓库元数据（最新版本：${latestZh}），因此无法检查其来源。`,
+    en: `The ${opts.ecosystem} package is missing repository metadata (latest: ${latestEn}${provEn}), so its source cannot be checked.`,
+    zh: `该 ${opts.ecosystem} 包缺少仓库元数据（最新版本：${latestZh}${provZh}），因此无法检查其来源。`,
   };
 }
 
