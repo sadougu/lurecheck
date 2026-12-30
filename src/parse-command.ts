@@ -696,8 +696,23 @@ function isInertCatHeredocHeader(header: string): boolean {
 }
 
 /** Extracts `$(...)` and backtick command substitutions from an unquoted here-document body. */
-function extractHeredocSubstitutions(body: string, depth: number): string[] {
-  if (depth >= MAX_SUBST_DEPTH) return [];
+function extractHeredocSubstitutions(body: string, depth: number, state?: AnalyzeState): string[] {
+  if (depth >= MAX_SUBST_DEPTH) {
+    if (state && !state.depthExceeded) {
+      for (let i = 0; i < body.length; i++) {
+        const ch = body[i]!;
+        if (ch === "\\" && i + 1 < body.length) {
+          i++;
+          continue;
+        }
+        if ((ch === "$" && body[i + 1] === "(") || ch === "`") {
+          state.depthExceeded = true;
+          break;
+        }
+      }
+    }
+    return [];
+  }
   const extracted: string[] = [];
   let unclosedDollar = false;
   let unclosedBacktick = false;
@@ -708,7 +723,7 @@ function extractHeredocSubstitutions(body: string, depth: number): string[] {
       continue;
     }
     if (!unclosedDollar && ch === "$" && body[i + 1] === "(") {
-      const sub = scanDollarParen(body, i, depth + 1);
+      const sub = scanDollarParen(body, i, depth + 1, state);
       if (sub) {
         if (sub.commands.trim()) extracted.push(sub.commands);
         i = sub.end;
@@ -753,7 +768,7 @@ function heredocEnd(command: string, from: number, delimiter: string, stripTabs:
  * a simple `cat` command (such as `git commit -m "$(cat <<'EOF' ...)"`); unquoted `cat` bodies are still scanned for
  * `$(...)` and backtick substitutions, and all other commands/pipes fail closed so their bodies remain in `commands`.
  */
-function scanDollarParen(command: string, start: number, depth: number): Substitution | null {
+function scanDollarParen(command: string, start: number, depth: number, state?: AnalyzeState): Substitution | null {
   let parenDepth = 1;
   let innerQuote: "'" | '"' | null = null;
   let commands = "";
@@ -855,10 +870,14 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
     if (innerQuote) {
       if (ch === '"') {
         innerQuote = null;
-      } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-        const sub = scanDollarParen(command, j, depth + 1);
-        if (!sub) return null;
-        j = sub.end;
+      } else if (ch === "$" && command[j + 1] === "(") {
+        if (depth < MAX_SUBST_DEPTH) {
+          const sub = scanDollarParen(command, j, depth + 1, state);
+          if (!sub) return null;
+          j = sub.end;
+        } else if (state) {
+          state.depthExceeded = true;
+        }
       }
       continue;
     }
@@ -866,15 +885,19 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
       innerQuote = ch;
       inWord = true;
       wordPlain = false;
-    } else if (ch === "$" && command[j + 1] === "(" && depth < MAX_SUBST_DEPTH) {
-      const sub = scanDollarParen(command, j, depth + 1);
-      if (!sub) return null;
-      commands += command.slice(copied, j + 2) + sub.commands;
-      copied = sub.end;
-      // Look inside the substitution only: searching back from its end would read the whole command again each time.
-      const lastNl = sub.raw.lastIndexOf("\n");
-      if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
-      j = sub.end;
+    } else if (ch === "$" && command[j + 1] === "(") {
+      if (depth < MAX_SUBST_DEPTH) {
+        const sub = scanDollarParen(command, j, depth + 1, state);
+        if (!sub) return null;
+        commands += command.slice(copied, j + 2) + sub.commands;
+        copied = sub.end;
+        // Look inside the substitution only: searching back from its end would read the whole command again each time.
+        const lastNl = sub.raw.lastIndexOf("\n");
+        if (lastNl !== -1) lineStart = j + 2 + lastNl + 1;
+        j = sub.end;
+      } else if (state) {
+        state.depthExceeded = true;
+      }
       inWord = true;
       wordPlain = false;
     } else if (ch === "#" && !inWord) {
@@ -908,7 +931,7 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
         const end = heredocEnd(command, j, delimiter, stripTabs);
         if (end === -1) return null;
         if (isData && !quoted && end > docBodyStart) {
-          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth));
+          extractedSubsts.push(...extractHeredocSubstitutions(command.slice(docBodyStart, end), depth, state));
         }
         const eol = command.indexOf("\n", end + 1);
         if (eol === -1) return null;
@@ -981,7 +1004,7 @@ export function tokenize(command: string): string[][] {
   return tokenizeInternal(command, 0);
 }
 
-function tokenizeInternal(command: string, depth: number): string[][] {
+function tokenizeInternal(command: string, depth: number, state?: AnalyzeState): string[][] {
   const segments: string[][] = [];
   let pendingSegments: string[][] = [];
   let cur: string[] = [];
@@ -1007,16 +1030,20 @@ function tokenizeInternal(command: string, depth: number): string[][] {
   /** Queues the commands of the substitution opened at `at` and returns its last index, or null when there is none. */
   const substitution = (at: number, inDoubleQuote: boolean): number | null => {
     const isBacktick = command[at] === "`";
-    if (unclosed || depth >= MAX_SUBST_DEPTH || !(isBacktick || (command[at] === "$" && command[at + 1] === "("))) {
+    if (unclosed || !(isBacktick || (command[at] === "$" && command[at + 1] === "("))) {
       return null;
     }
-    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth);
+    if (depth >= MAX_SUBST_DEPTH) {
+      if (state) state.depthExceeded = true;
+      return null;
+    }
+    const sub = isBacktick ? scanBacktick(command, at, inDoubleQuote) : scanDollarParen(command, at, depth, state);
     if (!sub) {
       unclosed = true;
       return null;
     }
     const script = inDoubleQuote ? sub.commands : sub.raw;
-    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1));
+    if (script.trim()) pendingSegments.push(...tokenizeInternal(script, depth + 1, state));
     return sub.end;
   };
   for (let i = 0; i < command.length; i++) {
@@ -1817,7 +1844,7 @@ function analyzeScript(
   state: AnalyzeState,
   depth = 0,
 ): void {
-  const segments = tokenize(script);
+  const segments = tokenizeInternal(script, 0, state);
   segments.forEach((seg, i) => {
     analyzeSegment(seg, out, opts, state, depth);
     if (!WEBCLIENT_DOWNLOAD.test(seg[seg.length - 1]!)) return;

@@ -1002,6 +1002,19 @@ describe("hookTargets", () => {
     });
     expect(benign.truncated).toBe(false);
     expect(benign.depthExceeded).toBe(false);
+
+    const sixSubst = `${'echo "$('.repeat(6)}npx example-pkg${')"'.repeat(6)}`;
+    const withinLimit = hookTargets({ tool_name: "Bash", tool_input: { command: sixSubst } });
+    expect(withinLimit.depthExceeded).toBe(false);
+    expect(withinLimit.truncated).toBe(false);
+    expect(withinLimit.targets).toMatchObject([{ kind: "npm", name: "example-pkg" }]);
+
+    const sevenSubst = `${'echo "$('.repeat(7)}npx example-pkg${')"'.repeat(7)}`;
+    const exceeded = hookTargets({ tool_name: "Bash", tool_input: { command: sevenSubst } });
+    expect(exceeded.mode).toBe("gate");
+    expect(exceeded.targets).toEqual([]);
+    expect(exceeded.truncated).toBe(true);
+    expect(exceeded.depthExceeded).toBe(true);
   });
 
   it("extracts targets from scaffolding, flag-prefixed skills add, python -m pip, and gh ext install commands", () => {
@@ -1737,6 +1750,36 @@ describe("runHookOnInput", () => {
       { checker, agent: "cursor", lang: "en" },
     );
     expect(parse(cursorClean.stdout).permission).toBe("allow");
+  });
+
+  it("fails closed across hook agents when nested command substitutions exceed MAX_SUBST_DEPTH", async () => {
+    const transport: Transport = async () => ({ status: 404, headers: {}, body: "{}" });
+    const checker = new Checker({ transport, cacheDir: null, token: null, skipRegistry: true });
+    const deepSubst = `${'echo "$('.repeat(7)}npx example-pkg${')"'.repeat(7)}`;
+
+    const claude = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: deepSubst } },
+      { checker, agent: "claude", lang: "en" },
+    );
+    expect(parse(claude.stdout).hookSpecificOutput.permissionDecision).toBe("ask");
+
+    const cursor = await runHookOnInput(
+      { hook_event_name: "beforeShellExecution", command: deepSubst },
+      { checker, agent: "cursor", lang: "en" },
+    );
+    expect(parse(cursor.stdout).permission).toBe("ask");
+
+    const copilot = await runHookOnInput(
+      { toolName: "bash", toolArgs: { command: deepSubst } },
+      { checker, agent: "copilot", lang: "en" },
+    );
+    expect(parse(copilot.stdout).permissionDecision).toBe("ask");
+
+    const codex = await runHookOnInput(
+      { tool_name: "Bash", tool_input: { command: ["bash", "-lc", deepSubst] } },
+      { checker, agent: "codex", lang: "en" },
+    );
+    expect(parse(codex.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   it("denies IOC-listed repositories even when option-value flags precede the target", async () => {
