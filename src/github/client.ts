@@ -75,11 +75,6 @@ function startTokenDiscovery(env: NodeJS.ProcessEnv = process.env): {
   return { promise, child: settled ? null : child };
 }
 
-/** Async version of discoverToken that avoids blocking startup with a synchronous gh subprocess. */
-export function discoverTokenAsync(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  return startTokenDiscovery(env).promise;
-}
-
 export interface GitHubClientOptions extends HttpOptions {
   token?: string | null;
   /** Max network calls to api.github.com for one check. */
