@@ -337,7 +337,25 @@ describe("cli", () => {
       expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--bogus"));
 
       expect(await main(["update-ioc", "--json"])).toBe(1);
-      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("--json"));
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --json"));
+
+      expect(await main(["update-ioc", "--no-ioc"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --no-ioc"));
+
+      expect(await main(["update-ioc", "--scope", "user"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --scope"));
+
+      expect(await main(["update-ioc", "--min-package-age-hours", "12"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --min-package-age-hours"));
+
+      expect(await main(["update-ioc", "--min-package-age-hours=abc"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --min-package-age-hours"));
+
+      expect(await main(["update-ioc", "--min-package-age-hours"])).toBe(1);
+      expect(err).toHaveBeenLastCalledWith(expect.stringContaining("unknown option(s): --min-package-age-hours"));
+
+      expect(await main(["update-ioc", "--help", "--min-package-age-hours=abc"])).toBe(0);
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining("lurecheck update-ioc [--lang en|zh]"));
 
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("Service Unavailable", { status: 503 }));
       const code = await main(["update-ioc", "--lang", "zh"]);
