@@ -10,13 +10,14 @@ To preserve compatibility with Node.js 20.0–20.10, avoid `import.meta.dirname`
 
 `plugin/dist` is intentionally committed to git because Claude Code marketplace installs execute `${CLAUDE_PLUGIN_ROOT}/dist/cli.mjs` directly without running `npm install`.
 
-Whenever source files change, run `npm run build` and commit the regenerated `plugin/dist` artifacts. Both CI and release workflows verify that `npm run build` introduces no uncommitted drift in `plugin/dist` and smoke-test both `dist/cli.mjs` and `plugin/dist/cli.mjs`.
+Whenever source files or bundled dependencies (including via Dependabot updates) change, run `npm run build` and commit the regenerated `plugin/dist` artifacts. Both CI and release workflows verify that `npm run build` introduces no uncommitted drift in `plugin/dist` and smoke-test both `dist/cli.mjs` and `plugin/dist/cli.mjs`.
 
 ## Local CI Verification
 
 Run these commands from the repository root before opening or updating a pull request:
 
 ```bash
+npm run audit
 npm run lint
 npm run typecheck
 npm test
