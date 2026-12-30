@@ -901,7 +901,6 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
     } else if (ch === "\n") {
       finishWord();
       const isData = heredocs.length > 0 && isInertCatHeredocHeader(command.slice(lineStart, j));
-      const bodyStart = j;
       const extractedSubsts: string[] = [];
       for (const { delimiter, stripTabs, quoted } of heredocs.splice(0)) {
         const docBodyStart = j + 1;
@@ -915,7 +914,7 @@ function scanDollarParen(command: string, start: number, depth: number): Substit
         j = eol;
       }
       if (isData) {
-        commands += command.slice(copied, bodyStart);
+        commands += command.slice(copied, lineStart);
         if (extractedSubsts.length > 0) commands += `\n${extractedSubsts.join("\n")}`;
         copied = j;
       }
@@ -985,6 +984,7 @@ function tokenizeInternal(command: string, depth: number): string[][] {
   const segments: string[][] = [];
   let pendingSegments: string[][] = [];
   let cur: string[] = [];
+  const pendingHeredocs: { segment: string[]; delimiter: string; stripTabs: boolean; quoted: boolean }[] = [];
   let tok = "";
   let inTok = false;
   let quote: "'" | '"' | null = null;
@@ -1001,6 +1001,42 @@ function tokenizeInternal(command: string, depth: number): string[][] {
       segments.push(...pendingSegments);
       pendingSegments = [];
     }
+  };
+  /** Consumes all here-document bodies queued on the line ending at `newlineIndex`, returning the new scan index. */
+  const consumePendingHeredocs = (newlineIndex: number): number => {
+    let at = newlineIndex;
+    for (const { segment, delimiter, stripTabs, quoted } of pendingHeredocs.splice(0)) {
+      if (at >= command.length) break;
+      const bodyStart = at + 1;
+      const end = heredocEnd(command, at, delimiter, stripTabs);
+      let rawBody: string;
+      if (end === -1) {
+        rawBody = command.slice(bodyStart);
+        at = command.length;
+      } else {
+        rawBody = end > bodyStart ? command.slice(bodyStart, end) : "";
+        const eol = command.indexOf("\n", end + 1);
+        at = eol === -1 ? command.length : eol;
+      }
+      const body = stripTabs ? rawBody.replace(/^\t+/gm, "") : rawBody;
+      if (segment.length > 0) {
+        segment.push("<<<", body);
+      }
+      const { tokens: unwrapped } = stripWrappers(segment, { depthExceeded: false }, 0);
+      const verb = unwrapped[0] ? basename(unwrapped[0]) : "";
+      if (DATA_FLAGS[verb]) {
+        if (!quoted && body && depth < MAX_SUBST_DEPTH) {
+          for (const sub of extractHeredocSubstitutions(body, depth)) {
+            segments.push(...tokenizeInternal(sub, depth + 1));
+          }
+        }
+      } else if (!SHELLS.has(verb)) {
+        if (body.trim() && depth < MAX_SUBST_DEPTH) {
+          segments.push(...tokenizeInternal(body, depth + 1));
+        }
+      }
+    }
+    return at;
   };
   // Once one is never closed, neither is any later one: do not scan to the end again for each.
   let unclosed = false;
@@ -1037,6 +1073,9 @@ function tokenizeInternal(command: string, depth: number): string[][] {
     if (c === "#" && !inTok) {
       while (i < command.length && command[i] !== "\n") i++;
       endSegment();
+      if (i < command.length && command[i] === "\n" && pendingHeredocs.length > 0) {
+        i = consumePendingHeredocs(i);
+      }
       continue;
     }
     if (c === "'" || c === '"') {
@@ -1054,6 +1093,9 @@ function tokenizeInternal(command: string, depth: number): string[][] {
       push();
     } else if (SEGMENT_BREAK.has(c)) {
       endSegment();
+      if (c === "\n" && pendingHeredocs.length > 0) {
+        i = consumePendingHeredocs(i);
+      }
     } else if (c === ">" || c === "<") {
       // Skip redirection operators and their target file so `npm i -g foo > out.log` does not parse `out.log` as a package.
       if (inTok && /^\d+$/.test(tok)) {
@@ -1068,7 +1110,18 @@ function tokenizeInternal(command: string, depth: number): string[][] {
         continue;
       }
       if (c === "<" && command[i + 1] === "<") {
-        i++;
+        const spec = parseHeredocOperator(command, i);
+        if (spec) {
+          pendingHeredocs.push({
+            segment: cur,
+            delimiter: spec.delimiter,
+            stripTabs: spec.stripTabs,
+            quoted: spec.quoted,
+          });
+          i += spec.length - 1;
+        } else {
+          i++;
+        }
         continue;
       }
       while (i + 1 < command.length && (command[i + 1] === ">" || command[i + 1] === "<" || command[i + 1] === "&"))
@@ -1762,16 +1815,143 @@ function readsUrlsFromStdin(verb: string, args: string[]): boolean {
   return false;
 }
 
+const MAX_CURL_GLOB_EXPANSIONS = 32;
+
+/** Whether `args` disables `curl` URL globbing via `-g` or `--globoff` (without a subsequent `--no-globoff`). */
+function isCurlGlobOff(args: string[]): boolean {
+  let globoff = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") break;
+    if (a === "<<<") {
+      i++;
+      continue;
+    }
+    if (a === "--globoff") {
+      globoff = true;
+      continue;
+    }
+    if (a === "--no-globoff") {
+      globoff = false;
+      continue;
+    }
+    const data = dataFlagValue("curl", a);
+    if (data === "next") i++;
+    if (data) continue;
+    if (a.startsWith("-") && !a.startsWith("--") && a.length >= 2) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j]!;
+        if (c === "g") {
+          globoff = true;
+          continue;
+        }
+        if (CURL_SHORT_VALUE.has(c)) {
+          if (j === a.length - 1) i++;
+          break;
+        }
+      }
+    }
+  }
+  return globoff;
+}
+
+/**
+ * Expands bounded `curl` `{single}` and `{a,b}` brace-globbing expressions into candidate strings.
+ * Caps expansion at `maxCombinations` and flags `exceeded` if the Cartesian product would exceed the cap.
+ */
+function expandCurlBraces(
+  input: string,
+  maxCombinations = MAX_CURL_GLOB_EXPANSIONS,
+): { expanded: string[]; exceeded: boolean } {
+  if (!input.includes("{") || !input.includes("}")) {
+    return { expanded: [input], exceeded: false };
+  }
+  let results = [""];
+  let exceeded = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (
+      ch === "\\" &&
+      i + 1 < input.length &&
+      (input[i + 1] === "{" || input[i + 1] === "}" || input[i + 1] === "\\")
+    ) {
+      const lit = input[++i]!;
+      for (let r = 0; r < results.length; r++) results[r] += lit;
+      continue;
+    }
+    if (ch === "{") {
+      const choices: string[] = [];
+      let cur = "";
+      let close = -1;
+      for (let j = i + 1; j < input.length; j++) {
+        const c = input[j]!;
+        if (c === "\\" && j + 1 < input.length) {
+          cur += input[++j]!;
+        } else if (c === "{") {
+          break;
+        } else if (c === ",") {
+          choices.push(cur);
+          cur = "";
+        } else if (c === "}") {
+          choices.push(cur);
+          close = j;
+          break;
+        } else {
+          cur += c;
+        }
+      }
+      if (close !== -1) {
+        const next: string[] = [];
+        for (const prefix of results) {
+          for (const choice of choices) {
+            if (next.length >= maxCombinations) {
+              exceeded = true;
+              break;
+            }
+            next.push(prefix + choice);
+          }
+          if (exceeded) break;
+        }
+        results = next;
+        i = close;
+        continue;
+      }
+    }
+    for (let r = 0; r < results.length; r++) results[r] += ch;
+  }
+  return { expanded: results, exceeded };
+}
+
 /** Any GitHub URL handed to an install/download command, except inside request data. */
-function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
+function pushGithubUrls(verb: string, args: string[], out: Target[], state: AnalyzeState): void {
   const stdinUrls = readsUrlsFromStdin(verb, args);
+  const expandCurl = verb === "curl" && !isCurlGlobOff(args);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "<<<") {
       const payload = args[++i];
       if (payload && (!DATA_FLAGS[verb] || stdinUrls)) {
-        for (const ref of githubRefsFromString(payload)) {
-          out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+        if (expandCurl && payload.includes("{") && payload.includes("}")) {
+          for (const token of payload.split(/[\s"']+/)) {
+            if (!token) continue;
+            if (token.includes("{") && token.includes("}")) {
+              const { expanded, exceeded } = expandCurlBraces(token);
+              if (exceeded) state.depthExceeded = true;
+              for (const candidate of expanded) {
+                for (const ref of githubRefsFromString(candidate)) {
+                  out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+                }
+              }
+            } else {
+              for (const ref of githubRefsFromString(token)) {
+                out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+              }
+            }
+          }
+        } else {
+          for (const ref of githubRefsFromString(payload)) {
+            out.push({ kind: "github", ref, raw: `${ref.owner}/${ref.repo}` });
+          }
         }
       }
       continue;
@@ -1779,8 +1959,17 @@ function pushGithubUrls(verb: string, args: string[], out: Target[]): void {
     const data = dataFlagValue(verb, a);
     if (data === "next") i++;
     if (data) continue;
-    const ref = githubRefFromString(a);
-    if (ref) out.push({ kind: "github", ref, raw: a });
+    if (expandCurl && a.includes("{") && a.includes("}")) {
+      const { expanded, exceeded } = expandCurlBraces(a);
+      if (exceeded) state.depthExceeded = true;
+      for (const candidate of expanded) {
+        const ref = githubRefFromString(candidate);
+        if (ref) out.push({ kind: "github", ref, raw: candidate });
+      }
+    } else {
+      const ref = githubRefFromString(a);
+      if (ref) out.push({ kind: "github", ref, raw: a });
+    }
   }
 }
 
@@ -1862,15 +2051,26 @@ function analyzeSegment(
 
   // Shell sub-commands: `sh -c "..."`, `bash -lc "..."`, `pwsh -Command "..."`, `bash <<< "..."` (and Codex argv arrays).
   if (SHELLS.has(verb)) {
+    const analyzeHerePayloads = (): boolean => {
+      let found = false;
+      for (let k = 0; k < args.length; k++) {
+        if (args[k] === "<<<") {
+          found = true;
+          const payload = args[++k];
+          if (payload) {
+            if (nextDepth < 3) analyzeScript(payload, out, opts, state, nextDepth + 1);
+            else state.depthExceeded = true;
+          }
+        }
+      }
+      return found;
+    };
     if (verb === "powershell" || verb === "pwsh") {
       let psValueFlag = false;
       for (let i = 0; i < args.length; i++) {
         const a = args[i]!;
         if (a === "<<<") {
-          if (args[i + 1]) {
-            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
-            else state.depthExceeded = true;
-          }
+          analyzeHerePayloads();
           return;
         }
         if (a === "--") break;
@@ -1902,10 +2102,7 @@ function analyzeSegment(
       for (let i = 0; i < args.length; i++) {
         const a = args[i]!;
         if (a === "<<<") {
-          if (args[i + 1]) {
-            if (nextDepth < 3) analyzeScript(args[i + 1]!, out, opts, state, nextDepth + 1);
-            else state.depthExceeded = true;
-          }
+          analyzeHerePayloads();
           return;
         }
         if (a === "--" || a === "-") {
@@ -1929,12 +2126,7 @@ function analyzeSegment(
         return;
       }
     }
-    const hsIdx = args.indexOf("<<<");
-    if (hsIdx !== -1 && args[hsIdx + 1]) {
-      if (nextDepth < 3) analyzeScript(args[hsIdx + 1]!, out, opts, state, nextDepth + 1);
-      else state.depthExceeded = true;
-      return;
-    }
+    if (analyzeHerePayloads()) return;
   }
 
   // `python -m pip install …` is `pip install …`.
@@ -1947,7 +2139,7 @@ function analyzeSegment(
   if (!INSTALL_VERBS.has(verb)) return;
 
   if (!mayFetch(verb, args)) return;
-  pushGithubUrls(verb, args, out);
+  pushGithubUrls(verb, args, out, state);
 
   const sub = positionalArgs(args);
 
